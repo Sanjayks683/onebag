@@ -181,6 +181,14 @@ export function computeBudgetTrimPlan(
         .sort((a, b) => convertMinor(b.priceMinor, b.currency, displayCurrency, rates) - convertMinor(a.priceMinor, a.currency, displayCurrency, rates));
       for (const candidate of members.slice(0, members.length - 1)) {
         if (remaining <= 0 || dropped.has(candidate.id)) continue;
+        // Avoid double-counting if this item already had a switch-store saving applied
+        const prevSwitchIdx = suggestions.findIndex((s) => s.kind === 'switch-store' && s.itemId === candidate.id);
+        let switchCredit = 0;
+        if (prevSwitchIdx >= 0) {
+          switchCredit = suggestions[prevSwitchIdx]!.savingsMinor;
+          suggestions.splice(prevSwitchIdx, 1);
+          remaining += switchCredit;
+        }
         const val = convertMinor(candidate.priceMinor * candidate.quantity, candidate.currency, displayCurrency, rates);
         dropped.add(candidate.id);
         suggestions.push({
@@ -202,6 +210,11 @@ export function computeBudgetTrimPlan(
       .sort((a, b) => convertMinor(b.priceMinor * b.quantity, b.currency, displayCurrency, rates) - convertMinor(a.priceMinor * a.quantity, a.currency, displayCurrency, rates));
     for (const item of byPrice) {
       if (remaining <= 0) break;
+      const prevSwitchIdx = suggestions.findIndex((s) => s.kind === 'switch-store' && s.itemId === item.id);
+      if (prevSwitchIdx >= 0) {
+        remaining += suggestions[prevSwitchIdx]!.savingsMinor;
+        suggestions.splice(prevSwitchIdx, 1);
+      }
       const val = convertMinor(item.priceMinor * item.quantity, item.currency, displayCurrency, rates);
       suggestions.push({
         kind: 'drop-highest',
@@ -318,6 +331,7 @@ function titleCase(s: string): string {
 
 function pluralize(word: string): string {
   const clean = word.trim();
+  if (/(?:ch|sh|x|z)$/i.test(clean)) return titleCase(`${clean}es`);
   if (/s$/i.test(clean)) return titleCase(clean);
   if (/y$/i.test(clean)) return titleCase(`${clean.slice(0, -1)}ies`);
   return titleCase(`${clean}s`);

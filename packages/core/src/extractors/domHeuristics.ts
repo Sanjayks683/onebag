@@ -137,25 +137,34 @@ export function extractFromDom(
     : scope.querySelector('h1, [data-testid*="product-title" i], [class*="product-title" i]');
   const title = titleEl?.textContent?.trim() || doc.title.split(/[|\-–—]/)[0]?.trim() || null;
 
-  // Product URL (prefer card link for quick-add)
+  // Product URL (prefer card image/product link for quick-add)
   let productUrl = pageUrl;
   if (card) {
-    const cardLink = card.querySelector('a[href]')?.getAttribute('href');
+    const anchors = Array.from(card.querySelectorAll('a[href]'));
+    const preferred =
+      anchors.find((a) => /\/(products?|p|dp)\//i.test(a.getAttribute('href') ?? '')) ??
+      anchors.find((a) => Boolean(a.querySelector('img'))) ??
+      anchors[0];
+    const cardLink = preferred?.getAttribute('href');
     if (cardLink) productUrl = resolveUrl(cardLink, origin) ?? pageUrl;
   }
 
-  // Price (skip <del>/<s>/line-through MRP nodes!)
+  // Price (skip <del>/<s>/line-through MRP nodes and promo/cashback/EMI text!)
   const fallbackCurrency = inferCurrencyFromOrigin(origin);
   let priceMinor: number | null = null;
   let mrpMinor: number | null = null;
   let currency = fallbackCurrency;
 
+  const NON_PRICE_RE = /\b(save|off|cashback|earn|emi|\/mo|per\s*month|free\s*shipping|above|minimum|min\.?\s*order|with\s*code|coupon|discount)\b/i;
+
   const priceCandidates = Array.from(
-    scope.querySelectorAll('[data-price], [itemprop="price"], [class*="price" i], [class*="mrp" i], del, s'),
+    scope.querySelectorAll('[itemprop="price"], [class*="price" i], [class*="mrp" i], [data-price], del, s'),
   );
   for (const node of priceCandidates.slice(0, 24)) {
-    const txt = (node.getAttribute('data-price') || node.getAttribute('content') || node.textContent || '').trim();
-    if (!txt || txt.length > 36) continue;
+    const formattedTxt = (node.getAttribute('content') || node.textContent || '').trim();
+    const dataPriceAttr = node.getAttribute('data-price')?.trim() || '';
+    const txt = formattedTxt && /(?:₹|Rs\.?|\$|€|£|AED|¥|\d)/i.test(formattedTxt) ? formattedTxt : dataPriceAttr;
+    if (!txt || txt.length > 36 || NON_PRICE_RE.test(txt)) continue;
     const tag = node.tagName.toLowerCase();
     const cls = typeof node.className === 'string' ? node.className : '';
     const isStrike =
@@ -177,17 +186,20 @@ export function extractFromDom(
   const imgCandidates: Array<{ url: string; score: number }> = [];
   const pictureSources = Array.from(scope.querySelectorAll('picture source[srcset]'));
   for (const source of pictureSources.slice(0, 12)) {
+    if (source.closest('header, nav, footer')) continue;
     const best = pickLargestFromSrcset(source.getAttribute('srcset'));
-    const resolved = best ? resolveUrl(best.url, origin) : null;
-    if (resolved && !/logo|icon|badge|sprite|payment|avatar|placeholder|lqip/i.test(resolved)) {
+    const normalized = best ? normalizeTemplateImageUrl(best.url) : null;
+    const resolved = normalized ? resolveUrl(normalized, origin) : null;
+    if (resolved && !/logo|icon|badge|sprite|payment|avatar|placeholder|lqip|no[-_]?image|blank\.gif/i.test(resolved)) {
       imgCandidates.push({ url: resolved, score: 42 + Math.min(best?.width ?? 0, 1200) / 30 });
     }
   }
 
   const imgs = Array.from(scope.querySelectorAll('img'));
   for (const img of imgs.slice(0, 30)) {
+    if (img.closest('header, nav, footer')) continue;
     const srcsetBest = pickLargestFromSrcset(img.getAttribute('srcset') || img.getAttribute('data-srcset'));
-    const rawSrc =
+    const rawCandidate =
       img.getAttribute('data-zoom-image') ||
       img.getAttribute('data-large_image') ||
       img.getAttribute('data-original') ||
@@ -196,9 +208,10 @@ export function extractFromDom(
       img.getAttribute('src') ||
       img.getAttribute('data-src') ||
       '';
+    const rawSrc = normalizeTemplateImageUrl(rawCandidate) ?? '';
     if (!rawSrc || rawSrc.startsWith('data:image/svg') || /^data:image\/gif/i.test(rawSrc)) continue;
     const alt = img.getAttribute('alt') ?? '';
-    if (/logo|icon|badge|sprite|payment|avatar|banner|trust|seal|star|placeholder|lqip/i.test(`${rawSrc} ${alt}`)) {
+    if (/logo|icon|badge|sprite|payment|avatar|banner|trust|seal|star|placeholder|lqip|no[-_]?image|blank\.gif/i.test(`${rawSrc} ${alt}`)) {
       continue;
     }
     const w = srcsetBest?.width || img.naturalWidth || Number(img.getAttribute('width')) || 0;
@@ -244,6 +257,14 @@ export function extractFromDom(
     source: 'dom',
     confidence: priceMinor && title ? 0.68 : 0.45,
   };
+}
+
+function normalizeTemplateImageUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let url = raw.trim();
+  if (/\{width\}/i.test(url)) url = url.replace(/\{width\}/gi, '800');
+  if (/\{height\}/i.test(url) || /\{[a-z_]+\}/i.test(url)) return null;
+  return url;
 }
 
 export function pickLargestFromSrcset(srcset: string | null | undefined): { url: string; width: number } | null {

@@ -30,11 +30,13 @@ let platformHints: {
   bigcommerce?: boolean;
   magento?: boolean;
   sfcc?: boolean;
+  currency?: string | null;
 } = {};
 
 let detectedPlatform: PlatformKind = 'custom';
 let lastNetworkCaptureAt = 0;
 let siteActive = false;
+let lastObservedHref = window.location.href;
 
 function runClassification(): void {
   const jsonLd = extractFromJsonLd(document, window.location.href);
@@ -69,7 +71,8 @@ function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | nu
   const storeName = orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin);
   const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, orgLogo);
   const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
-  if (inlineLogoSvg) logoCandidates.unshift(inlineLogoSvg);
+  // Inline SVG is strictly a fallback behind real apple-touch-icon / Organization.logo / favicon
+  if (inlineLogoSvg) logoCandidates.push(inlineLogoSvg);
   const cartUrl = findCartUrl(document, window.location.origin, detectedPlatform);
 
   chrome.runtime.sendMessage(
@@ -83,16 +86,21 @@ function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | nu
         cartUrl,
       },
     },
-    (res: { ok?: boolean; itemId?: string; showToast?: boolean; title?: string } | undefined) => {
+    (res: { ok?: boolean; itemId?: string; merged?: boolean; previousQty?: number; showToast?: boolean; title?: string } | undefined) => {
       if (chrome.runtime.lastError) return;
       if (res?.ok && res.showToast && res.itemId) {
-        showUndoToast(res.title || candidate.title || 'Added to OneBag', res.itemId);
+        showUndoToast(
+          res.title || candidate.title || 'Added to OneBag',
+          res.itemId,
+          Boolean(res.merged),
+          res.previousQty,
+        );
       }
     },
   );
 }
 
-function showUndoToast(title: string, itemId: string): void {
+function showUndoToast(title: string, itemId: string, merged = false, previousQty?: number): void {
   const existing = document.getElementById('onebag-toast-host');
   if (existing) existing.remove();
 
@@ -144,7 +152,7 @@ function showUndoToast(title: string, itemId: string): void {
   const undoBtn = document.createElement('button');
   undoBtn.textContent = 'Undo';
   undoBtn.addEventListener('click', () => {
-    chrome.runtime.sendMessage({ type: 'ONEBAG_UNDO_ITEM', itemId });
+    chrome.runtime.sendMessage({ type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty });
     host.remove();
   });
   toastEl.append(dot, label, undoBtn);
@@ -160,7 +168,17 @@ window.addEventListener('message', (event) => {
 
   if (event.data.type === 'ONEBAG_PLATFORM_HINTS') {
     platformHints = event.data.hints || {};
-    runClassification();
+    // Re-classify automatically on SPA route changes (Next.js / React storefronts like Snitch, Palmonas, Nykaa)
+const recheckRoute = () => {
+  if (window.location.href !== lastObservedHref) {
+    lastObservedHref = window.location.href;
+    window.setTimeout(runClassification, 500);
+  }
+};
+window.addEventListener('popstate', recheckRoute);
+window.setInterval(recheckRoute, 1200);
+
+runClassification();
     return;
   }
 
@@ -178,13 +196,22 @@ window.addEventListener('message', (event) => {
     const og = extractFromOpenGraph(document, window.location.href);
     const dom = extractFromDom(document, window.location.href);
 
-    for (const netItem of parsed) {
-      const merged = mergeCandidates([
-        netItem,
-        ...(jsonLd.candidate ? [jsonLd.candidate] : []),
-        ...(og ? [og] : []),
-        dom,
-      ]);
+    const cleanCurrent = window.location.href.split('?')[0]!.replace(/\/+$/, '');
+    for (const rawNetItem of parsed) {
+      const netItem: ExtractedProductCandidate = {
+        ...rawNetItem,
+        currency: rawNetItem.currency || platformHints.currency || null,
+      };
+      const cleanNetUrl = netItem.productUrl.split('?')[0]!.replace(/\/+$/, '');
+      const sameProductPage = cleanNetUrl === cleanCurrent;
+      const merged = sameProductPage
+        ? mergeCandidates([
+            netItem,
+            ...(jsonLd.candidate ? [jsonLd.candidate] : []),
+            ...(og ? [og] : []),
+            dom,
+          ])
+        : netItem;
       if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo);
     }
   }
@@ -245,7 +272,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     ]);
     const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, jsonLd.orgLogo);
     const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
-    if (inlineLogoSvg) logoCandidates.unshift(inlineLogoSvg);
+    if (inlineLogoSvg) logoCandidates.push(inlineLogoSvg);
     sendResponse({
       candidate: merged,
       storeName: jsonLd.orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin),
@@ -257,5 +284,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   return false;
 });
+
+// Re-classify automatically on SPA route changes (Next.js / React storefronts like Snitch, Palmonas, Nykaa)
+const recheckRoute = () => {
+  if (window.location.href !== lastObservedHref) {
+    lastObservedHref = window.location.href;
+    window.setTimeout(runClassification, 500);
+  }
+};
+window.addEventListener('popstate', recheckRoute);
+window.setInterval(recheckRoute, 1200);
 
 runClassification();

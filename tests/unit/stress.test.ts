@@ -6,11 +6,14 @@ import {
   categorizeProduct,
   computeBudgetTrimPlan,
   convertMinor,
+  decodeHtmlEntities,
   detectActives,
   detectOverlaps,
   extractFromJsonLd,
   extractInlineHeaderLogoSvg,
+  extractLogoCandidatesFromDom,
   formatMoney,
+  mergeCandidates,
   parseFabric,
   parseNetworkCartEvent,
   parsePrice,
@@ -267,5 +270,145 @@ describe('security, XSS hardening, malformed inputs, and stress tests', () => {
       source: 'serpapi',
     });
     expect(badOffer.savingsMinor).toBeNull();
+  });
+
+  it('handles real-world indie D2C quirks caught in the 33-site live stress test', () => {
+    // 1. Chumbak review-widget Product stub beaten by real Product with offer price
+    document.head.innerHTML = `
+      <script type="application/ld+json">
+        {"@type":"Product","name":"Chumbak","aggregateRating":{"ratingValue":"4.5"},"image":"https://chumbak.com/c.png"}
+      </script>
+      <script type="application/ld+json">
+        {"@type":"Organization","name":"Neeman&#39;s","logo":"https://brand.example/white-logo.svg"}
+      </script>
+      <script type="application/ld+json">
+        {"@type":"Product","productID":"7209","offers":[{"name":"Flower Lady Cushion Cover","price":995,"priceCurrency":"INR","availability":"https://schema.org/InStock"}]}
+      </script>
+      <link rel="apple-touch-icon" sizes="180x180" href="https://brand.example/apple-touch-icon.png" />
+    `;
+    const ld = extractFromJsonLd(document, 'https://www.chumbak.com/products/flower-vendor-16-cushion-cover');
+    expect(ld.candidate?.title).toBe('Flower Lady Cushion Cover');
+    expect(ld.candidate?.priceMinor).toBe(99500);
+    expect(ld.orgName).toBe("Neeman's");
+    expect(decodeHtmlEntities('Re&#39;equil &amp; Co.')).toBe("Re'equil & Co.");
+
+    // White header logo deprioritized below square apple-touch-icon
+    const logos = extractLogoCandidatesFromDom(document, 'https://brand.example', ld.orgLogo);
+    expect(logos[0]).toBe('https://brand.example/apple-touch-icon.png');
+
+    // 2. Hamburger / close icons rejected by inline header SVG extractor
+    document.body.innerHTML = `
+      <header>
+        <a href="/"><svg class="icon-drawer-close" width="24" height="24"><path d="M0 0L10 10"/></svg></a>
+        <a href="/"><svg class="icon-hamburger" width="24" height="24"><path d="M0 4h20"/></svg></a>
+        <div class="header-logo"><svg fill="#ffffff" width="100" height="28"><text>WHITE</text></svg></div>
+      </header>
+    `;
+    expect(extractInlineHeaderLogoSvg(document)).toBeNull();
+
+    // 3. Title/URL slug priority & expanded indie D2C/beauty vocabulary
+    expect(
+      categorizeProduct({
+        title: 'Women Relaxed Oxford Shirt',
+        schemaCategory: 'Footwear',
+        breadcrumbs: ['Home', 'Footwear', 'Shirts'],
+      }).category,
+    ).toBe('clothes');
+    expect(categorizeProduct({ title: 'Lip Butter Balm Sugar Plum' }).category).toBe('makeup');
+    expect(categorizeProduct({ title: 'Blackhead Melting Water' }).category).toBe('skincare');
+    expect(categorizeProduct({ title: 'Blemish Treatment Gel' }).category).toBe('skincare');
+    expect(
+      categorizeProduct({
+        title: 'Super Suede // 005',
+        productUrl: 'https://www.urbanmonkey.com/products/suede-brim-baseball-cap-black',
+      }).category,
+    ).toBe('accessories');
+
+    // 4. mergeCandidates preserves JSON-LD USD over currency-less Shopify network payload & rejects bad MRP
+    const merged = mergeCandidates([
+      {
+        origin: 'https://glossier.com',
+        productUrl: 'https://glossier.com/products/balm',
+        title: 'Balm Dotcom',
+        priceMinor: 1600,
+        currency: null,
+        source: 'network',
+        confidence: 0.96,
+      },
+      {
+        origin: 'https://glossier.com',
+        productUrl: 'https://glossier.com/products/balm',
+        title: 'Balm Dotcom',
+        priceMinor: 1600,
+        mrpMinor: 1200,
+        currency: 'USD',
+        source: 'json-ld',
+        confidence: 0.9,
+      },
+    ]);
+    expect(merged?.currency).toBe('USD');
+    expect(merged?.mrpMinor).toBeNull();
+
+    // 5. Non-Shopify /cart/add major-unit API is NOT divided by 100
+    const nonShopify = parseNetworkCartEvent({
+      url: 'https://custom-store.in/cart/add',
+      method: 'POST',
+      status: 200,
+      origin: 'https://custom-store.in',
+      pageUrl: 'https://custom-store.in/p/kurta',
+      responseJson: { name: 'Block Print Kurta', price: 1499, currency: 'INR' },
+    });
+    expect(nonShopify[0]?.priceMinor).toBe(149900);
+
+    // 6. Wash-off BHA cleanser stays available across AM + Night A + Night B
+    const cleanser: CartItemRecord = {
+      ...makeStressItem(2),
+      id: 'bha-cleanser',
+      title: 'Salicylic Acid 2% Cleanser',
+      category: 'skincare',
+      detectedActives: ['bha'],
+      attributes: { routineStep: 'cleanser' },
+    };
+    const plan = buildRoutinePlan([cleanser]);
+    expect(plan.am.some((i) => i.id === 'bha-cleanser')).toBe(true);
+    expect(plan.pmNightA.some((i) => i.id === 'bha-cleanser')).toBe(true);
+    expect(plan.pmNightB.some((i) => i.id === 'bha-cleanser')).toBe(true);
+
+    // 7. Budget trim never double-counts switch-store + drop-duplicate on the same item
+    const dupA: CartItemRecord = {
+      ...makeStressItem(0),
+      id: 'dup-a',
+      title: 'Black Hoodie A',
+      category: 'clothes',
+      priceMinor: 400000,
+      currency: 'INR',
+      quantity: 1,
+      attributes: { color: 'black', itemType: 'hoodie' },
+      alternateOffers: [
+        {
+          merchant: 'Ajio',
+          title: 'Black Hoodie A',
+          url: 'https://www.ajio.com/p/1',
+          priceMinor: 320000,
+          currency: 'INR',
+          matchStatus: 'exact_match',
+          unitPriceMinor: null,
+          savingsMinor: 80000,
+          source: 'serpapi',
+          fetchedAt: Date.now(),
+        },
+      ],
+    };
+    const dupB: CartItemRecord = {
+      ...dupA,
+      id: 'dup-b',
+      title: 'Black Hoodie B',
+      priceMinor: 200000,
+      alternateOffers: [],
+    };
+    const trim = computeBudgetTrimPlan([dupA, dupB], 200000, 'INR');
+    const totalTrimSaved = trim.suggestions.reduce((s, x) => s + x.savingsMinor, 0);
+    expect(totalTrimSaved).toBe(400000);
+    expect(trim.projectedTotalMinor).toBe(200000);
   });
 });

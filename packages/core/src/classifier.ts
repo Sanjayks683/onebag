@@ -96,15 +96,15 @@ export function scoreLifestyleStore(signals: SiteSignals): SiteClassification {
 const CATEGORY_RULES: Array<{ category: CategoryId; re: RegExp }> = [
   {
     category: 'footwear',
-    re: /\b(sneakers?|running\s+shoes?|shoes?|boots?|loafers?|heels?|sandals?|slides?|mules?|flats?|oxfords?|derby|trainers?|juttis?|slippers?|footwear)\b/i,
+    re: /\b(sneakers?|running\s+shoes?|shoes?|boots?|loafers?|heels?|sandals?|slides?|mules?|flats?|oxford\s+(?:shoes?|brogues?|flats?|boots?)|derby\s+shoes?|brogues?|trainers?|juttis?|slippers?|chappals?|kolhapuris?|mojris?|clogs?|espadrilles?|wedges?|stilettos?|pumps?|flip[- ]?flops?|footwear)\b/i,
   },
   {
     category: 'makeup',
-    re: /\b(lipstick|lip\s*(?:oil|gloss|balm|liner|tint|cheek)|foundation|concealer|mascara|blush|bronzer|highlighter|primer|eyeshadow|eye\s*shadow|kajal|eyeliner|brow\s*gel|setting\s*(?:spray|powder)|compact\s*powder|cushion|makeup|cosmetics)\b/i,
+    re: /\b(lipstick|lip\s+(?:butter|oil|gloss|balm|liner|tint|cheek|scrub|mask|plumper|stain|crayon|kit)|foundation|concealer|mascara|blush|bronzer|highlighter|primer|eyeshadow|eye\s*shadow|kajal|eyeliner|brow\s*gel|setting\s*(?:spray|powder)|compact\s*powder|cushion\s*foundation|makeup|cosmetics)\b/i,
   },
   {
     category: 'skincare',
-    re: /\b(serum|cleanser|face\s*wash|moisturi[sz]er|sunscreen|spf\s*\d+|retinol|retinal|niacinamide|hyaluronic|salicylic|glycolic|lactic|aha|bha|toner|essence|eye\s*cream|sheet\s*mask|exfoliant|peptide|ceramide|micellar|balm\s+cleanser|skin\s*care|skincare)\b/i,
+    re: /\b(serum|cleanser|face\s*wash|moisturi[sz]er|sunscreen|spf\s*\d+|retinol|retinal|niacinamide|hyaluronic|salicylic|glycolic|lactic|mandelic|azelaic|kojic|arbutin|tranexamic|panthenol|benzoyl|centella|cica|snail\s*mucin|toner|essence|eye\s*cream|face\s*cream|day\s*cream|night\s*cream|gel\s*cream|barrier\s*cream|repair\s*cream|sleeping\s*mask|clay\s*mask|sheet\s*mask|face\s*mask|face\s*mist|blackhead|whitehead|blemish|acne|pore|melting\s*water|exfoliant|peptide|ceramide|micellar|balm\s+cleanser|skin\s*care|skincare)\b/i,
   },
   {
     category: 'haircare',
@@ -120,7 +120,7 @@ const CATEGORY_RULES: Array<{ category: CategoryId; re: RegExp }> = [
   },
   {
     category: 'accessories',
-    re: /\b(sunglasses|watch|belt|handbag|crossbody|tote\s*bag|shoulder\s*bag|backpack|wallet|scarf|cap|beanie|hat|hair\s*claw|scrunchie|bag)\b/i,
+    re: /\b(sunglasses|watch|belt|handbag|crossbody|tote\s*bag|shoulder\s*bag|sport\s*bag|backpack|wallet|scarf|cap|beanie|hat|hair\s*claw|scrunchie|duffel|luggage|suitcase|bag)\b/i,
   },
   {
     category: 'home',
@@ -128,7 +128,7 @@ const CATEGORY_RULES: Array<{ category: CategoryId; re: RegExp }> = [
   },
   {
     category: 'clothes',
-    re: /\b(hoodie|sweatshirt|t-shirt|tshirt|tee|shirt|polo|sweater|cardigan|knit|pullover|top|blouse|camisole|tank|jacket|coat|trench|blazer|bomber|puffer|vest|jeans|denim|trousers?|pants?|chinos?|joggers?|cargo|shorts?|skirt|dress|jumpsuit|co-?ord|kurta|kurti|saree|lehenga|dupatta|activewear|leggings|sports\s*bra|clothing|apparel)\b/i,
+    re: /\b(hoodie|sweatshirt|t-shirt|tshirt|tee|shirt|overshirt|shacket|polo|sweater|cardigan|knit|pullover|top|blouse|camisole|tank|jacket|coat|trench|blazer|bomber|puffer|windbreaker|windcheater|vest|jeans|denim|trousers?|pants?|chinos?|joggers?|track\s*pants?|tracksuit|cargo|shorts?|skirt|skort|dress|jumpsuit|romper|bodysuit|co-?ord|kurta|kurti|saree|lehenga|anarkali|salwar|palazzo|sharara|ghagra|dhoti|nehru\s*jacket|sherwani|bandhgala|dupatta|kaftan|shrug|poncho|henley|flannel|activewear|leggings|sports\s*bra|clothing|apparel)\b/i,
   },
 ];
 
@@ -157,20 +157,25 @@ export function categorizeProduct(input: {
   schemaCategory?: string | null;
   breadcrumbs?: string[];
   variantLabel?: string | null;
+  productUrl?: string | null;
 }): { category: CategoryId; subCategory: string | null; attributes: ItemAttributes } {
-  const hay = [
-    input.schemaCategory ?? '',
-    ...(input.breadcrumbs ?? []),
-    input.title,
-  ].join(' ');
+  const slugText = (input.productUrl ?? '')
+    .replace(/^https?:\/\/[^/]+/i, '')
+    .replace(/\?.*$/, '')
+    .replace(/[-_/]+/g, ' ');
+  const fallbackContext = [input.schemaCategory ?? '', ...(input.breadcrumbs ?? [])].join(' ');
+  const hay = `${input.title} ${slugText} ${fallbackContext}`;
 
-  let category: CategoryId = 'other';
-  for (const rule of CATEGORY_RULES) {
-    if (rule.re.test(hay)) {
-      category = rule.category;
-      break;
+  const matchCategory = (text: string): CategoryId | null => {
+    for (const rule of CATEGORY_RULES) {
+      if (rule.re.test(text)) return rule.category;
     }
-  }
+    return null;
+  };
+
+  // Prioritize title -> URL slug -> schemaCategory/breadcrumbs (avoids noisy site breadcrumbs like Nobero!)
+  const category: CategoryId =
+    matchCategory(input.title) ?? matchCategory(slugText) ?? matchCategory(fallbackContext) ?? 'other';
 
   let subCategory: string | null = null;
   let routineStep: ItemAttributes['routineStep'];

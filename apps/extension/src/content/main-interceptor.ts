@@ -11,12 +11,18 @@ const MAX_BODY_BYTES = 256 * 1024;
 
 function emitPlatformHint(): void {
   const w = window as unknown as Record<string, unknown>;
+  const shopifyObj = w.Shopify as { currency?: { active?: string } } | undefined;
+  const activeCurrency =
+    shopifyObj?.currency && typeof shopifyObj.currency.active === 'string' && shopifyObj.currency.active.trim()
+      ? shopifyObj.currency.active.trim().toUpperCase()
+      : null;
   const hints = {
     shopify: Boolean(w.Shopify),
     woocommerce: Boolean(w.wc_add_to_cart_params),
     bigcommerce: Boolean(w.BCData || w.stencilUtils),
     magento: Boolean(w.require && typeof document !== 'undefined' && document.querySelector('[data-mage-init]')),
     sfcc: Boolean(w.CQuotient || w.dw),
+    currency: activeCurrency,
   };
   window.postMessage({ __onebag: true, type: 'ONEBAG_PLATFORM_HINTS', hints }, '*');
 }

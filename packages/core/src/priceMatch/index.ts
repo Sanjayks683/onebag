@@ -1,5 +1,6 @@
 import type { AlternateOffer, CartItemRecord, MatchStatus, OneBagSettings } from '../schema.ts';
-import { computeUnitPriceMinor, formatUnitSize, parseUnitSize, sizesMatch } from '../extractors/unitSize.ts';
+import { safeHttpUrl } from '../schema.ts';
+import { computeUnitPriceMinor, formatUnitSize, parseUnitSize, sizesMatch, totalUnits } from '../extractors/unitSize.ts';
 import { parsePrice } from '../extractors/price.ts';
 
 export interface SmartCompareLink {
@@ -57,8 +58,12 @@ export function buildSmartCompareLinks(
         { label: 'Amazon.in', url: `https://www.amazon.in/s?k=${q}`, kind: 'store' },
       );
     } else {
+      const slug = decodeURIComponent(q)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
       links.push(
-        { label: 'Myntra', url: `https://www.myntra.com/${q.replace(/%20/g, '-')}`, kind: 'store' },
+        { label: 'Myntra', url: `https://www.myntra.com/${slug || 'clothing'}`, kind: 'store' },
         { label: 'Ajio', url: `https://www.ajio.com/search/?text=${q}`, kind: 'store' },
         { label: 'Amazon.in', url: `https://www.amazon.in/s?k=${q}`, kind: 'store' },
       );
@@ -118,7 +123,9 @@ export function verifyOfferMatch(
     matchStatus = 'possible_dupe';
   } else if (isMiniMismatch) {
     const itemUnitPrice = computeUnitPriceMinor(item.priceMinor, item.unitSize);
-    if (sameCurrency && itemUnitPrice && unitPriceMinor && unitPriceMinor < itemUnitPrice * 0.92 && (offerSize?.value ?? 0) >= (item.unitSize?.value ?? 0)) {
+    const offerTot = totalUnits(offerSize) ?? 0;
+    const itemTot = totalUnits(item.unitSize) ?? 0;
+    if (sameCurrency && itemUnitPrice && unitPriceMinor && unitPriceMinor < itemUnitPrice * 0.92 && offerTot >= itemTot) {
       matchStatus = 'better_pack';
     } else {
       matchStatus = 'different_size';
@@ -249,18 +256,21 @@ export async function runPriceMatch(
     const res = await fetch(`${base}/search?q=${encodeURIComponent(query)}&format=json`);
     if (!res.ok) throw new Error(`SearXNG error (${res.status})`);
     const data = (await res.json()) as { results?: Array<{ title?: string; url?: string }> };
-    return (data.results ?? []).slice(0, 5).map((r) => ({
-      merchant: safeHost(r.url ?? '').replace(/\..*$/, '') || 'Store',
-      title: r.title ?? query,
-      url: r.url ?? '',
-      priceMinor: 0,
-      currency: item.currency,
-      matchStatus: 'unverified' as const,
-      unitPriceMinor: null,
-      savingsMinor: null,
-      source: 'searxng' as const,
-      fetchedAt: Date.now(),
-    }));
+    return (data.results ?? [])
+      .filter((r) => Boolean(safeHttpUrl(r.url)))
+      .slice(0, 5)
+      .map((r) => ({
+        merchant: safeHost(r.url ?? '').replace(/\..*$/, '') || 'Store',
+        title: r.title ?? query,
+        url: safeHttpUrl(r.url)!,
+        priceMinor: 0,
+        currency: item.currency,
+        matchStatus: 'unverified' as const,
+        unitPriceMinor: null,
+        savingsMinor: null,
+        source: 'searxng' as const,
+        fetchedAt: Date.now(),
+      }));
   }
   return [];
 }

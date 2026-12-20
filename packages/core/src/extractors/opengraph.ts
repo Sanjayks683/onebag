@@ -1,4 +1,4 @@
-import type { ExtractedProductCandidate } from '../schema.ts';
+import { decodeHtmlEntities, type ExtractedProductCandidate } from '../schema.ts';
 import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
 import { resolveUrl } from './logo.ts';
 import { safeOrigin } from './jsonld.ts';
@@ -7,7 +7,7 @@ function readMeta(doc: Document, selectors: string[]): string | null {
   for (const sel of selectors) {
     const el = doc.querySelector(sel);
     const val = el?.getAttribute('content')?.trim();
-    if (val) return val;
+    if (val) return decodeHtmlEntities(val);
   }
   return null;
 }
@@ -58,7 +58,7 @@ export function extractFromOpenGraph(doc: Document, pageUrl: string): ExtractedP
     productUrl: canonical ? resolveUrl(canonical, origin) ?? pageUrl : pageUrl,
     title: title ?? doc.querySelector('[itemprop="name"]')?.textContent?.trim() ?? null,
     brand: brand ?? doc.querySelector('[itemprop="brand"]')?.textContent?.trim() ?? null,
-    imageUrl: imageRaw ? resolveUrl(imageRaw, origin) : null,
+    imageUrl: imageRaw && !/no[-_]?image|blank\.gif|placeholder/i.test(imageRaw) ? resolveUrl(imageRaw, origin) : null,
     priceMinor: parsedPrice?.priceMinor ?? null,
     currency: parsedPrice?.currency ?? currencyRaw ?? microCurr ?? fallbackCurrency,
     quantity: 1,

@@ -1,4 +1,4 @@
-import type { ExtractedProductCandidate } from '../schema.ts';
+import { decodeHtmlEntities, type ExtractedProductCandidate } from '../schema.ts';
 import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
 import { resolveUrl } from './logo.ts';
 
@@ -32,15 +32,15 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
   let orgName: string | null = null;
   let orgLogo: string | null = null;
   const breadcrumbs: string[] = [];
-  let productNode: Record<string, unknown> | null = null;
+  const productNodes: Record<string, unknown>[] = [];
 
   for (const entity of entities) {
     const types = readTypes(entity);
-    if (types.includes('Organization') || types.includes('OnlineStore') || types.includes('Store')) {
-      if (!orgName && typeof entity.name === 'string') orgName = entity.name.trim();
+    if (types.some((t) => /(?:^|\/)(?:Organization|OnlineStore|Store)$/i.test(t))) {
+      if (!orgName && typeof entity.name === 'string') orgName = decodeHtmlEntities(entity.name.trim());
       if (!orgLogo) orgLogo = readImage(entity.logo, origin);
     }
-    if (types.includes('BreadcrumbList') && Array.isArray(entity.itemListElement)) {
+    if (types.some((t) => /(?:^|\/)BreadcrumbList$/i.test(t)) && Array.isArray(entity.itemListElement)) {
       for (const crumb of entity.itemListElement) {
         if (crumb && typeof crumb === 'object') {
           const rec = crumb as Record<string, unknown>;
@@ -50,17 +50,44 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
               : rec.item && typeof rec.item === 'object' && typeof (rec.item as Record<string, unknown>).name === 'string'
                 ? String((rec.item as Record<string, unknown>).name)
                 : null;
-          if (name && name.trim()) breadcrumbs.push(name.trim());
+          if (name && name.trim()) breadcrumbs.push(decodeHtmlEntities(name.trim()));
         }
       }
     }
-    if (!productNode && (types.includes('Product') || types.includes('ProductGroup'))) {
-      productNode = entity;
+    if (types.some((t) => /(?:^|\/)(?:Product|ProductGroup)$/i.test(t))) {
+      productNodes.push(entity);
     }
   }
 
-  if (!productNode) {
+  if (productNodes.length === 0) {
     return { candidate: null, orgName, orgLogo, breadcrumbs, hasProductSchema: false };
+  }
+
+  // Score all Product/ProductGroup nodes so real PDP products beat review-widget stubs (e.g., Chumbak)
+  const cleanPageUrl = pageUrl.split('?')[0]!.replace(/\/+$/, '').toLowerCase();
+  let productNode = productNodes[0]!;
+  let bestScore = -100;
+  for (const node of productNodes) {
+    let sc = 0;
+    const offerObj = pickOffer(node.offers);
+    const hasPrice = Boolean(offerObj && (offerObj.price !== undefined || offerObj.lowPrice !== undefined));
+    if (hasPrice) sc += 50;
+    if (Array.isArray(node.hasVariant) && node.hasVariant.length > 0) sc += 25;
+    if (node.productID || node.sku || node.gtin || node.gtin13) sc += 15;
+    const nodeName = typeof node.name === 'string' ? decodeHtmlEntities(node.name.trim()) : '';
+    if (nodeName && (!orgName || nodeName.toLowerCase() !== orgName.toLowerCase())) sc += 20;
+    const offerName = typeof offerObj?.name === 'string' ? offerObj.name.trim() : '';
+    if (!nodeName && offerName) sc += 10;
+    const nodeUrl = typeof node.url === 'string' ? node.url : typeof offerObj?.url === 'string' ? offerObj.url : '';
+    if (nodeUrl) {
+      const cleanNode = (resolveUrl(nodeUrl, origin) ?? nodeUrl).split('?')[0]!.replace(/\/+$/, '').toLowerCase();
+      if (cleanNode === cleanPageUrl) sc += 30;
+    }
+    if (!hasPrice && !Array.isArray(node.hasVariant) && node.aggregateRating) sc -= 40;
+    if (sc > bestScore) {
+      bestScore = sc;
+      productNode = node;
+    }
   }
 
   // If ProductGroup has variants, try matching the selected variant hint
@@ -75,8 +102,17 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
     });
     if (matched && typeof matched === 'object') {
       activeNode = { ...productNode, ...(matched as Record<string, unknown>) };
-    } else if (typeof productNode.hasVariant[0] === 'object' && productNode.hasVariant[0]) {
-      activeNode = { ...productNode, ...(productNode.hasVariant[0] as Record<string, unknown>) };
+    } else {
+      const inStock = productNode.hasVariant.find((v) => {
+        if (!v || typeof v !== 'object') return false;
+        const vr = v as Record<string, unknown>;
+        const vo = pickOffer(vr.offers);
+        return String(vo?.availability ?? '').toLowerCase().includes('instock');
+      });
+      const chosen = inStock ?? productNode.hasVariant[0];
+      if (typeof chosen === 'object' && chosen) {
+        activeNode = { ...productNode, ...(chosen as Record<string, unknown>) };
+      }
     }
   }
 
@@ -96,10 +132,21 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
 
   const brand =
     typeof activeNode.brand === 'string'
-      ? activeNode.brand.trim()
+      ? decodeHtmlEntities(activeNode.brand.trim())
       : activeNode.brand && typeof activeNode.brand === 'object' && typeof (activeNode.brand as Record<string, unknown>).name === 'string'
-        ? String((activeNode.brand as Record<string, unknown>).name).trim()
+        ? decodeHtmlEntities(String((activeNode.brand as Record<string, unknown>).name).trim())
         : null;
+
+  const rawTitle =
+    typeof activeNode.name === 'string' && activeNode.name.trim()
+      ? activeNode.name.trim()
+      : typeof offer?.name === 'string' && offer.name.trim()
+        ? offer.name.trim()
+        : null;
+  const title = rawTitle ? decodeHtmlEntities(rawTitle) : null;
+
+  // Recover image from sibling Product stub if winning node omits image
+  const fallbackStubImage = productNodes.map((n) => readImage(n.image, origin)).find(Boolean) ?? null;
 
   const gtin = firstString(activeNode, ['gtin13', 'gtin12', 'gtin14', 'gtin8', 'gtin', 'mpn']);
   const sku = firstString(activeNode, ['sku', 'productID']);
@@ -119,9 +166,9 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
     candidate: {
       origin,
       productUrl: resolvedUrl,
-      title: typeof activeNode.name === 'string' ? activeNode.name.trim() : null,
+      title,
       brand,
-      imageUrl: readImage(activeNode.image, origin),
+      imageUrl: readImage(activeNode.image, origin) ?? fallbackStubImage,
       variantLabel: variantParts.length > 0 ? variantParts.join(' · ') : null,
       priceMinor: parsedPrice?.priceMinor ?? null,
       mrpMinor: parsedMrp && parsedPrice && parsedMrp.priceMinor > parsedPrice.priceMinor ? parsedMrp.priceMinor : null,
@@ -131,7 +178,7 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
       sku,
       schemaCategory: typeof activeNode.category === 'string' ? activeNode.category : null,
       breadcrumbs,
-      description: typeof activeNode.description === 'string' ? activeNode.description : null,
+      description: typeof activeNode.description === 'string' ? decodeHtmlEntities(activeNode.description) : null,
       source: 'json-ld',
       confidence: parsedPrice ? 0.9 : 0.72,
     },
@@ -174,7 +221,10 @@ function pickOffer(offers: unknown): Record<string, unknown> | null {
 }
 
 function readImage(image: unknown, origin: string): string | null {
-  if (typeof image === 'string') return resolveUrl(image, origin);
+  if (typeof image === 'string') {
+    if (/no[-_]?image|blank\.gif|placeholder/i.test(image)) return null;
+    return resolveUrl(image, origin);
+  }
   if (Array.isArray(image)) {
     for (const item of image) {
       const r = readImage(item, origin);

@@ -92,14 +92,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           fetchLogoAsDataUrl(urlList, payload.candidate.origin),
           settings.cacheThumbnails ? cacheProductImageAsDataUrl(payload.candidate.imageUrl) : Promise.resolve(payload.candidate.imageUrl ?? null),
         ]);
-        const { item } = await upsertCapturedProduct({
+        const { item, merged, previousQty } = await upsertCapturedProduct({
           candidate: { ...payload.candidate, imageUrl: cachedImageUrl },
           storeName: payload.storeName,
           logoDataUrl,
           platform: payload.platform,
           cartUrl: payload.cartUrl,
         });
-        sendResponse({ ok: true, itemId: item.id, title: item.title, showToast: settings.showCaptureToast });
+        sendResponse({ ok: true, itemId: item.id, merged, previousQty, title: item.title, showToast: settings.showCaptureToast });
       } catch (err) {
         sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Capture failed' });
       }
@@ -120,7 +120,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg?.type === 'ONEBAG_UNDO_ITEM' && typeof msg.itemId === 'string') {
     (async () => {
-      await db.items.delete(msg.itemId);
+      if (msg.merged && typeof msg.previousQty === 'number' && msg.previousQty >= 1) {
+        await db.items.update(msg.itemId, { quantity: msg.previousQty, updatedAt: Date.now() });
+      } else {
+        await db.items.delete(msg.itemId);
+      }
       await updateExtensionBadge();
       sendResponse({ ok: true });
     })();

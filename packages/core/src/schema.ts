@@ -308,6 +308,25 @@ export function makeId(): string {
   return `${tsHex.slice(0, 8)}-${tsHex.slice(8, 12)}-7${randHex.slice(0, 3)}-${((parseInt(randHex.slice(3, 4), 16) & 0x3) | 0x8).toString(16)}${randHex.slice(4, 7)}-${randHex.slice(7, 19)}`;
 }
 
+/** Decode common HTML entities commonly emitted in JSON-LD and meta tags (e.g., "Neeman&#39;s"). */
+export function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff ? String.fromCodePoint(code) : '';
+    });
+}
+
 /** Only allow http/https external URLs — prevents javascript:/data:/vbscript: XSS sinks. */
 export function safeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw || typeof raw !== 'string') return null;

@@ -68,7 +68,7 @@ export async function upsertCapturedProduct(payload: {
   logoDataUrl?: string | null;
   platform?: PlatformKind;
   cartUrl?: string | null;
-}): Promise<{ item: CartItemRecord; merged: boolean }> {
+}): Promise<{ item: CartItemRecord; merged: boolean; previousQty: number }> {
   const settings = await getSettings();
   const c = payload.candidate;
   const now = Date.now();
@@ -99,14 +99,16 @@ export async function upsertCapturedProduct(payload: {
   const existing = await db.items.where('fingerprint').equals(fingerprint).first();
 
   if (existing && !existing.deletedAt && existing.status === 'in_bag') {
+    const previousQty = existing.quantity;
     const addQty = Math.min(99, Math.max(1, Math.round(Number(c.quantity ?? 1) || 1)));
     const nextQty = Math.min(99, existing.quantity + addQty);
     const safePrice = c.priceMinor && Number.isFinite(c.priceMinor) && c.priceMinor > 0 ? Math.round(c.priceMinor) : existing.priceMinor;
+    const cleanImg = c.imageUrl && !/no[-_]?image|blank\.gif/i.test(c.imageUrl) ? c.imageUrl : null;
     const updated: CartItemRecord = {
       ...existing,
       quantity: nextQty,
       priceMinor: safePrice,
-      imageUrl: existing.imageUrl || safeHttpUrl(c.imageUrl) || (c.imageUrl?.startsWith('data:image/') ? c.imageUrl : null),
+      imageUrl: existing.imageUrl || safeHttpUrl(cleanImg) || (cleanImg?.startsWith('data:image/') ? cleanImg : null),
       updatedAt: now,
     };
     await db.items.put(updated);
@@ -119,7 +121,7 @@ export async function upsertCapturedProduct(payload: {
     });
     notifySync();
     await updateExtensionBadge();
-    return { item: updated, merged: true };
+    return { item: updated, merged: true, previousQty };
   }
 
   const title = c.title?.trim() || 'Untitled item';
@@ -128,16 +130,19 @@ export async function upsertCapturedProduct(payload: {
     schemaCategory: c.schemaCategory,
     breadcrumbs: c.breadcrumbs,
     variantLabel: c.variantLabel,
+    productUrl: c.productUrl,
   });
   const safeProductUrl = safeHttpUrl(c.productUrl) ?? safeHttpUrl(origin) ?? 'https://onebag.local/';
-  const safeImageUrl = c.imageUrl?.startsWith('data:image/') ? c.imageUrl : safeHttpUrl(c.imageUrl);
+  const cleanCandidateImg = c.imageUrl && !/no[-_]?image|blank\.gif/i.test(c.imageUrl) ? c.imageUrl : null;
+  const safeImageUrl = cleanCandidateImg?.startsWith('data:image/') ? cleanCandidateImg : safeHttpUrl(cleanCandidateImg);
   const clampedPriceMinor =
     c.priceMinor && Number.isFinite(c.priceMinor) && c.priceMinor > 0 ? Math.round(c.priceMinor) : 0;
   const clampedQty = Math.min(99, Math.max(1, Math.round(Number(c.quantity ?? 1) || 1)));
   const unitSize = parseUnitSize(`${title} ${c.variantLabel ?? ''}`);
   const currency = (c.currency || settings.displayCurrency).toUpperCase();
   const fabric = parseFabric(c.specsText || c.description, title, clampedPriceMinor, currency);
-  const actives = detectActives(`${title} ${c.ingredientsRaw ?? ''} ${c.description ?? ''}`);
+  // Do NOT scan marketing description prose into detectActives — avoids false SPF tags on exfoliating acids!
+  const actives = detectActives(`${title} ${c.ingredientsRaw ?? ''}`);
 
   const record: CartItemRecord = {
     id: makeId(),
@@ -182,7 +187,7 @@ export async function upsertCapturedProduct(payload: {
   });
   notifySync();
   await updateExtensionBadge();
-  return { item: record, merged: false };
+  return { item: record, merged: false, previousQty: 0 };
 }
 
 export async function appendLog(entry: Omit<CaptureLogEntry, 'id' | 'timestamp'>): Promise<void> {

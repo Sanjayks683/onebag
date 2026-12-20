@@ -7,6 +7,7 @@ import {
   parseFabric,
   parsePrice,
   parseUnitSize,
+  safeHttpUrl,
   type CategoryId,
   type CurrencyCode,
 } from '@onebag/core';
@@ -75,7 +76,17 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
 
     let safeUrl = url.trim();
     if (!safeUrl) safeUrl = 'https://manual.onebag.local/item';
+    if (/^(javascript|data|vbscript|file):/i.test(safeUrl)) {
+      setError('Enter a valid http:// or https:// product URL.');
+      return;
+    }
     if (!/^https?:\/\//i.test(safeUrl)) safeUrl = `https://${safeUrl}`;
+    const validatedUrl = safeHttpUrl(safeUrl);
+    if (!validatedUrl) {
+      setError('That URL looks invalid.');
+      return;
+    }
+    safeUrl = validatedUrl;
 
     let origin = 'https://manual.onebag.local';
     try {

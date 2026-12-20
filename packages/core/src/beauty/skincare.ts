@@ -192,9 +192,14 @@ export function buildRoutinePlan(items: CartItemRecord[]): RoutinePlan {
     const isAcid = actives.includes('aha') || actives.includes('bha');
     const isSpf = step === 'sunscreen' || actives.includes('spf');
     const isVitC = actives.includes('vitamin_c');
+    const isWashOffCleanser = step === 'cleanser';
 
     if (isSpf) {
       am.push(item);
+    } else if (isWashOffCleanser) {
+      am.push(item);
+      pmNightA.push(item);
+      pmNightB.push(item);
     } else if (isRetinoid) {
       pmNightA.push(item);
     } else if (isAcid) {

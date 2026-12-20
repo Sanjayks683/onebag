@@ -130,8 +130,11 @@ export function extractLogoCandidatesFromDom(doc: Document, origin: string, orgL
     candidates.push({ url: resolved, score });
   };
 
-  // 1. Structured Organization / Brand logo from JSON-LD
-  if (orgLogoUrl) push(orgLogoUrl, 130);
+  // 1. Structured Organization / Brand logo from JSON-LD (deprioritize white-on-white logos)
+  if (orgLogoUrl) {
+    const isWhiteInverse = /white[-_]?logo|logo[-_]?white|white\.svg|inverse|light[-_]?logo/i.test(orgLogoUrl);
+    push(orgLogoUrl, isWhiteInverse ? 25 : 130);
+  }
 
   // 2. Meta og:logo or Windows tile image
   push(doc.querySelector('meta[property="og:logo"]')?.getAttribute('content'), 125);
@@ -163,7 +166,8 @@ export function extractLogoCandidatesFromDom(doc: Document, origin: string, orgL
   for (const img of headerImgs.slice(0, 4)) {
     const src = img.getAttribute('src') || img.getAttribute('data-src');
     if (src && !src.startsWith('data:image/svg')) {
-      push(src, 98);
+      const isWhiteInverse = /white[-_]?logo|logo[-_]?white|white\.svg|inverse|light[-_]?logo/i.test(src);
+      push(src, isWhiteInverse ? 15 : 98);
     }
   }
 
@@ -176,6 +180,9 @@ export function extractLogoCandidatesFromDom(doc: Document, origin: string, orgL
   return candidates.map((c) => c.url);
 }
 
+const UI_ICON_SVG_RE =
+  /\b(icon[-_](?:close|hamburger|menu|search|cart|bag|drawer|chevron|arrow|account|user|wishlist|toggle|burger|caret|filter)|hamburger|drawer-close|close-btn)\b/i;
+
 /**
  * Serialize a tiny inline header `<svg>` logo directly from the brand's live site
  * when a store renders its wordmark as inline SVG instead of an `<img>`.
@@ -184,8 +191,11 @@ export function extractInlineHeaderLogoSvg(doc: Document): string | null {
   const svgs = Array.from(
     doc.querySelectorAll('header a[href="/"] svg, header [class*="logo" i] svg'),
   );
-  for (const svg of svgs.slice(0, 3)) {
+  for (const svg of svgs.slice(0, 5)) {
     try {
+      if (svg.closest('button')) continue;
+      const meta = `${svg.getAttribute('class') ?? ''} ${svg.getAttribute('id') ?? ''} ${svg.getAttribute('aria-label') ?? ''} ${svg.parentElement?.getAttribute('class') ?? ''}`;
+      if (UI_ICON_SVG_RE.test(meta)) continue;
       const rect = svg.getBoundingClientRect();
       if ((rect.width > 0 && rect.width < 12) || (rect.height > 0 && rect.height < 12)) continue;
       if (rect.width > 360 || rect.height > 120) continue;
@@ -194,7 +204,8 @@ export function extractInlineHeaderLogoSvg(doc: Document): string | null {
       if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
       const markup = clone.outerHTML;
       const isUnsafe = /<(?:script|foreignObject|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:|data:/i.test(markup);
-      if (markup.length > 16 && markup.length <= 24 * 1024 && !isUnsafe) {
+      const isPureWhite = /fill\s*=\s*["'](?:#fff|#ffffff|white)["']/i.test(markup) && !/fill\s*=\s*["'](?:#[0-8a-d]|black|rgb\(\s*[0-9]{1,2}\s*,)/i.test(markup);
+      if (markup.length > 16 && markup.length <= 24 * 1024 && !isUnsafe && !isPureWhite) {
         return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
       }
     } catch {

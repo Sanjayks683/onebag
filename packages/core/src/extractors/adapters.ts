@@ -13,7 +13,7 @@ export interface NetworkCartEvent {
 }
 
 export const CART_MUTATION_URL_RE =
-  /(\/cart\/(add|change|update)(\.js)?|wc-ajax=add_to_cart|\/wp-json\/wc\/store\/v1\/cart\/(items|add-item)|\/remote\/v1\/cart\/add|\/api\/storefront\/carts|checkout\/cart\/add|\/V1\/(guest-)?carts\/.*\/items|Cart-AddProduct|\/b2c-carts\/.*\/items|\/add[-_]?to[-_]?(cart|bag|basket|tote)|\/(cart|bag|basket)\/(add|items|lines))/i;
+  /(\/cart\/(add|change|update)(\.js|\.json)?|wc-ajax=add_to_cart|\/wp-json\/wc\/store\/v1\/cart\/(items|add-item)|\/remote\/v1\/cart\/add|\/api\/storefront\/carts|checkout\/cart\/add|\/V1\/(guest-)?carts\/.*\/items|Cart-AddProduct|\/b2c-carts\/.*\/items|\/add[-_]?to[-_]?(cart|bag|basket|tote)|\/(cart|bag|basket)\/(add|add-item|items|lines)|add[-_]cart)/i;
 
 export function isCartMutationUrl(url: string): boolean {
   return CART_MUTATION_URL_RE.test(url);
@@ -37,13 +37,20 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
   if (!responseJson || typeof responseJson !== 'object') return [];
   const data = responseJson as Record<string, unknown>;
 
-  // Shopify /cart/add.js (single item or { items: [...] })
-  if (/\/cart\/add(\.js)?/i.test(url)) {
+  // Shopify /cart/add.js (single item or { items: [...] }) — guard against non-Shopify major-unit APIs
+  if (/\/cart\/add(\.js|\.json)?/i.test(url)) {
     const rawItems = Array.isArray(data.items) ? data.items : [data];
     const parsed: ExtractedProductCandidate[] = [];
     for (const raw of rawItems) {
       if (!raw || typeof raw !== 'object') continue;
       const r = raw as Record<string, unknown>;
+      const looksLikeShopify =
+        'variant_id' in r ||
+        'product_title' in r ||
+        'final_price' in r ||
+        'featured_image' in r ||
+        'handle' in r;
+      if (!looksLikeShopify) continue;
       const title = typeof r.product_title === 'string' ? r.product_title : typeof r.title === 'string' ? r.title : null;
       const cents = typeof r.final_price === 'number' ? r.final_price : typeof r.price === 'number' ? r.price : null;
       if (!title && cents === null) continue;
@@ -61,10 +68,11 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
         productUrl: resolveUrl(rawUrl, origin) ?? pageUrl,
         title,
         brand: typeof r.vendor === 'string' ? r.vendor : null,
-        imageUrl: rawImg ? resolveUrl(rawImg, origin) : null,
+        imageUrl: rawImg && !/no[-_]?image/i.test(rawImg) ? resolveUrl(rawImg, origin) : null,
         variantLabel: variant,
         priceMinor: cents !== null && cents > 0 ? Math.round(cents) : null,
-        currency: typeof data.currency === 'string' ? data.currency : fallbackCurrency,
+        // Leave currency null if Shopify payload omits it so JSON-LD/Shopify.currency.active wins in mergeCandidates
+        currency: typeof data.currency === 'string' && data.currency.trim() ? data.currency.trim().toUpperCase() : null,
         quantity: typeof r.quantity === 'number' && r.quantity > 0 ? r.quantity : 1,
         sku: typeof r.sku === 'string' ? r.sku : r.variant_id ? String(r.variant_id) : null,
         schemaCategory: typeof r.product_type === 'string' ? r.product_type : null,
@@ -124,10 +132,11 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
   if (candidateNode && typeof candidateNode === 'object') {
     const c = candidateNode as Record<string, unknown>;
     const title = readFirstString(c, ['product_title', 'productName', 'title', 'name']);
-    const rawPrice = c.price ?? c.salePrice ?? c.sellingPrice ?? c.unitPrice ?? c.amount;
+    const rawPrice = c.price ?? c.salePrice ?? c.sellingPrice ?? c.selling_price ?? c.discounted_price ?? c.offerPrice ?? c.unitPrice ?? c.amount;
+    const explicitCurr = readFirstString(c, ['currency', 'currencyCode', 'currency_code']);
     const parsedPrice = parsePrice(
       typeof rawPrice === 'string' || typeof rawPrice === 'number' ? rawPrice : null,
-      readFirstString(c, ['currency', 'currencyCode']),
+      explicitCurr,
       fallbackCurrency,
     );
     if (title || parsedPrice) {
@@ -140,10 +149,10 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
             : pageUrl,
           title,
           brand: readFirstString(c, ['brand', 'vendor', 'brandName']),
-          imageUrl: img ? resolveUrl(img, origin) : null,
+          imageUrl: img && !/no[-_]?image/i.test(img) ? resolveUrl(img, origin) : null,
           variantLabel: readFirstString(c, ['variant', 'variantName', 'size', 'color', 'shade']),
           priceMinor: parsedPrice?.priceMinor ?? null,
-          currency: parsedPrice?.currency ?? fallbackCurrency,
+          currency: explicitCurr ?? parsedPrice?.currency ?? null,
           quantity: typeof c.quantity === 'number' && c.quantity > 0 ? c.quantity : typeof c.qty === 'number' && c.qty > 0 ? c.qty : 1,
           sku: readFirstString(c, ['sku', 'productId', 'id']),
           source: 'network',
@@ -188,6 +197,10 @@ export function mergeCandidates(candidates: ExtractedProductCandidate[]): Extrac
     return base[key];
   };
 
+  const finalPrice = pick('priceMinor');
+  const rawMrp = pick('mrpMinor');
+  const safeMrp = rawMrp && finalPrice && rawMrp > finalPrice ? rawMrp : null;
+
   return {
     origin: base.origin,
     productUrl: pick('productUrl'),
@@ -195,8 +208,8 @@ export function mergeCandidates(candidates: ExtractedProductCandidate[]): Extrac
     brand: pick('brand'),
     imageUrl: pick('imageUrl'),
     variantLabel: pick('variantLabel'),
-    priceMinor: pick('priceMinor'),
-    mrpMinor: pick('mrpMinor'),
+    priceMinor: finalPrice,
+    mrpMinor: safeMrp,
     currency: pick('currency'),
     quantity: pick('quantity') ?? 1,
     gtin: pick('gtin'),

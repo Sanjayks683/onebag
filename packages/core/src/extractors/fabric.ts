@@ -102,7 +102,7 @@ export function parseFabric(
 
   const utilityException = UTILITY_EXCEPTION_RE.test(`${title ?? ''} ${specsText}`);
   const syntheticHeavy = syntheticPct >= 85;
-  const priceFloorMinor = currency === 'INR' ? 250000 : currency === 'JPY' ? 5000 : 3500;
+  const priceFloorMinor = currency === 'INR' ? 250000 : currency === 'JPY' ? 5000 : currency === 'AED' ? 13000 : 3500;
   const raw = fibers.map((f) => `${f.pct}% ${capitalize(f.name)}`).join(', ');
 
   let note: string | null = null;
