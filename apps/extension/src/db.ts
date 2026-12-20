@@ -351,6 +351,354 @@ export async function consolidateExistingBagVariants(): Promise<number> {
   return mergedCount;
 }
 
+export interface SyncChangeResult {
+  changedCount: number;
+  removedItems: number;
+  updatedQty: number;
+  restoreRecords: CartItemRecord[];
+  summary: string | null;
+}
+
+function norm(s: string | null | undefined): string {
+  return (s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function itemMatchesTarget(
+  item: CartItemRecord,
+  target: { sku?: string | null; title?: string | null; productUrl?: string | null; variantLabel?: string | null },
+): { matched: boolean; variantIdx: number | null } {
+  const tSku = norm(target.sku);
+  const tGroup = target.productUrl ? buildProductGroupKey(item.origin, target.productUrl) : null;
+  const tBase = target.title ? norm(splitVariantTitleSuffix(target.title, target.variantLabel).baseTitle) : '';
+  const tVar = norm(target.variantLabel);
+  const itemBase = norm(splitVariantTitleSuffix(item.title, item.variantLabel).baseTitle);
+
+  const variants = item.variants && item.variants.length > 0 ? item.variants : null;
+
+  // 1. Exact SKU / variant_id match inside multi-variant lines
+  if (tSku && variants) {
+    const vIdx = variants.findIndex((v) => norm(v.sku) === tSku);
+    if (vIdx >= 0) return { matched: true, variantIdx: vIdx };
+  }
+
+  // 2. Product group key (URL ignoring ?variant=) or base title match
+  const productMatches =
+    Boolean(tGroup && (item.productGroupKey || buildProductGroupKey(item.origin, item.productUrl)) === tGroup) ||
+    Boolean(tBase && (itemBase === tBase || itemBase.includes(tBase) || tBase.includes(itemBase)));
+
+  if (!productMatches) return { matched: false, variantIdx: null };
+
+  if (variants && tVar) {
+    const vIdx = variants.findIndex(
+      (v) =>
+        norm(v.label) === tVar ||
+        norm(v.label).replace(/^size\s+/i, '') === tVar.replace(/^size\s+/i, '') ||
+        tVar.includes(norm(v.label)),
+    );
+    if (vIdx >= 0) return { matched: true, variantIdx: vIdx };
+  }
+  return { matched: true, variantIdx: null };
+}
+
+/**
+ * Reconcile OneBag's active in_bag non-sample items for ONE store against an authoritative
+ * live cart snapshot (Shopify /cart.js, /cart/change.js, /cart/update.js, /cart/clear.js, WooCommerce Store API).
+ */
+export async function reconcileStoreCartSnapshot(
+  origin: string,
+  snapshotItems: ExtractedProductCandidate[],
+): Promise<SyncChangeResult> {
+  const active = await db.items
+    .where('origin')
+    .equals(origin)
+    .filter((i) => !i.deletedAt && i.status === 'in_bag' && !i.isSample)
+    .toArray();
+  if (active.length === 0) {
+    return { changedCount: 0, removedItems: 0, updatedQty: 0, restoreRecords: [], summary: null };
+  }
+
+  const now = Date.now();
+  const restoreRecords: CartItemRecord[] = [];
+  const toPut: CartItemRecord[] = [];
+  let removedItems = 0;
+  let updatedQty = 0;
+
+  // Build normalized snapshot entries
+  const snapEntries = snapshotItems.map((s) => {
+    const split = splitVariantTitleSuffix(s.title ?? '', s.variantLabel);
+    return {
+      sku: norm(s.sku),
+      groupKey: buildProductGroupKey(origin, s.productUrl),
+      baseTitle: norm(split.baseTitle),
+      variantLabel: norm(split.extractedVariant || s.variantLabel || 'Standard'),
+      rawVariantLabel: split.extractedVariant || s.variantLabel || 'Standard',
+      quantity: Math.max(0, Math.min(99, Math.round(s.quantity ?? 1))),
+      priceMinor: s.priceMinor && Number.isFinite(s.priceMinor) && s.priceMinor > 0 ? Math.round(s.priceMinor) : 0,
+    };
+  });
+
+  for (const item of active) {
+    const itemGroup = item.productGroupKey || buildProductGroupKey(item.origin, item.productUrl);
+    const itemBase = norm(splitVariantTitleSuffix(item.title, item.variantLabel).baseTitle);
+    const hasMulti = Boolean(item.variants && item.variants.length > 0);
+    const lines: ItemVariantLine[] = hasMulti
+      ? item.variants!.map((v) => ({ ...v }))
+      : [
+          {
+            label: splitVariantTitleSuffix(item.title, item.variantLabel).extractedVariant || item.variantLabel || 'Standard',
+            quantity: item.quantity,
+            priceMinor: item.priceMinor,
+          },
+        ];
+
+    const keptLines: ItemVariantLine[] = [];
+    let itemChanged = false;
+
+    for (const line of lines) {
+      const lSku = norm(line.sku);
+      const lVar = norm(line.label).replace(/^size\s+/i, '');
+      const match = snapEntries.find((s) => {
+        if (lSku && s.sku && lSku === s.sku) return true;
+        const sameProd = s.groupKey === itemGroup || (itemBase && s.baseTitle && s.baseTitle === itemBase);
+        if (!sameProd) return false;
+        const sVar = s.variantLabel.replace(/^size\s+/i, '');
+        return !lVar || !sVar || lVar === 'standard' || sVar === 'standard' || lVar === sVar;
+      });
+
+      if (!match || match.quantity <= 0) {
+        itemChanged = true;
+        removedItems += 1;
+        continue;
+      }
+
+      const nextPrice = match.priceMinor > 0 ? match.priceMinor : line.priceMinor;
+      if (match.quantity !== line.quantity || nextPrice !== line.priceMinor) {
+        itemChanged = true;
+        updatedQty += 1;
+      }
+      keptLines.push({
+        ...line,
+        quantity: match.quantity,
+        priceMinor: nextPrice,
+        sku: line.sku || match.sku || null,
+      });
+    }
+
+    if (!itemChanged) continue;
+    restoreRecords.push(structuredClone(item));
+
+    if (keptLines.length === 0) {
+      toPut.push({ ...item, deletedAt: now, updatedAt: now });
+    } else {
+      const totalQty = keptLines.reduce((s, v) => s + v.quantity, 0);
+      const singleStd = keptLines.length === 1 && keptLines[0]!.label === 'Standard';
+      toPut.push({
+        ...item,
+        variants: singleStd ? undefined : keptLines,
+        variantLabel: singleStd ? null : formatVariantSummary(keptLines),
+        quantity: totalQty,
+        priceMinor: keptLines[0]!.priceMinor,
+        updatedAt: now,
+      });
+    }
+  }
+
+  if (toPut.length === 0) {
+    return { changedCount: 0, removedItems: 0, updatedQty: 0, restoreRecords: [], summary: null };
+  }
+
+  await db.items.bulkPut(toPut);
+  await appendLog({
+    origin,
+    source: 'network',
+    status: 'merged',
+    detail: `Cart synced: ${removedItems} removed, ${updatedQty} updated`,
+  });
+  notifySync();
+  await updateExtensionBadge();
+
+  const summary =
+    removedItems > 0 && updatedQty === 0
+      ? snapshotItems.length === 0
+        ? `Cleared ${removedItems} item${removedItems === 1 ? '' : 's'} from ${domainToDisplayName(origin)}`
+        : `Removed ${removedItems} item${removedItems === 1 ? '' : 's'} from OneBag`
+      : `Synced ${domainToDisplayName(origin)} cart`;
+
+  return { changedCount: toPut.length, removedItems, updatedQty, restoreRecords, summary };
+}
+
+/** Remove one item, one specific variant, or clear all non-sample in_bag items for an origin. */
+export async function removeFromStoreCart(
+  origin: string,
+  target: {
+    sku?: string | null;
+    title?: string | null;
+    productUrl?: string | null;
+    variantLabel?: string | null;
+    removeAll?: boolean;
+    decrementOnly?: boolean;
+  },
+): Promise<SyncChangeResult> {
+  const active = await db.items
+    .where('origin')
+    .equals(origin)
+    .filter((i) => !i.deletedAt && i.status === 'in_bag' && !i.isSample)
+    .toArray();
+  if (active.length === 0) {
+    return { changedCount: 0, removedItems: 0, updatedQty: 0, restoreRecords: [], summary: null };
+  }
+
+  const now = Date.now();
+  if (target.removeAll) {
+    const restoreRecords = active.map((i) => structuredClone(i));
+    await db.items.bulkPut(active.map((i) => ({ ...i, deletedAt: now, updatedAt: now })));
+    await appendLog({ origin, source: 'network', status: 'merged', detail: `Cleared ${active.length} items from cart` });
+    notifySync();
+    await updateExtensionBadge();
+    return {
+      changedCount: active.length,
+      removedItems: active.length,
+      updatedQty: 0,
+      restoreRecords,
+      summary: `Cleared ${active.length} item${active.length === 1 ? '' : 's'} from ${domainToDisplayName(origin)}`,
+    };
+  }
+
+  for (const item of active) {
+    const { matched, variantIdx } = itemMatchesTarget(item, target);
+    if (!matched) continue;
+    const restoreRecords = [structuredClone(item)];
+
+    if (variantIdx !== null && item.variants && item.variants.length > 0) {
+      const nextVariants = item.variants.map((v) => ({ ...v }));
+      const cur = nextVariants[variantIdx]!;
+      if (target.decrementOnly && cur.quantity > 1) {
+        nextVariants[variantIdx] = { ...cur, quantity: cur.quantity - 1 };
+      } else {
+        nextVariants.splice(variantIdx, 1);
+      }
+
+      if (nextVariants.length === 0) {
+        await db.items.update(item.id, { deletedAt: now, updatedAt: now });
+      } else {
+        const singleStd = nextVariants.length === 1 && nextVariants[0]!.label === 'Standard';
+        await db.items.update(item.id, {
+          variants: singleStd ? undefined : nextVariants,
+          variantLabel: singleStd ? null : formatVariantSummary(nextVariants),
+          quantity: nextVariants.reduce((s, v) => s + v.quantity, 0),
+          priceMinor: nextVariants[0]!.priceMinor,
+          updatedAt: now,
+        });
+      }
+      notifySync();
+      await updateExtensionBadge();
+      return {
+        changedCount: 1,
+        removedItems: target.decrementOnly && cur.quantity > 1 ? 0 : 1,
+        updatedQty: target.decrementOnly && cur.quantity > 1 ? 1 : 0,
+        restoreRecords,
+        summary:
+          target.decrementOnly && cur.quantity > 1
+            ? `Updated ${item.title} (${cur.label} → ${cur.quantity - 1})`
+            : `Removed ${cur.label} of ${item.title.slice(0, 24)}`,
+      };
+    }
+
+    if (target.decrementOnly && item.quantity > 1) {
+      await db.items.update(item.id, { quantity: item.quantity - 1, updatedAt: now });
+      notifySync();
+      await updateExtensionBadge();
+      return {
+        changedCount: 1,
+        removedItems: 0,
+        updatedQty: 1,
+        restoreRecords,
+        summary: `Updated ${item.title.slice(0, 26)} (qty → ${item.quantity - 1})`,
+      };
+    }
+
+    await db.items.update(item.id, { deletedAt: now, updatedAt: now });
+    await appendLog({ origin, source: 'network', status: 'merged', detail: `Removed ${item.title} (synced from store)` });
+    notifySync();
+    await updateExtensionBadge();
+    return {
+      changedCount: 1,
+      removedItems: 1,
+      updatedQty: 0,
+      restoreRecords,
+      summary: `Removed ${item.title.slice(0, 28)}`,
+    };
+  }
+
+  return { changedCount: 0, removedItems: 0, updatedQty: 0, restoreRecords: [], summary: null };
+}
+
+/** Update exact quantity from a targeted store PATCH/PUT cart update. */
+export async function updateStoreCartItemQty(
+  origin: string,
+  target: { sku?: string | null; title?: string | null; productUrl?: string | null; variantLabel?: string | null },
+  quantity: number,
+): Promise<SyncChangeResult> {
+  if (quantity <= 0) return removeFromStoreCart(origin, target);
+  const active = await db.items
+    .where('origin')
+    .equals(origin)
+    .filter((i) => !i.deletedAt && i.status === 'in_bag' && !i.isSample)
+    .toArray();
+  const clamped = Math.min(99, Math.max(1, Math.round(quantity)));
+
+  for (const item of active) {
+    const { matched, variantIdx } = itemMatchesTarget(item, target);
+    if (!matched) continue;
+    const restoreRecords = [structuredClone(item)];
+    if (variantIdx !== null && item.variants) {
+      const nextVariants = item.variants.map((v, idx) => (idx === variantIdx ? { ...v, quantity: clamped } : { ...v }));
+      await db.items.update(item.id, {
+        variants: nextVariants,
+        quantity: nextVariants.reduce((s, v) => s + v.quantity, 0),
+        updatedAt: Date.now(),
+      });
+    } else {
+      await db.items.update(item.id, { quantity: clamped, updatedAt: Date.now() });
+    }
+    notifySync();
+    await updateExtensionBadge();
+    return {
+      changedCount: 1,
+      removedItems: 0,
+      updatedQty: 1,
+      restoreRecords,
+      summary: `Updated ${item.title.slice(0, 26)} (qty → ${clamped})`,
+    };
+  }
+  return { changedCount: 0, removedItems: 0, updatedQty: 0, restoreRecords: [], summary: null };
+}
+
+/** When user completes checkout (/thank_you, /order-confirmed), mark items purchased instead of deleting them. */
+export async function markStorePurchasedOnThankYou(origin: string): Promise<SyncChangeResult> {
+  const active = await db.items
+    .where('origin')
+    .equals(origin)
+    .filter((i) => !i.deletedAt && i.status === 'in_bag' && !i.isSample)
+    .toArray();
+  if (active.length === 0) {
+    return { changedCount: 0, removedItems: 0, updatedQty: 0, restoreRecords: [], summary: null };
+  }
+  const restoreRecords = active.map((i) => structuredClone(i));
+  const now = Date.now();
+  await db.items.bulkPut(active.map((i) => ({ ...i, status: 'purchased' as const, updatedAt: now })));
+  await appendLog({ origin, source: 'network', status: 'merged', detail: `Order completed: marked ${active.length} bought` });
+  notifySync();
+  await updateExtensionBadge();
+  return {
+    changedCount: active.length,
+    removedItems: 0,
+    updatedQty: active.length,
+    restoreRecords,
+    summary: `Marked ${active.length} ${domainToDisplayName(origin)} item${active.length === 1 ? '' : 's'} as bought`,
+  };
+}
+
 export async function appendLog(entry: Omit<CaptureLogEntry, 'id' | 'timestamp'>): Promise<void> {
   await db.logs.put({
     ...entry,

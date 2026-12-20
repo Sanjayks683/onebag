@@ -1,5 +1,15 @@
-import { db, getSettings, updateExtensionBadge, updateItemVariantQty, upsertCapturedProduct } from './db.ts';
-import { buildDirectStoreIconCandidates, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
+import {
+  db,
+  getSettings,
+  markStorePurchasedOnThankYou,
+  reconcileStoreCartSnapshot,
+  removeFromStoreCart,
+  updateExtensionBadge,
+  updateItemVariantQty,
+  updateStoreCartItemQty,
+  upsertCapturedProduct,
+} from './db.ts';
+import { buildDirectStoreIconCandidates, type CartItemRecord, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
 
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
@@ -139,6 +149,52 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       } else {
         await db.items.delete(msg.itemId);
       }
+      await updateExtensionBadge();
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'ONEBAG_SYNC_CART_SNAPSHOT' && typeof msg.origin === 'string' && Array.isArray(msg.items)) {
+    (async () => {
+      const settings = await getSettings();
+      const res = await reconcileStoreCartSnapshot(msg.origin, msg.items as ExtractedProductCandidate[]);
+      sendResponse({ ok: true, ...res, showToast: settings.showCaptureToast });
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'ONEBAG_REMOVE_FROM_CART' && typeof msg.origin === 'string') {
+    (async () => {
+      const settings = await getSettings();
+      const res = await removeFromStoreCart(msg.origin, msg.target ?? {});
+      sendResponse({ ok: true, ...res, showToast: settings.showCaptureToast });
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'ONEBAG_UPDATE_CART_QTY' && typeof msg.origin === 'string' && typeof msg.quantity === 'number') {
+    (async () => {
+      const settings = await getSettings();
+      const res = await updateStoreCartItemQty(msg.origin, msg.target ?? {}, msg.quantity);
+      sendResponse({ ok: true, ...res, showToast: settings.showCaptureToast });
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'ONEBAG_MARK_PURCHASED' && typeof msg.origin === 'string') {
+    (async () => {
+      const settings = await getSettings();
+      const res = await markStorePurchasedOnThankYou(msg.origin);
+      sendResponse({ ok: true, ...res, showToast: settings.showCaptureToast });
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'ONEBAG_RESTORE_ITEMS' && Array.isArray(msg.records)) {
+    (async () => {
+      const clean = (msg.records as CartItemRecord[]).filter((r) => Boolean(r && typeof r.id === 'string'));
+      if (clean.length > 0) await db.items.bulkPut(clean);
       await updateExtensionBadge();
       sendResponse({ ok: true });
     })();

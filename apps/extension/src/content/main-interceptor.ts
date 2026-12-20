@@ -1,13 +1,80 @@
 /**
  * MV3 world:"MAIN" network interceptor (zero external imports; bundled as self-contained IIFE).
- * Watches ONLY cart-mutation endpoints to avoid overhead on unrelated page requests.
- * Strips cookies/headers/PII before relaying to the ISOLATED content bridge via postMessage.
+ * Watches cart-mutation endpoints (add, update, change, remove, delete, clear) AND
+ * authoritative GET cart snapshots (/cart.js, /wp-json/wc/store/v1/cart).
+ * Strips cookies/headers/PII and forwards only a strict whitelisted requestBody summary.
  */
 
 const CART_RE =
-  /(\/cart\/(add|change|update)(\.js)?|wc-ajax=add_to_cart|\/wp-json\/wc\/store\/v1\/cart\/(items|add-item)|\/remote\/v1\/cart\/add|\/api\/storefront\/carts|checkout\/cart\/add|\/V1\/(guest-)?carts\/.*\/items|Cart-AddProduct|\/b2c-carts\/.*\/items|\/add[-_]?to[-_]?(cart|bag|basket|tote)|\/(cart|bag|basket)\/(add|items|lines))/i;
+  /(\/cart\/(add|change|update|remove|delete|clear)(\.js|\.json)?|wc-ajax=(?:add_to_cart|remove_from_cart)|\/wp-json\/wc\/store\/v1\/cart\/(items|add-item|remove-item|update-item)|\/remote\/v1\/cart\/(add|items)|\/api\/storefront\/carts|checkout\/cart\/(add|delete|remove|update)|\/V1\/(guest-)?carts\/.*\/items|Cart-(?:AddProduct|RemoveProductLineItem|UpdateQuantity)|\/b2c-carts\/.*\/items|\/(?:add|remove|delete)[-_]?(?:to|from)[-_]?(?:cart|bag|basket|tote)|\/(?:cart|bag|basket)\/(?:add|add-item|remove|remove-item|delete|update|update-item|clear|items|lines)|add[-_]cart|remove[-_]cart)/i;
+
+const CART_GET_SNAPSHOT_RE =
+  /(\/cart\.js(\?|$)|\/cart\.json(\?|$)|\/wp-json\/wc\/store\/v1\/cart(\?|$))/i;
 
 const MAX_BODY_BYTES = 256 * 1024;
+const ALLOWED_REQ_KEYS = new Set([
+  'id',
+  'variant_id',
+  'variantId',
+  'product_id',
+  'productId',
+  'sku',
+  'line',
+  'key',
+  'quantity',
+  'qty',
+  'title',
+  'product_title',
+  'productName',
+  'name',
+  'variant',
+  'variantLabel',
+  'size',
+  'color',
+  'url',
+  'productUrl',
+  'permalink',
+]);
+
+function shouldIntercept(url: string, method: string): boolean {
+  if (!url) return false;
+  const m = (method || 'GET').toUpperCase();
+  if (m === 'GET') return CART_GET_SNAPSHOT_RE.test(url);
+  return CART_RE.test(url);
+}
+
+function sanitizeRequestBody(rawBody: unknown): Record<string, string | number> | null {
+  if (!rawBody) return null;
+  const out: Record<string, string | number> = {};
+  const assignSafe = (k: string, v: unknown) => {
+    if (!ALLOWED_REQ_KEYS.has(k)) return;
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'string' && v.length <= 200) {
+      out[k] = /^(quantity|qty|line)$/i.test(k) && /^\d+$/.test(v.trim()) ? Number(v.trim()) : v.trim();
+    }
+  };
+  try {
+    if (typeof rawBody === 'string') {
+      const trimmed = rawBody.trim();
+      if (trimmed.startsWith('{')) {
+        const obj = JSON.parse(trimmed) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(obj)) assignSafe(k, v);
+      } else if (trimmed.includes('=')) {
+        const params = new URLSearchParams(trimmed);
+        for (const [k, v] of params.entries()) assignSafe(k, v);
+      }
+    } else if (typeof URLSearchParams !== 'undefined' && rawBody instanceof URLSearchParams) {
+      for (const [k, v] of rawBody.entries()) assignSafe(k, v);
+    } else if (typeof FormData !== 'undefined' && rawBody instanceof FormData) {
+      for (const [k, v] of rawBody.entries()) {
+        if (typeof v === 'string') assignSafe(k, v);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
 
 function emitPlatformHint(): void {
   const w = window as unknown as Record<string, unknown>;
@@ -27,13 +94,19 @@ function emitPlatformHint(): void {
   window.postMessage({ __onebag: true, type: 'ONEBAG_PLATFORM_HINTS', hints }, '*');
 }
 
-function relay(url: string, method: string, status: number, text: string): void {
+function relay(
+  url: string,
+  method: string,
+  status: number,
+  text: string,
+  requestBody: Record<string, string | number> | null,
+): void {
   if (text.length > MAX_BODY_BYTES) return;
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return;
+    if (method !== 'DELETE' && !/remove|clear/i.test(url)) return;
   }
   window.postMessage(
     {
@@ -44,6 +117,7 @@ function relay(url: string, method: string, status: number, text: string): void 
         method,
         status,
         responseJson: parsed,
+        requestBody,
         origin: window.location.origin,
         pageUrl: window.location.href,
       },
@@ -70,12 +144,13 @@ function relay(url: string, method: string, status: number, text: string): void 
             ? req.url
             : '';
     const method = (initCfg?.method || (typeof Request !== 'undefined' && req instanceof Request ? req.method : 'GET')).toUpperCase();
+    const reqSummary = shouldIntercept(url, method) ? sanitizeRequestBody(initCfg?.body) : null;
     const res = await origFetch.apply(this, args);
 
     try {
-      if (res.ok && res.status >= 200 && res.status < 300 && CART_RE.test(url) && method !== 'GET') {
+      if (res.ok && res.status >= 200 && res.status < 300 && shouldIntercept(url, method)) {
         const clone = res.clone();
-        clone.text().then((body) => relay(url, method, res.status, body)).catch(() => {});
+        clone.text().then((body) => relay(url, method, res.status, body, reqSummary)).catch(() => {});
       }
     } catch {
       // Never break host site fetch behavior
@@ -102,11 +177,12 @@ function relay(url: string, method: string, status: number, text: string): void 
   ) {
     const url = this.__obUrl || '';
     const method = this.__obMethod || 'GET';
-    if (CART_RE.test(url) && method !== 'GET') {
+    if (shouldIntercept(url, method)) {
+      const reqSummary = sanitizeRequestBody(body);
       this.addEventListener('load', () => {
         try {
           if (this.status >= 200 && this.status < 300 && typeof this.responseText === 'string') {
-            relay(url, method, this.status, this.responseText);
+            relay(url, method, this.status, this.responseText, reqSummary);
           }
         } catch {
           // Ignore binary/non-text responses

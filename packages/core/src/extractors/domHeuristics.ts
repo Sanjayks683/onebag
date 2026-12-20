@@ -368,3 +368,131 @@ export function findCartUrl(doc: Document, origin: string, platform: string): st
   }
   return `${origin}/cart`;
 }
+
+const REMOVE_VERBS_RE = /\b(remove|delete|discard|clear\s+cart|empty\s+bag|empty\s+cart)\b/i;
+const CART_CONTAINER_SEL =
+  '[class*="cart" i], [class*="bag" i], [class*="basket" i], [class*="drawer" i], [class*="mini-cart" i], [role="dialog"]';
+
+export function isCartPagePath(pathname: string): boolean {
+  return /^(?:\/[a-z]{2}(?:[-_][a-z]{2})?){0,2}(?:\/shop)?\/(?:cart|bag|basket|shopping[-_]?bag|checkout\/cart)\/?$/i.test(pathname);
+}
+
+export function isThankYouPath(pathname: string): boolean {
+  if (/\/(?:products?|p|collections?|shop)\//i.test(pathname)) return false;
+  return /\/(?:thank[-_]?you|order[-_]?(?:confirm(?:ed|ation)?|success|complete|received)|checkout\/(?:success|order[-_]?received))\/?$/i.test(
+    pathname,
+  );
+}
+
+/** True only when a dedicated /cart page clearly renders an empty-cart message with no positive badge. */
+export function isExplicitEmptyCartPage(doc: Document, pathname: string): boolean {
+  if (!isCartPagePath(pathname)) return false;
+  const badge = readCartBadgeCount(doc);
+  if (badge !== null && badge > 0) return false;
+  const area = doc.querySelector('main, [class*="cart" i], [class*="bag" i]') ?? doc.body;
+  const text = (area?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 6000);
+  if (
+    /\b(?:your\s+(?:cart|bag|basket|shopping\s+bag)\s+is\s+(?:currently\s+)?empty|no\s+items\s+in\s+your\s+(?:cart|bag|basket)|0\s+items?\s+in\s+your\s+(?:cart|bag)|nothing\s+in\s+your\s+bag)\b/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isRemoveFromCartButton(el: Element | null, pathname: string): boolean {
+  if (!el) return false;
+  const tag = el.tagName.toLowerCase();
+  if (!['button', 'a', 'input', 'span'].includes(tag)) return false;
+  const inCartContext = isCartPagePath(pathname) || Boolean(el.closest(CART_CONTAINER_SEL));
+  if (!inCartContext) return false;
+
+  const label = [
+    el.textContent?.trim() ?? '',
+    el.getAttribute('aria-label') ?? '',
+    el.getAttribute('title') ?? '',
+    el.getAttribute('data-testid') ?? '',
+    typeof el.className === 'string' ? el.className : '',
+    el.getAttribute('href') ?? '',
+  ].join(' ');
+
+  if (
+    REMOVE_VERBS_RE.test(label) &&
+    !/remove[\s_-]?(?:coupon|promo|voucher|code|discount|filter|address|gift|note)/i.test(label)
+  ) {
+    return true;
+  }
+  return /\/cart\/change.*quantity=0|cart-remove|remove-item/i.test(label);
+}
+
+export function isCartDecrementButton(el: Element | null, pathname: string): boolean {
+  if (!el) return false;
+  const inCartContext = isCartPagePath(pathname) || Boolean(el.closest(CART_CONTAINER_SEL));
+  if (!inCartContext) return false;
+  const label = [
+    el.textContent?.trim() ?? '',
+    el.getAttribute('aria-label') ?? '',
+    el.getAttribute('title') ?? '',
+    el.getAttribute('name') ?? '',
+  ].join(' ').trim();
+  return /^(?:-|−|–)$/.test(el.textContent?.trim() ?? '') || /\b(decrease|minus|decrement)\s*(?:qty|quantity)?\b/i.test(label);
+}
+
+export function findCartActionElement(
+  event: Event,
+  pathname: string,
+): { el: Element; action: 'remove' | 'decrement' } | null {
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  for (const node of path) {
+    if (!node || typeof (node as Element).tagName !== 'string') continue;
+    const el = node as Element;
+    if (isRemoveFromCartButton(el, pathname)) return { el, action: 'remove' };
+    if (isCartDecrementButton(el, pathname)) return { el, action: 'decrement' };
+    const closest = el.closest?.('button, a, [role="button"]');
+    if (closest) {
+      if (isRemoveFromCartButton(closest, pathname)) return { el: closest, action: 'remove' };
+      if (isCartDecrementButton(closest, pathname)) return { el: closest, action: 'decrement' };
+    }
+  }
+  return null;
+}
+
+export function extractCartRowHints(
+  el: Element,
+  pageUrl: string,
+): { title: string | null; variantLabel: string | null; productUrl: string | null; sku: string | null; removeAll: boolean } {
+  const origin = safeOrigin(pageUrl);
+  const fullLabel = `${el.textContent ?? ''} ${el.getAttribute('aria-label') ?? ''}`;
+  if (/\b(clear\s+cart|empty\s+(?:bag|cart)|remove\s+all)\b/i.test(fullLabel)) {
+    return { title: null, variantLabel: null, productUrl: null, sku: null, removeAll: true };
+  }
+
+  const row = el.closest(
+    'li, tr, [class*="cart-item" i], [class*="cart__item" i], [class*="line-item" i], [class*="bag-item" i], [class*="mini-cart-item" i], [data-cart-item], [data-key], [data-line-item-key]',
+  );
+  if (!row) return { title: null, variantLabel: null, productUrl: null, sku: null, removeAll: false };
+
+  const productAnchor = Array.from(row.querySelectorAll('a[href]')).find(
+    (a) => !/remove|delete|cart\/change/i.test(a.getAttribute('href') ?? '') && (a.textContent?.trim().length ?? 0) >= 3,
+  );
+  const rawHref = productAnchor?.getAttribute('href') ?? null;
+  const titleEl =
+    row.querySelector('[class*="title" i], [class*="name" i], h3, h4') ?? productAnchor ?? null;
+  const variantEl = row.querySelector('[class*="variant" i], [class*="size" i], [class*="option" i], dd');
+  const sku =
+    row.getAttribute('data-variant-id') ||
+    row.getAttribute('data-sku') ||
+    row.getAttribute('data-key') ||
+    el.getAttribute('data-variant-id') ||
+    el.getAttribute('data-key') ||
+    null;
+
+  return {
+    title: titleEl?.textContent?.trim().replace(/\s+/g, ' ').slice(0, 120) || null,
+    variantLabel: variantEl?.textContent?.trim().replace(/\s+/g, ' ').slice(0, 48) || null,
+    productUrl: rawHref ? resolveUrl(rawHref, origin) : null,
+    sku: sku?.trim() || null,
+    removeAll: false,
+  };
+}

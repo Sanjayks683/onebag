@@ -10,13 +10,20 @@ import {
   decodeHtmlEntities,
   detectActives,
   detectOverlaps,
+  extractCartRowHints,
   extractFromJsonLd,
   extractInlineHeaderLogoSvg,
   extractLogoCandidatesFromDom,
   formatMoney,
   formatVariantSummary,
   getItemLineTotalMinor,
+  isCartDecrementButton,
+  isCartPagePath,
+  isExplicitEmptyCartPage,
+  isRemoveFromCartButton,
+  isThankYouPath,
   mergeCandidates,
+  parseCartSyncEvent,
   parseFabric,
   parseNetworkCartEvent,
   parsePrice,
@@ -467,5 +474,127 @@ describe('security, XSS hardening, malformed inputs, and stress tests', () => {
       ],
     });
     expect(mixedLine).toBe(149800);
+  });
+
+  it('handles bidirectional cart sync corner cases (remove, qty, clear, empty page, thank-you)', () => {
+    // 1. Shopify /cart/change.js authoritative snapshot
+    const shopSnap = parseCartSyncEvent({
+      url: 'https://www.zara.com/cart/change.js',
+      method: 'POST',
+      status: 200,
+      origin: 'https://www.zara.com',
+      pageUrl: 'https://www.zara.com/cart',
+      responseJson: {
+        item_count: 1,
+        currency: 'INR',
+        items: [
+          {
+            product_title: 'Boxy Hoodie',
+            variant_title: 'L',
+            final_price: 399000,
+            quantity: 1,
+            url: '/products/boxy-hoodie?variant=2',
+            sku: 'Z-L',
+          },
+        ],
+      },
+    });
+    expect(shopSnap.kind).toBe('snapshot');
+    if (shopSnap.kind === 'snapshot') {
+      expect(shopSnap.totalCount).toBe(1);
+      expect(shopSnap.items[0]?.sku).toBe('Z-L');
+    }
+
+    // 2. Shopify /cart/clear.js empties store cart cleanly
+    const cleared = parseCartSyncEvent({
+      url: 'https://www.zara.com/cart/clear.js',
+      method: 'POST',
+      status: 200,
+      origin: 'https://www.zara.com',
+      pageUrl: 'https://www.zara.com/cart',
+      responseJson: { item_count: 0, items: [] },
+    });
+    expect(cleared).toEqual({ kind: 'snapshot', platform: 'shopify', items: [], totalCount: 0 });
+
+    // 3. WooCommerce Store API remove-item snapshot
+    const wooSnap = parseCartSyncEvent({
+      url: 'https://indie.example/wp-json/wc/store/v1/cart/remove-item',
+      method: 'POST',
+      status: 200,
+      origin: 'https://indie.example',
+      pageUrl: 'https://indie.example/cart/',
+      responseJson: { items_count: 0, items: [] },
+    });
+    expect(wooSnap).toEqual({ kind: 'snapshot', platform: 'woocommerce', items: [], totalCount: 0 });
+
+    // 4. Generic DELETE & PATCH qty updates
+    const del = parseCartSyncEvent({
+      url: 'https://api.shop.in/cart/items/SKU-123',
+      method: 'DELETE',
+      status: 200,
+      origin: 'https://api.shop.in',
+      pageUrl: 'https://api.shop.in/cart',
+      responseJson: { ok: true },
+    });
+    expect(del).toMatchObject({ kind: 'remove', sku: 'SKU-123' });
+
+    const patchZero = parseCartSyncEvent({
+      url: 'https://api.shop.in/cart/update',
+      method: 'PATCH',
+      status: 200,
+      origin: 'https://api.shop.in',
+      pageUrl: 'https://api.shop.in/cart',
+      requestBody: { sku: 'SKU-9', quantity: 0 },
+      responseJson: { ok: true },
+    });
+    expect(patchZero).toMatchObject({ kind: 'remove', sku: 'SKU-9' });
+
+    const patchQty = parseCartSyncEvent({
+      url: 'https://api.shop.in/cart/update',
+      method: 'PATCH',
+      status: 200,
+      origin: 'https://api.shop.in',
+      pageUrl: 'https://api.shop.in/cart',
+      requestBody: { sku: 'SKU-9', quantity: 3 },
+      responseJson: { ok: true },
+    });
+    expect(patchQty).toMatchObject({ kind: 'qty', sku: 'SKU-9', quantity: 3 });
+
+    // 5. Cart page, thank-you page, and empty-cart guard
+    expect(isCartPagePath('/in/en/cart')).toBe(true);
+    expect(isCartPagePath('/products/cotton-bag')).toBe(false);
+    expect(isThankYouPath('/checkouts/abc/thank_you')).toBe(true);
+    expect(isThankYouPath('/products/thank-you-card')).toBe(false);
+
+    document.body.innerHTML = `<main class="cart-page"><p>Your bag is currently empty.</p></main>`;
+    expect(isExplicitEmptyCartPage(document, '/cart')).toBe(true);
+
+    // Must NOT fire when header badge still shows > 0 items!
+    document.body.innerHTML = `<span class="cart-count">2</span><main class="cart-page"><p>Your bag is empty.</p></main>`;
+    expect(isExplicitEmptyCartPage(document, '/cart')).toBe(false);
+
+    // 6. DOM remove/decrement button precision (ignores "Remove coupon"!)
+    document.body.innerHTML = `
+      <div class="cart-drawer">
+        <button id="rem-coupon">Remove coupon</button>
+        <div class="cart-item" data-sku="HOOD-L">
+          <a href="/products/hoodie">Boxy Hoodie</a>
+          <span class="variant">Size L</span>
+          <button id="dec">−</button>
+          <button id="rem">Remove</button>
+        </div>
+        <button id="clear">Clear cart</button>
+      </div>
+    `;
+    expect(isRemoveFromCartButton(document.getElementById('rem-coupon'), '/cart')).toBe(false);
+    expect(isRemoveFromCartButton(document.getElementById('rem'), '/cart')).toBe(true);
+    expect(isCartDecrementButton(document.getElementById('dec'), '/cart')).toBe(true);
+    expect(extractCartRowHints(document.getElementById('rem')!, 'https://shop.example/cart')).toMatchObject({
+      sku: 'HOOD-L',
+      title: 'Boxy Hoodie',
+      variantLabel: 'Size L',
+      removeAll: false,
+    });
+    expect(extractCartRowHints(document.getElementById('clear')!, 'https://shop.example/cart').removeAll).toBe(true);
   });
 });

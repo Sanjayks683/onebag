@@ -7,6 +7,7 @@
 import {
   detectPlatformFromUrl,
   domainToDisplayName,
+  extractCartRowHints,
   extractFromDom,
   extractFromJsonLd,
   extractFromOpenGraph,
@@ -14,12 +15,18 @@ import {
   extractLogoCandidatesFromDom,
   extractSiteNameFromMeta,
   findAddToCartElement,
+  findCartActionElement,
   findCartUrl,
+  isCartPagePath,
+  isExplicitEmptyCartPage,
+  isThankYouPath,
   mergeCandidates,
+  parseCartSyncEvent,
   parseNetworkCartEvent,
   passesProximityGuard,
   readCartBadgeCount,
   scoreLifestyleStore,
+  type CartItemRecord,
   type ExtractedProductCandidate,
   type PlatformKind,
 } from '@onebag/core';
@@ -35,8 +42,11 @@ let platformHints: {
 
 let detectedPlatform: PlatformKind = 'custom';
 let lastNetworkCaptureAt = 0;
+let lastNetworkSyncAt = 0;
 let siteActive = false;
 let lastObservedHref = window.location.href;
+let checkedEmptyForHref = '';
+let checkedThankYouForHref = '';
 
 function runClassification(): void {
   const jsonLd = extractFromJsonLd(document, window.location.href);
@@ -176,23 +186,115 @@ function showUndoToast(
   window.setTimeout(() => host.remove(), 3400);
 }
 
+function showBatchUndoToast(summary: string, restoreRecords: CartItemRecord[]): void {
+  const existing = document.getElementById('onebag-toast-host');
+  if (existing) existing.remove();
+
+  const host = document.createElement('div');
+  host.id = 'onebag-toast-host';
+  const shadow = host.attachShadow({ mode: 'open' });
+  const shortSummary = summary.length > 44 ? `${summary.slice(0, 43)}…` : summary;
+
+  const style = document.createElement('style');
+  style.textContent = `
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      z-index: 2147483647;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 999px;
+      background: #1F1B16;
+      color: #FFFDF9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 12.5px;
+      font-weight: 500;
+      box-shadow: 0 12px 32px rgba(31,27,22,0.28);
+      border: 1px solid rgba(255,253,249,0.12);
+    }
+    .dot { width: 7px; height: 7px; border-radius: 999px; background: #B44A2C; flex-shrink: 0; }
+    button {
+      border: 0;
+      background: rgba(255,253,249,0.16);
+      color: #FFFDF9;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: rgba(255,253,249,0.26); }
+  `;
+  const toastEl = document.createElement('div');
+  toastEl.className = 'toast';
+  toastEl.setAttribute('role', 'status');
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  const label = document.createElement('span');
+  label.textContent = shortSummary;
+  const undoBtn = document.createElement('button');
+  undoBtn.textContent = 'Undo';
+  undoBtn.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'ONEBAG_RESTORE_ITEMS', records: restoreRecords });
+    host.remove();
+  });
+  toastEl.append(dot, label, undoBtn);
+  shadow.append(style, toastEl);
+
+  document.documentElement.appendChild(host);
+  window.setTimeout(() => host.remove(), 4200);
+}
+
+function handleSyncResponse(
+  res: { ok?: boolean; changedCount?: number; summary?: string | null; restoreRecords?: CartItemRecord[]; showToast?: boolean } | undefined,
+): void {
+  if (chrome.runtime.lastError || !res?.ok) return;
+  if (
+    res.changedCount &&
+    res.changedCount > 0 &&
+    res.showToast &&
+    res.summary &&
+    Array.isArray(res.restoreRecords) &&
+    res.restoreRecords.length > 0
+  ) {
+    showBatchUndoToast(res.summary, res.restoreRecords);
+  }
+}
+
+function checkCartLifecyclePages(): void {
+  const path = window.location.pathname;
+  const href = window.location.href;
+
+  if (isThankYouPath(path) && checkedThankYouForHref !== href) {
+    checkedThankYouForHref = href;
+    chrome.runtime.sendMessage({ type: 'ONEBAG_MARK_PURCHASED', origin: window.location.origin }, handleSyncResponse);
+    return;
+  }
+
+  if (isCartPagePath(path) && !isThankYouPath(path) && checkedEmptyForHref !== href) {
+    window.setTimeout(() => {
+      if (checkedEmptyForHref === href || isThankYouPath(window.location.pathname)) return;
+      if (isExplicitEmptyCartPage(document, window.location.pathname)) {
+        checkedEmptyForHref = href;
+        chrome.runtime.sendMessage(
+          { type: 'ONEBAG_REMOVE_FROM_CART', origin: window.location.origin, target: { removeAll: true } },
+          handleSyncResponse,
+        );
+      }
+    }, 1800);
+  }
+}
+
 // Listen for MAIN-world messages
 window.addEventListener('message', (event) => {
   if (event.source !== window || !event.data || event.data.__onebag !== true) return;
 
   if (event.data.type === 'ONEBAG_PLATFORM_HINTS') {
     platformHints = event.data.hints || {};
-    // Re-classify automatically on SPA route changes (Next.js / React storefronts like Snitch, Palmonas, Nykaa)
-const recheckRoute = () => {
-  if (window.location.href !== lastObservedHref) {
-    lastObservedHref = window.location.href;
-    window.setTimeout(runClassification, 500);
-  }
-};
-window.addEventListener('popstate', recheckRoute);
-window.setInterval(recheckRoute, 1200);
-
-runClassification();
+    runClassification();
     return;
   }
 
@@ -202,6 +304,39 @@ runClassification();
     if (net.origin !== window.location.origin) return;
     const plat = detectPlatformFromUrl(net.url);
     if (plat) detectedPlatform = plat;
+
+    const syncAction = parseCartSyncEvent(net);
+    if (syncAction.kind !== 'none') {
+      if (isThankYouPath(window.location.pathname)) {
+        checkedThankYouForHref = window.location.href;
+        chrome.runtime.sendMessage({ type: 'ONEBAG_MARK_PURCHASED', origin: window.location.origin }, handleSyncResponse);
+        return;
+      }
+      lastNetworkSyncAt = Date.now();
+      if (syncAction.kind === 'snapshot') {
+        const enriched = syncAction.items.map((i) => ({
+          ...i,
+          currency: i.currency || platformHints.currency || null,
+        }));
+        chrome.runtime.sendMessage(
+          { type: 'ONEBAG_SYNC_CART_SNAPSHOT', origin: window.location.origin, items: enriched },
+          handleSyncResponse,
+        );
+      } else if (syncAction.kind === 'remove') {
+        chrome.runtime.sendMessage(
+          { type: 'ONEBAG_REMOVE_FROM_CART', origin: window.location.origin, target: syncAction },
+          handleSyncResponse,
+        );
+      } else if (syncAction.kind === 'qty') {
+        chrome.runtime.sendMessage(
+          { type: 'ONEBAG_UPDATE_CART_QTY', origin: window.location.origin, target: syncAction, quantity: syncAction.quantity },
+          handleSyncResponse,
+        );
+      }
+      return;
+    }
+
+    if (!/add|create|items|lines/i.test(net.url)) return;
     const parsed = parseNetworkCartEvent(net);
     if (parsed.length === 0) return;
 
@@ -231,10 +366,54 @@ runClassification();
   }
 });
 
-// Tier 2: Shadow-DOM-safe capture click fallback + Tier 3 badge-delta confirmation
+// Tier 2: Shadow-DOM-safe capture click fallback (Add-to-Bag AND Remove/Decrement inside Cart!)
 document.addEventListener(
   'click',
   (event) => {
+    if (!siteActive && !isCartPagePath(window.location.pathname)) return;
+
+    const cartAction = findCartActionElement(event, window.location.pathname);
+    if (cartAction) {
+      const hints = extractCartRowHints(cartAction.el, window.location.href);
+      const preBadge = readCartBadgeCount(document);
+      const clickTime = Date.now();
+      const targetRow = cartAction.el.closest(
+        'li, tr, [class*="cart-item" i], [class*="cart__item" i], [class*="line-item" i], [class*="bag-item" i]',
+      );
+
+      window.setTimeout(() => {
+        if (lastNetworkSyncAt >= clickTime - 100) return;
+        const postBadge = readCartBadgeCount(document);
+        const badgeDropped = preBadge !== null && postBadge !== null && postBadge < preBadge;
+        const rowGone = Boolean(targetRow && !document.contains(targetRow));
+        const becameEmpty = isExplicitEmptyCartPage(document, window.location.pathname);
+        if (!badgeDropped && !rowGone && !becameEmpty && !hints.removeAll) return;
+
+        if (hints.removeAll || becameEmpty) {
+          chrome.runtime.sendMessage(
+            { type: 'ONEBAG_REMOVE_FROM_CART', origin: window.location.origin, target: { removeAll: true } },
+            handleSyncResponse,
+          );
+        } else if (hints.sku || hints.productUrl || hints.title) {
+          chrome.runtime.sendMessage(
+            {
+              type: 'ONEBAG_REMOVE_FROM_CART',
+              origin: window.location.origin,
+              target: {
+                sku: hints.sku,
+                productUrl: hints.productUrl,
+                title: hints.title,
+                variantLabel: hints.variantLabel,
+                decrementOnly: cartAction.action === 'decrement',
+              },
+            },
+            handleSyncResponse,
+          );
+        }
+      }, 1800);
+      return;
+    }
+
     if (!siteActive) return;
     const btn = findAddToCartElement(event);
     if (!btn) return;
@@ -303,10 +482,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 const recheckRoute = () => {
   if (window.location.href !== lastObservedHref) {
     lastObservedHref = window.location.href;
-    window.setTimeout(runClassification, 500);
+    window.setTimeout(() => {
+      runClassification();
+      checkCartLifecyclePages();
+    }, 500);
   }
 };
 window.addEventListener('popstate', recheckRoute);
 window.setInterval(recheckRoute, 1200);
 
 runClassification();
+checkCartLifecyclePages();
