@@ -312,6 +312,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const handleManualAdd = async (input: ManualItemInput) => {
+    const { buildBrandLogoSvgDataUrl } = await import('@onebag/core');
     await upsertCapturedProduct({
       candidate: {
         origin: input.origin,
@@ -330,6 +331,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         confidence: 1,
       },
       storeName: input.displayName,
+      logoDataUrl: buildBrandLogoSvgDataUrl(input.displayName, input.origin),
     });
   };
 
@@ -498,10 +500,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 onTrimClick={mode === 'sidepanel' ? openFullDashboard : () => { setPreviewWidth('full'); setTab('insights'); }}
               />
 
-              {groupedByStore.map(([origin, storeItems]) => (
+              {groupedByStore.map(([origin, storeItems], idx) => (
                 <StoreGroupCard
                   key={origin}
                   origin={origin}
+                  index={idx}
                   store={storesMap.get(origin)}
                   items={storeItems}
                   displayCurrency={displayCurrency}
@@ -746,10 +749,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                   </div>
                 ) : sortMode === 'store' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                    {groupedByStore.map(([origin, storeItems]) => (
+                    {groupedByStore.map(([origin, storeItems], idx) => (
                       <StoreGroupCard
                         key={origin}
                         origin={origin}
+                        index={idx}
                         store={storesMap.get(origin)}
                         items={storeItems}
                         displayCurrency={displayCurrency}
@@ -771,6 +775,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                         item={item}
                         displayCurrency={displayCurrency}
                         storeBadgeName={storesMap.get(item.origin)?.displayName || domainToDisplayName(item.origin)}
+                        storeLogoDataUrl={storesMap.get(item.origin)?.logoDataUrl ?? null}
+                        storeOrigin={item.origin}
                         hasConflict={conflictItemIds.has(item.id)}
                         onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
                         onOpenInsights={(i) => setInspectItemId(i.id)}
@@ -892,6 +898,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     item={item}
                     displayCurrency={displayCurrency}
                     storeBadgeName={storesMap.get(item.origin)?.displayName || domainToDisplayName(item.origin)}
+                    storeLogoDataUrl={storesMap.get(item.origin)?.logoDataUrl ?? null}
+                    storeOrigin={item.origin}
                     onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
                     onOpenInsights={(i) => setInspectItemId(i.id)}
                     onSaveToggle={(id) => void handleSaveToggle(id)}
@@ -936,8 +944,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                       <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
                         <StoreLogoTile
                           name={store.displayName}
+                          origin={store.origin}
                           logoDataUrl={store.logoDataUrl}
                           monogramColor={store.monogramColor}
+                          size={40}
                         />
                         <div style={{ minWidth: 0 }}>
                           <div style={{ fontWeight: 600, fontSize: 14 }}>{store.displayName}</div>

@@ -3,6 +3,7 @@ import {
   convertMinor,
   domainToDisplayName,
   formatMoney,
+  getStoreSignature,
   pickMonogramColor,
   type CartItemRecord,
   type CurrencyCode,
@@ -18,6 +19,7 @@ interface StoreGroupCardProps {
   items: CartItemRecord[];
   displayCurrency: CurrencyCode;
   compact?: boolean;
+  index?: number;
   conflictItemIds: Set<string>;
   onQtyChange: (id: string, nextQty: number) => void;
   onOpenInsights: (item: CartItemRecord) => void;
@@ -33,6 +35,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
   items,
   displayCurrency,
   compact = false,
+  index = 0,
   conflictItemIds,
   onQtyChange,
   onOpenInsights,
@@ -58,6 +61,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
   const displayName = store?.displayName || domainToDisplayName(origin);
   const host = safeHost(origin);
   const monogramColor = store?.monogramColor || pickMonogramColor(origin);
+  const sig = getStoreSignature(origin);
   const cartUrl = store?.cartUrl || `${origin}/cart`;
 
   const totalUnits = items.reduce((s, i) => s + i.quantity, 0);
@@ -67,14 +71,26 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
   );
 
   return (
-    <section className="ob-store-card ob-enter" aria-label={`${displayName} bag`}>
+    <section
+      className="ob-store-card ob-enter"
+      aria-label={`${displayName} bag`}
+      style={
+        {
+          '--store-accent': sig.accent,
+          '--store-wash': sig.wash,
+          '--store-border': sig.border,
+          animationDelay: `${Math.min(index, 6) * 55}ms`,
+        } as React.CSSProperties
+      }
+    >
       <header className="ob-store-head">
         <div className="ob-store-identity">
           <StoreLogoTile
             name={displayName}
+            origin={origin}
             logoDataUrl={store?.logoDataUrl ?? null}
             monogramColor={monogramColor}
-            size={compact ? 34 : 38}
+            size={compact ? 36 : 42}
           />
           <div style={{ minWidth: 0 }}>
             <div className="ob-store-name">{displayName}</div>

@@ -1,21 +1,22 @@
 import React, { useState } from 'react';
-import { buildMonogramSvgDataUrl } from '@onebag/core';
+import { buildBrandLogoSvgDataUrl } from '@onebag/core';
 
 interface StoreLogoTileProps {
   name: string;
+  origin?: string;
   logoDataUrl: string | null;
-  monogramColor: string;
+  monogramColor?: string;
   size?: number;
 }
 
 export const StoreLogoTile: React.FC<StoreLogoTileProps> = ({
   name,
+  origin,
   logoDataUrl,
-  monogramColor,
-  size = 36,
+  size = 38,
 }) => {
   const [failed, setFailed] = useState(false);
-  const src = !failed && logoDataUrl ? logoDataUrl : buildMonogramSvgDataUrl(name, monogramColor);
+  const src = !failed && logoDataUrl ? logoDataUrl : buildBrandLogoSvgDataUrl(name, origin);
 
   return (
     <div

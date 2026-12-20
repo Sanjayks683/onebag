@@ -10,12 +10,15 @@ import {
 } from '@onebag/core';
 import { IconBag } from './Icons.tsx';
 import { QtyStepper } from './QtyStepper.tsx';
+import { StoreLogoTile } from './StoreLogoTile.tsx';
 
 interface CartItemRowProps {
   item: CartItemRecord;
   displayCurrency: CurrencyCode;
   compact?: boolean;
   storeBadgeName?: string;
+  storeLogoDataUrl?: string | null;
+  storeOrigin?: string;
   onQtyChange: (id: string, nextQty: number) => void;
   onOpenInsights: (item: CartItemRecord) => void;
   onSaveToggle?: (id: string) => void;
@@ -28,6 +31,8 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
   displayCurrency,
   compact = false,
   storeBadgeName,
+  storeLogoDataUrl,
+  storeOrigin,
   onQtyChange,
   onOpenInsights,
   onSaveToggle,
@@ -44,11 +49,13 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
 
   const unitLabel = formatUnitPrice(item.priceMinor, item.currency, item.unitSize);
   const metaParts = [
-    storeBadgeName,
     item.variantLabel,
     unitLabel,
-    !compact ? CATEGORY_META[item.category].shortLabel : null,
   ].filter(Boolean);
+
+  const eyebrowText = [item.brand || storeBadgeName, CATEGORY_META[item.category].shortLabel]
+    .filter(Boolean)
+    .join(' · ');
 
   // Strictly at most ONE quiet actionable hint per card (per website.md restraint)
   const bestSaving = getBestVerifiedSaving(item);
@@ -95,6 +102,17 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
 
       <div className="ob-item-body">
         <div>
+          <div className="ob-item-eyebrow">
+            {storeBadgeName && (
+              <StoreLogoTile
+                name={storeBadgeName}
+                origin={storeOrigin ?? item.origin}
+                logoDataUrl={storeLogoDataUrl ?? null}
+                size={18}
+              />
+            )}
+            <span className="ob-item-brand">{eyebrowText}</span>
+          </div>
           <div className="ob-item-top">
             <button
               type="button"
