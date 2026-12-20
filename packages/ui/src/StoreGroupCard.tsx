@@ -5,6 +5,7 @@ import {
   formatMoney,
   getStoreSignature,
   pickMonogramColor,
+  safeHttpUrl,
   type CartItemRecord,
   type CurrencyCode,
   type StoreRecord,
@@ -62,7 +63,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
   const host = safeHost(origin);
   const monogramColor = store?.monogramColor || pickMonogramColor(origin);
   const sig = getStoreSignature(origin);
-  const cartUrl = store?.cartUrl || `${origin}/cart`;
+  const cartUrl = safeHttpUrl(store?.cartUrl) ?? safeHttpUrl(`${origin}/cart`);
 
   const totalUnits = items.reduce((s, i) => s + i.quantity, 0);
   const subtotalMinor = items.reduce(
@@ -113,15 +114,21 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
 
         <div className="ob-store-actions" ref={menuRef}>
           <div className="ob-split-btn">
-            <a
-              href={cartUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="ob-split-main"
-            >
-              <span>{compact ? 'Bag' : 'Open Bag'}</span>
-              <IconArrowUpRight size={12.5} />
-            </a>
+            {cartUrl ? (
+              <a
+                href={cartUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="ob-split-main"
+              >
+                <span>{compact ? 'Bag' : 'Open Bag'}</span>
+                <IconArrowUpRight size={12.5} />
+              </a>
+            ) : (
+              <span className="ob-split-main" aria-disabled="true" style={{ opacity: 0.55, cursor: 'default' }}>
+                <span>{compact ? 'Bag' : 'Open Bag'}</span>
+              </span>
+            )}
             <button
               type="button"
               className="ob-split-caret"

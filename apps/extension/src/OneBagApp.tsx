@@ -12,6 +12,7 @@ import {
   getBestVerifiedSaving,
   pickMonogramColor,
   runPriceMatch,
+  safeHttpUrl,
   type AlternateOffer,
   type CaptureLogEntry,
   type CartItemRecord,
@@ -306,7 +307,23 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const handleUpdateSettings = async (patch: Partial<OneBagSettings>) => {
-    const next = await saveSettings(patch);
+    let effectivePatch = patch;
+    if (
+      patch.displayCurrency &&
+      patch.displayCurrency !== localSettings.displayCurrency &&
+      patch.monthlyBudgetMinor === undefined &&
+      localSettings.monthlyBudgetMinor
+    ) {
+      effectivePatch = {
+        ...patch,
+        monthlyBudgetMinor: convertMinor(
+          localSettings.monthlyBudgetMinor,
+          localSettings.displayCurrency,
+          patch.displayCurrency,
+        ),
+      };
+    }
+    const next = await saveSettings(effectivePatch);
     setLocalSettings(next);
   };
 
@@ -400,9 +417,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const handleApplyOffer = async (itemId: string, offer: AlternateOffer) => {
     const snapshot = await db.items.get(itemId);
     if (!snapshot) return;
+    const safeOfferUrl = safeHttpUrl(offer.url);
+    if (!safeOfferUrl) return;
     let nextOrigin = snapshot.origin;
     try {
-      nextOrigin = new URL(offer.url).origin;
+      nextOrigin = new URL(safeOfferUrl).origin;
     } catch {
       return;
     }
@@ -420,7 +439,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     });
     await db.items.update(itemId, {
       origin: nextOrigin,
-      productUrl: offer.url,
+      productUrl: safeOfferUrl,
       priceMinor: offer.priceMinor,
       currency: offer.currency,
       alternateOffers: snapshot.alternateOffers.filter((o) => o.url !== offer.url),

@@ -7,6 +7,7 @@ import {
   formatMoney,
   formatUnitPrice,
   formatUnitSize,
+  safeHttpUrl,
   type ActiveKey,
   type CartItemRecord,
   type CurrencyCode,
@@ -162,6 +163,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                   const saved = offer.savingsMinor
                     ? convertMinor(offer.savingsMinor, offer.currency, displayCurrency)
                     : 0;
+                  const safeOfferUrl = safeHttpUrl(offer.url);
                   return (
                     <div
                       key={`${offer.merchant}-${offer.url}`}
@@ -197,15 +199,17 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                             Switch
                           </button>
                         )}
-                        <a
-                          href={offer.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          aria-label={`Open ${offer.merchant} listing`}
-                          style={{ display: 'inline-flex', color: 'var(--ob-ink)' }}
-                        >
-                          <IconArrowUpRight size={13} />
-                        </a>
+                        {safeOfferUrl && (
+                          <a
+                            href={safeOfferUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`Open ${offer.merchant} listing`}
+                            style={{ display: 'inline-flex', color: 'var(--ob-ink)' }}
+                          >
+                            <IconArrowUpRight size={13} />
+                          </a>
+                        )}
                       </div>
                     </div>
                   );
@@ -225,19 +229,23 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
             )}
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {compareLinks.map((link) => (
-                <a
-                  key={link.label}
-                  href={link.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="ob-btn ob-btn-secondary"
-                  style={{ padding: '7px 11px', fontSize: 12 }}
-                >
-                  {link.label}
-                  <IconArrowUpRight size={11.5} className="ob-arrow-diag" />
-                </a>
-              ))}
+              {compareLinks.map((link) => {
+                const safeLinkUrl = safeHttpUrl(link.url);
+                if (!safeLinkUrl) return null;
+                return (
+                  <a
+                    key={link.label}
+                    href={safeLinkUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ob-btn ob-btn-secondary"
+                    style={{ padding: '7px 11px', fontSize: 12 }}
+                  >
+                    {link.label}
+                    <IconArrowUpRight size={11.5} className="ob-arrow-diag" />
+                  </a>
+                );
+              })}
             </div>
             {!canAutoCheck && (
               <div style={{ marginTop: 10, fontSize: 11.5, color: 'var(--ob-muted)' }}>
@@ -368,16 +376,18 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
           {/* Actions */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <a
-              href={item.productUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="ob-btn ob-btn-primary"
-              style={{ width: '100%' }}
-            >
-              View on {storeName}
-              <IconArrowUpRight size={14} />
-            </a>
+            {safeHttpUrl(item.productUrl) && (
+              <a
+                href={safeHttpUrl(item.productUrl) as string}
+                target="_blank"
+                rel="noreferrer"
+                className="ob-btn ob-btn-primary"
+                style={{ width: '100%' }}
+              >
+                View on {storeName}
+                <IconArrowUpRight size={14} />
+              </a>
+            )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <button
                 type="button"

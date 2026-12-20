@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   minorMultiplier,
   type AiProviderKind,
@@ -44,6 +44,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [budgetSavedMsg, setBudgetSavedMsg] = useState<string | null>(null);
   const [dataStatus, setDataStatus] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  useEffect(() => {
+    setBudgetDraft(
+      settings.monthlyBudgetMinor ? String(Math.round(settings.monthlyBudgetMinor / mult)) : '',
+    );
+  }, [settings.monthlyBudgetMinor, settings.displayCurrency, mult]);
 
   const saveBudget = () => {
     const clean = budgetDraft.replace(/[^\d.]/g, '');

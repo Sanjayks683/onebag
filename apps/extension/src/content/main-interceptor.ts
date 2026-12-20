@@ -55,8 +55,15 @@ function relay(url: string, method: string, status: number, text: string): void 
   window.fetch = async function (...args: Parameters<typeof fetch>): Promise<Response> {
     const req = args[0];
     const initCfg = args[1];
-    const url = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
-    const method = (initCfg?.method || (req instanceof Request ? req.method : 'GET')).toUpperCase();
+    const url =
+      typeof req === 'string'
+        ? req
+        : req instanceof URL
+          ? req.toString()
+          : typeof req === 'object' && req !== null && 'url' in req && typeof req.url === 'string'
+            ? req.url
+            : '';
+    const method = (initCfg?.method || (typeof Request !== 'undefined' && req instanceof Request ? req.method : 'GET')).toUpperCase();
     const res = await origFetch.apply(this, args);
 
     try {

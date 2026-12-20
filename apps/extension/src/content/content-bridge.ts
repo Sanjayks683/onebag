@@ -101,50 +101,54 @@ function showUndoToast(title: string, itemId: string): void {
   const shadow = host.attachShadow({ mode: 'open' });
   const shortTitle = title.length > 34 ? `${title.slice(0, 33)}…` : title;
 
-  shadow.innerHTML = `
-    <style>
-      .toast {
-        position: fixed;
-        bottom: 22px;
-        right: 22px;
-        z-index: 2147483647;
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 10px 14px;
-        border-radius: 999px;
-        background: #1F1B16;
-        color: #FFFDF9;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        font-size: 12.5px;
-        font-weight: 500;
-        box-shadow: 0 12px 32px rgba(31,27,22,0.28);
-        border: 1px solid rgba(255,253,249,0.12);
-      }
-      .dot { width: 7px; height: 7px; border-radius: 999px; background: #C9975A; flex-shrink: 0; }
-      button {
-        border: 0;
-        background: rgba(255,253,249,0.16);
-        color: #FFFDF9;
-        padding: 4px 10px;
-        border-radius: 999px;
-        font-size: 11.5px;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      button:hover { background: rgba(255,253,249,0.26); }
-    </style>
-    <div class="toast" role="status">
-      <span class="dot"></span>
-      <span>Added · ${shortTitle.replace(/</g, '&lt;')}</span>
-      <button id="undo">Undo</button>
-    </div>
+  const style = document.createElement('style');
+  style.textContent = `
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      z-index: 2147483647;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 999px;
+      background: #1F1B16;
+      color: #FFFDF9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 12.5px;
+      font-weight: 500;
+      box-shadow: 0 12px 32px rgba(31,27,22,0.28);
+      border: 1px solid rgba(255,253,249,0.12);
+    }
+    .dot { width: 7px; height: 7px; border-radius: 999px; background: #C9975A; flex-shrink: 0; }
+    button {
+      border: 0;
+      background: rgba(255,253,249,0.16);
+      color: #FFFDF9;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: rgba(255,253,249,0.26); }
   `;
-
-  shadow.getElementById('undo')?.addEventListener('click', () => {
+  const toastEl = document.createElement('div');
+  toastEl.className = 'toast';
+  toastEl.setAttribute('role', 'status');
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  const label = document.createElement('span');
+  label.textContent = `Added · ${shortTitle}`;
+  const undoBtn = document.createElement('button');
+  undoBtn.textContent = 'Undo';
+  undoBtn.addEventListener('click', () => {
     chrome.runtime.sendMessage({ type: 'ONEBAG_UNDO_ITEM', itemId });
     host.remove();
   });
+  toastEl.append(dot, label, undoBtn);
+  shadow.append(style, toastEl);
 
   document.documentElement.appendChild(host);
   window.setTimeout(() => host.remove(), 3400);
@@ -162,7 +166,8 @@ window.addEventListener('message', (event) => {
 
   if (event.data.type === 'ONEBAG_CART_NETWORK') {
     const net = event.data.payload;
-    if (!net) return;
+    if (!net || typeof net.url !== 'string' || net.url.length > 2048) return;
+    if (net.origin !== window.location.origin) return;
     const plat = detectPlatformFromUrl(net.url);
     if (plat) detectedPlatform = plat;
     const parsed = parseNetworkCartEvent(net);

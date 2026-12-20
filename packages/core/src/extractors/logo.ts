@@ -192,7 +192,8 @@ export function extractInlineHeaderLogoSvg(doc: Document): string | null {
       const clone = svg.cloneNode(true) as SVGElement;
       if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
       const markup = clone.outerHTML;
-      if (markup.length > 16 && markup.length <= 24 * 1024 && !/<script/i.test(markup)) {
+      const isUnsafe = /<(?:script|foreignObject|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:/i.test(markup);
+      if (markup.length > 16 && markup.length <= 24 * 1024 && !isUnsafe) {
         return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
       }
     } catch {
@@ -204,8 +205,10 @@ export function extractInlineHeaderLogoSvg(doc: Document): string | null {
 
 export function resolveUrl(href: string, base: string): string | null {
   try {
-    if (href.startsWith('data:')) return href;
-    return new URL(href, base).toString();
+    if (href.startsWith('data:image/')) return href;
+    const u = new URL(href, base);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    return u.toString();
   } catch {
     return null;
   }

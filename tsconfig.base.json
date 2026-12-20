@@ -11,6 +11,14 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "noUncheckedIndexedAccess": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@onebag/tokens": ["packages/tokens/src/index.ts"],
+      "@onebag/core": ["packages/core/src/index.ts"],
+      "@onebag/ui": ["packages/ui/src/index.ts"]
+    },
     "jsx": "react-jsx"
   }
 }

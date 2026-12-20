@@ -240,6 +240,18 @@ export function makeId(): string {
   return `${tsHex.slice(0, 8)}-${tsHex.slice(8, 12)}-7${randHex.slice(0, 3)}-${((parseInt(randHex.slice(3, 4), 16) & 0x3) | 0x8).toString(16)}${randHex.slice(4, 7)}-${randHex.slice(7, 19)}`;
 }
 
+/** Only allow http/https external URLs — prevents javascript:/data:/vbscript: XSS sinks. */
+export function safeHttpUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 /** Simple deterministic FNV-1a hex hash (synchronous across all JS runtimes). */
 export function stableHash(input: string): string {
   let h1 = 0xdeadbeef ^ input.length;

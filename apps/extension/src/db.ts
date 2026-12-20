@@ -10,6 +10,7 @@ import {
   parseFabric,
   parseUnitSize,
   pickMonogramColor,
+  safeHttpUrl,
   type CaptureLogEntry,
   type CartItemRecord,
   type ExtractedProductCandidate,
@@ -87,7 +88,7 @@ export async function upsertCapturedProduct(payload: {
     monogramColor: existingStore?.monogramColor || pickMonogramColor(origin),
     platform: payload.platform || existingStore?.platform || 'custom',
     syncMode: (payload.platform || existingStore?.platform) === 'shopify' ? 'live-api' : 'capture-only',
-    cartUrl: payload.cartUrl || existingStore?.cartUrl || `${origin}/cart`,
+    cartUrl: safeHttpUrl(payload.cartUrl) ?? safeHttpUrl(existingStore?.cartUrl) ?? safeHttpUrl(`${origin}/cart`),
     allowlisted: existingStore?.allowlisted,
     ignored: existingStore?.ignored,
     updatedAt: now,
@@ -98,12 +99,14 @@ export async function upsertCapturedProduct(payload: {
   const existing = await db.items.where('fingerprint').equals(fingerprint).first();
 
   if (existing && !existing.deletedAt && existing.status === 'in_bag') {
-    const nextQty = existing.quantity + Math.max(1, c.quantity ?? 1);
+    const addQty = Math.min(99, Math.max(1, Math.round(Number(c.quantity ?? 1) || 1)));
+    const nextQty = Math.min(99, existing.quantity + addQty);
+    const safePrice = c.priceMinor && Number.isFinite(c.priceMinor) && c.priceMinor > 0 ? Math.round(c.priceMinor) : existing.priceMinor;
     const updated: CartItemRecord = {
       ...existing,
       quantity: nextQty,
-      priceMinor: c.priceMinor && c.priceMinor > 0 ? c.priceMinor : existing.priceMinor,
-      imageUrl: existing.imageUrl || c.imageUrl || null,
+      priceMinor: safePrice,
+      imageUrl: existing.imageUrl || safeHttpUrl(c.imageUrl) || (c.imageUrl?.startsWith('data:image/') ? c.imageUrl : null),
       updatedAt: now,
     };
     await db.items.put(updated);
@@ -126,25 +129,29 @@ export async function upsertCapturedProduct(payload: {
     breadcrumbs: c.breadcrumbs,
     variantLabel: c.variantLabel,
   });
+  const safeProductUrl = safeHttpUrl(c.productUrl) ?? safeHttpUrl(origin) ?? 'https://onebag.local/';
+  const safeImageUrl = c.imageUrl?.startsWith('data:image/') ? c.imageUrl : safeHttpUrl(c.imageUrl);
+  const clampedPriceMinor =
+    c.priceMinor && Number.isFinite(c.priceMinor) && c.priceMinor > 0 ? Math.round(c.priceMinor) : 0;
+  const clampedQty = Math.min(99, Math.max(1, Math.round(Number(c.quantity ?? 1) || 1)));
   const unitSize = parseUnitSize(`${title} ${c.variantLabel ?? ''}`);
   const currency = (c.currency || settings.displayCurrency).toUpperCase();
-  const priceMinor = c.priceMinor && c.priceMinor > 0 ? c.priceMinor : 0;
-  const fabric = parseFabric(c.specsText || c.description, title, priceMinor, currency);
+  const fabric = parseFabric(c.specsText || c.description, title, clampedPriceMinor, currency);
   const actives = detectActives(`${title} ${c.ingredientsRaw ?? ''} ${c.description ?? ''}`);
 
   const record: CartItemRecord = {
     id: makeId(),
     fingerprint,
     origin,
-    productUrl: c.productUrl,
+    productUrl: safeProductUrl,
     title,
     brand: c.brand || null,
-    imageUrl: c.imageUrl || null,
+    imageUrl: safeImageUrl,
     variantLabel: c.variantLabel || null,
-    priceMinor,
-    mrpMinor: c.mrpMinor ?? null,
+    priceMinor: clampedPriceMinor,
+    mrpMinor: c.mrpMinor && Number.isFinite(c.mrpMinor) && c.mrpMinor > clampedPriceMinor ? Math.round(c.mrpMinor) : null,
     currency,
-    quantity: Math.max(1, c.quantity ?? 1),
+    quantity: clampedQty,
     category: cat.category,
     subCategory: cat.subCategory,
     gtin: c.gtin ?? null,
@@ -258,11 +265,51 @@ export async function importBackupJson(raw: string): Promise<void> {
     settings?: Partial<OneBagSettings>;
   };
   if (!Array.isArray(parsed.items)) throw new Error('Invalid backup file: missing items array.');
+  if (parsed.items.length > 5000) throw new Error('Backup too large (max 5,000 items).');
+
+  const cleanItems: CartItemRecord[] = parsed.items
+    .filter((i): i is CartItemRecord => Boolean(i && typeof i.id === 'string' && typeof i.title === 'string'))
+    .map((i) => ({
+      ...i,
+      productUrl: safeHttpUrl(i.productUrl) ?? 'https://onebag.local/',
+      imageUrl: i.imageUrl?.startsWith('data:image/') ? i.imageUrl : safeHttpUrl(i.imageUrl),
+      priceMinor: Number.isFinite(i.priceMinor) && i.priceMinor >= 0 ? Math.round(i.priceMinor) : 0,
+      quantity: Math.min(99, Math.max(1, Math.round(Number(i.quantity) || 1))),
+      alternateOffers: Array.isArray(i.alternateOffers)
+        ? i.alternateOffers
+            .filter((o) => Boolean(o && safeHttpUrl(o.url)))
+            .map((o) => ({ ...o, url: safeHttpUrl(o.url)! }))
+        : [],
+    }));
+
+  const cleanStores: StoreRecord[] = Array.isArray(parsed.stores)
+    ? parsed.stores
+        .filter((s): s is StoreRecord => Boolean(s && safeHttpUrl(s.origin)))
+        .map((s) => ({
+          ...s,
+          cartUrl: safeHttpUrl(s.cartUrl),
+          logoDataUrl: s.logoDataUrl?.startsWith('data:image/') ? s.logoDataUrl : safeHttpUrl(s.logoDataUrl),
+        }))
+    : [];
+
   await db.transaction('rw', db.items, db.stores, async () => {
-    if (Array.isArray(parsed.stores)) await db.stores.bulkPut(parsed.stores);
-    await db.items.bulkPut(parsed.items!);
+    if (cleanStores.length > 0) await db.stores.bulkPut(cleanStores);
+    await db.items.bulkPut(cleanItems);
   });
-  if (parsed.settings) await saveSettings(parsed.settings);
+  if (parsed.settings && typeof parsed.settings === 'object') {
+    const allowedCurrencies = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'JPY']);
+    const allowedRegions = new Set(['in', 'us', 'gb', 'eu']);
+    const s = parsed.settings;
+    await saveSettings({
+      ...(s.displayCurrency && allowedCurrencies.has(s.displayCurrency) ? { displayCurrency: s.displayCurrency } : {}),
+      ...(s.region && allowedRegions.has(s.region) ? { region: s.region } : {}),
+      ...(s.monthlyBudgetMinor === null || (typeof s.monthlyBudgetMinor === 'number' && Number.isFinite(s.monthlyBudgetMinor) && s.monthlyBudgetMinor > 0)
+        ? { monthlyBudgetMinor: s.monthlyBudgetMinor === null ? null : Math.round(s.monthlyBudgetMinor) }
+        : {}),
+      ...(typeof s.showCaptureToast === 'boolean' ? { showCaptureToast: s.showCaptureToast } : {}),
+      ...(typeof s.cacheThumbnails === 'boolean' ? { cacheThumbnails: s.cacheThumbnails } : {}),
+    });
+  }
   notifySync();
   await updateExtensionBadge();
 }
