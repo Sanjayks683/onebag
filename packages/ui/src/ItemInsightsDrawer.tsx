@@ -26,6 +26,7 @@ interface ItemInsightsDrawerProps {
   onSaveToggle: (id: string) => void;
   onMarkBought: (id: string) => void;
   onRemove: (id: string) => void;
+  onApplyOffer?: (itemId: string, offer: CartItemRecord['alternateOffers'][number]) => void;
   onRunPriceCheck?: (item: CartItemRecord) => Promise<void>;
   onFetchInci?: (item: CartItemRecord) => Promise<void>;
 }
@@ -41,6 +42,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
   onSaveToggle,
   onMarkBought,
   onRemove,
+  onApplyOffer,
   onRunPriceCheck,
   onFetchInci,
 }) => {
@@ -161,11 +163,8 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                     ? convertMinor(offer.savingsMinor, offer.currency, displayCurrency)
                     : 0;
                   return (
-                    <a
+                    <div
                       key={`${offer.merchant}-${offer.url}`}
-                      href={offer.url}
-                      target="_blank"
-                      rel="noreferrer"
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -175,7 +174,6 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                         borderRadius: 10,
                         border: `1px solid ${saved > 0 ? 'var(--ob-success-line)' : 'var(--ob-border)'}`,
                         background: saved > 0 ? 'var(--ob-success-soft)' : 'var(--ob-bg)',
-                        textDecoration: 'none',
                         color: 'var(--ob-ink)',
                       }}
                     >
@@ -185,13 +183,31 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                           {saved > 0 ? `Save ${formatMoney(saved, displayCurrency)} · exact match` : 'Verified match'}
                         </div>
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
                         <span className="ob-tabular" style={{ fontSize: 13, fontWeight: 600 }}>
                           {formatMoney(offerMinor, displayCurrency)}
                         </span>
-                        <IconArrowUpRight size={13} />
+                        {saved > 0 && onApplyOffer && (
+                          <button
+                            type="button"
+                            className="ob-btn ob-btn-secondary"
+                            style={{ padding: '5px 9px', fontSize: 11.5 }}
+                            onClick={() => onApplyOffer(item.id, offer)}
+                          >
+                            Switch
+                          </button>
+                        )}
+                        <a
+                          href={offer.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Open ${offer.merchant} listing`}
+                          style={{ display: 'inline-flex', color: 'var(--ob-ink)' }}
+                        >
+                          <IconArrowUpRight size={13} />
+                        </a>
                       </div>
-                    </a>
+                    </div>
                   );
                 })}
               </div>

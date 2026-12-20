@@ -35,6 +35,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [budgetDraft, setBudgetDraft] = useState(
     settings.monthlyBudgetMinor ? String(Math.round(settings.monthlyBudgetMinor / mult)) : '',
   );
+  const [budgetSavedMsg, setBudgetSavedMsg] = useState<string | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
@@ -42,11 +43,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const clean = budgetDraft.replace(/[^\d.]/g, '');
     if (!clean) {
       onUpdateSettings({ monthlyBudgetMinor: null });
+      setBudgetSavedMsg('Budget cleared — meter hidden.');
       return;
     }
     const num = Number(clean);
     if (Number.isFinite(num) && num > 0) {
       onUpdateSettings({ monthlyBudgetMinor: Math.round(num * mult) });
+      setBudgetSavedMsg('Monthly budget saved.');
+    } else {
+      setBudgetSavedMsg('Enter a valid positive number.');
     }
   };
 
@@ -106,6 +111,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Save Budget
             </button>
           </div>
+          {budgetSavedMsg && (
+            <span style={{ fontSize: 12, color: 'var(--ob-success)' }}>{budgetSavedMsg}</span>
+          )}
         </div>
 
         <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, cursor: 'pointer' }}>

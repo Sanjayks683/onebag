@@ -21,6 +21,7 @@ interface InsightsViewProps {
   settings: OneBagSettings;
   onOpenInsights: (item: CartItemRecord) => void;
   onSaveForLater: (id: string) => void;
+  onSwitchCheaper?: (itemId: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -29,6 +30,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   settings,
   onOpenInsights,
   onSaveForLater,
+  onSwitchCheaper,
   onOpenSettings,
 }) => {
   const [question, setQuestion] = useState('');
@@ -239,11 +241,15 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                   <span className="ob-tabular" style={{ color: 'var(--ob-success)', fontWeight: 500 }}>
                     −{formatMoney(s.savingsMinor, displayCurrency)}
                   </span>
-                  {s.kind !== 'switch-store' && (
+                  {s.kind !== 'switch-store' ? (
                     <button type="button" className="ob-btn ob-btn-secondary" style={{ padding: '6px 10px', fontSize: 11.5 }} onClick={() => onSaveForLater(s.itemId)}>
                       Save
                     </button>
-                  )}
+                  ) : onSwitchCheaper ? (
+                    <button type="button" className="ob-btn ob-btn-secondary" style={{ padding: '6px 10px', fontSize: 11.5, borderColor: 'var(--ob-success-line)', color: 'var(--ob-success)' }} onClick={() => onSwitchCheaper(s.itemId)}>
+                      Switch store
+                    </button>
+                  ) : null}
                 </div>
               </div>
             ))}

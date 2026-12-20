@@ -72,6 +72,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
 
   return (
     <section
+      id={`store-card-${encodeURIComponent(origin)}`}
       className="ob-store-card ob-enter"
       aria-label={`${displayName} bag`}
       style={

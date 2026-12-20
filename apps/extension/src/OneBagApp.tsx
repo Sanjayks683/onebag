@@ -3,7 +3,9 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   DEFAULT_SETTINGS,
   analyzeSkincareBag,
+  buildBrandLogoSvgDataUrl,
   convertMinor,
+  detectActives,
   detectOverlaps,
   domainToDisplayName,
   fetchOpenBeautyFactsInci,
@@ -11,6 +13,7 @@ import {
   getBestVerifiedSaving,
   pickMonogramColor,
   runPriceMatch,
+  type AlternateOffer,
   type CaptureLogEntry,
   type CartItemRecord,
   type CategoryId,
@@ -312,7 +315,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const handleManualAdd = async (input: ManualItemInput) => {
-    const { buildBrandLogoSvgDataUrl } = await import('@onebag/core');
     await upsertCapturedProduct({
       candidate: {
         origin: input.origin,
@@ -379,13 +381,52 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     notifySync();
   };
 
+  const handleApplyOffer = async (itemId: string, offer: AlternateOffer) => {
+    const snapshot = await db.items.get(itemId);
+    if (!snapshot) return;
+    let nextOrigin = snapshot.origin;
+    try {
+      nextOrigin = new URL(offer.url).origin;
+    } catch {
+      return;
+    }
+    const storeName = offer.merchant || domainToDisplayName(nextOrigin);
+    await db.stores.put({
+      origin: nextOrigin,
+      displayName: storeName,
+      logoDataUrl: buildBrandLogoSvgDataUrl(storeName, nextOrigin),
+      monogramColor: pickMonogramColor(nextOrigin),
+      platform: 'custom',
+      syncMode: 'capture-only',
+      cartUrl: nextOrigin,
+      updatedAt: Date.now(),
+    });
+    await db.items.update(itemId, {
+      origin: nextOrigin,
+      productUrl: offer.url,
+      priceMinor: offer.priceMinor,
+      currency: offer.currency,
+      alternateOffers: snapshot.alternateOffers.filter((o) => o.url !== offer.url),
+      updatedAt: Date.now(),
+    });
+    notifySync();
+    await updateExtensionBadge();
+    setToast({
+      message: `Switched to ${storeName} · saved ${formatMoney(offer.savingsMinor ?? 0, offer.currency)}`,
+      restore: async () => {
+        await db.items.put(snapshot);
+        notifySync();
+        await updateExtensionBadge();
+      },
+    });
+  };
+
   const handleFetchInci = async (item: CartItemRecord) => {
     if (!item.gtin) return;
     const info = await fetchOpenBeautyFactsInci(item.gtin);
     if (!info?.ingredientsText) {
       throw new Error('No ingredient record found in Open Beauty Facts for this barcode.');
     }
-    const { detectActives } = await import('@onebag/core');
     await db.items.update(item.id, {
       ingredientsRaw: info.ingredientsText,
       detectedActives: detectActives(`${item.title} ${info.ingredientsText}`),
@@ -801,10 +842,46 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                         0,
                       );
                       return (
-                        <div key={origin} style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ob-ink-soft)' }}>
-                          <span>{storesMap.get(origin)?.displayName || domainToDisplayName(origin)}</span>
+                        <button
+                          key={origin}
+                          type="button"
+                          onClick={() => {
+                            if (sortMode !== 'store') setSortMode('store');
+                            window.setTimeout(() => {
+                              const el = document.getElementById(`store-card-${encodeURIComponent(origin)}`);
+                              el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              el?.animate(
+                                [{ transform: 'scale(1)' }, { transform: 'scale(1.015)' }, { transform: 'scale(1)' }],
+                                { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+                              );
+                            }, 40);
+                          }}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            border: 0,
+                            background: 'transparent',
+                            padding: '4px 6px',
+                            margin: '0 -6px',
+                            borderRadius: 8,
+                            color: 'var(--ob-ink-soft)',
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            transition: 'background-color 140ms ease',
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                            <StoreLogoTile
+                              name={storesMap.get(origin)?.displayName || domainToDisplayName(origin)}
+                              origin={origin}
+                              logoDataUrl={storesMap.get(origin)?.logoDataUrl ?? null}
+                              size={18}
+                            />
+                            <span>{storesMap.get(origin)?.displayName || domainToDisplayName(origin)}</span>
+                          </span>
                           <span className="ob-tabular">{formatMoney(sub, displayCurrency)}</span>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -921,6 +998,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               settings={localSettings}
               onOpenInsights={(item) => setInspectItemId(item.id)}
               onSaveForLater={(id) => void handleSaveToggle(id)}
+              onSwitchCheaper={(itemId) => {
+                const item = allItems.find((i) => i.id === itemId);
+                const best = item ? getBestVerifiedSaving(item) : null;
+                if (item && best) void handleApplyOffer(item.id, best);
+              }}
               onOpenSettings={() => setTab('settings')}
             />
           </div>
@@ -1004,6 +1086,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         onRemove={(id) => void handleRemove(id)}
         onRunPriceCheck={handleRunPriceCheck}
         onFetchInci={handleFetchInci}
+        onApplyOffer={(id, offer) => {
+          void handleApplyOffer(id, offer);
+          setInspectItemId(null);
+        }}
       />
 
       <ManualAddModal

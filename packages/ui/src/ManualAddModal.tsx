@@ -11,6 +11,7 @@ import {
   type CurrencyCode,
 } from '@onebag/core';
 import { IconClose } from './Icons.tsx';
+import { StoreLogoTile } from './StoreLogoTile.tsx';
 
 export interface ManualItemInput {
   productUrl: string;
@@ -152,6 +153,24 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
+            {(() => {
+              const trimmed = url.trim();
+              if (!trimmed || trimmed.length < 4) return null;
+              try {
+                const full = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+                const origin = new URL(full).origin;
+                const name = domainToDisplayName(origin);
+                if (!name || name === 'Store') return null;
+                return (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 11.5, color: 'var(--ob-muted)', marginTop: 2 }}>
+                    <StoreLogoTile name={name} origin={origin} logoDataUrl={null} size={18} />
+                    <span>Groups under <strong style={{ color: 'var(--ob-ink)' }}>{name}</strong></span>
+                  </div>
+                );
+              } catch {
+                return null;
+              }
+            })()}
           </div>
 
           <div className="ob-field">
