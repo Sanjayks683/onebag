@@ -1,0 +1,195 @@
+import type { CategoryId, ItemAttributes, PlatformKind } from './schema.ts';
+
+export interface SiteSignals {
+  origin: string;
+  pathname: string;
+  title: string;
+  textSample: string;
+  hasProductSchema: boolean;
+  hasOpenGraphProduct: boolean;
+  hasCartAffordance: boolean;
+  hasCurrencySymbol: boolean;
+  platformHints: {
+    shopify?: boolean;
+    woocommerce?: boolean;
+    bigcommerce?: boolean;
+    magento?: boolean;
+    sfcc?: boolean;
+  };
+}
+
+export interface SiteClassification {
+  score: number;
+  platform: PlatformKind;
+  tier: 'auto-arm' | 'click-watch' | 'silent';
+  reasons: string[];
+}
+
+const LIFESTYLE_KEYWORDS_RE =
+  /\b(apparel|clothing|fashion|dress|shirt|t-shirt|tee|hoodie|sweater|jacket|blazer|coat|jeans|trouser|pants|skirt|kurta|kurti|saree|lehenga|co-?ord|ethnic|streetwear|sneakers?|shoes?|boots?|heels?|loafers?|sandals?|footwear|skincare|skin\s*care|serum|cleanser|moisturi[sz]er|sunscreen|spf|retinol|toner|essence|makeup|lipstick|lip\s*(?:oil|gloss|balm|tint)|foundation|concealer|mascara|blush|kajal|eyeliner|beauty|cosmetics|haircare|shampoo|conditioner|fragrance|perfume|eau\s+de\s+parfum|edp|cologne|watch|sunglasses|handbag|tote\s*bag|backpack|belt|jewelry|jewellery|earrings?|necklace|ring|bracelet|jhumka|home\s+decor|candles?)\b/i;
+
+const NEGATIVE_SITE_RE =
+  /\b(food\s*delivery|order\s*pizza|restaurant\s*menu|groceries|vegetables|flights?\s+booking|hotel\s+reservation|movie\s+tickets?|concert\s+tickets?|saas\s+pricing|enterprise\s+plan|cloud\s+billing|api\s+credits?|github|stackoverflow|youtube|reddit)\b/i;
+
+/**
+ * Stage A: Purely local 0–100 classifier deciding whether a visited domain is a lifestyle store.
+ */
+export function scoreLifestyleStore(signals: SiteSignals): SiteClassification {
+  let score = 0;
+  const reasons: string[] = [];
+  let platform: PlatformKind = 'custom';
+
+  if (signals.platformHints.shopify) {
+    platform = 'shopify';
+    score += 45;
+    reasons.push('Shopify platform detected');
+  } else if (signals.platformHints.woocommerce) {
+    platform = 'woocommerce';
+    score += 45;
+    reasons.push('WooCommerce platform detected');
+  } else if (signals.platformHints.bigcommerce) {
+    platform = 'bigcommerce';
+    score += 45;
+    reasons.push('BigCommerce platform detected');
+  } else if (signals.platformHints.magento) {
+    platform = 'magento';
+    score += 45;
+    reasons.push('Magento / Adobe Commerce detected');
+  } else if (signals.platformHints.sfcc) {
+    platform = 'sfcc';
+    score += 45;
+    reasons.push('Salesforce Commerce Cloud detected');
+  }
+
+  if (signals.hasProductSchema || signals.hasOpenGraphProduct) {
+    score += 40;
+    reasons.push('Product structured schema present');
+  }
+
+  if (signals.hasCartAffordance && signals.hasCurrencySymbol) {
+    score += 25;
+    reasons.push('Cart affordance + currency price found');
+  } else if (signals.hasCartAffordance) {
+    score += 10;
+  }
+
+  const combined = `${signals.origin} ${signals.pathname} ${signals.title} ${signals.textSample.slice(0, 1500)}`;
+  if (LIFESTYLE_KEYWORDS_RE.test(combined)) {
+    score += 30;
+    reasons.push('Lifestyle vocabulary matched');
+  }
+
+  if (NEGATIVE_SITE_RE.test(`${signals.origin} ${signals.title}`)) {
+    score -= 40;
+    reasons.push('Non-lifestyle penalty applied');
+  }
+
+  const clamped = Math.max(0, Math.min(100, score));
+  return {
+    score: clamped,
+    platform,
+    tier: clamped >= 55 ? 'auto-arm' : clamped >= 30 ? 'click-watch' : 'silent',
+    reasons,
+  };
+}
+
+const CATEGORY_RULES: Array<{ category: CategoryId; re: RegExp }> = [
+  {
+    category: 'footwear',
+    re: /\b(sneakers?|running\s+shoes?|shoes?|boots?|loafers?|heels?|sandals?|slides?|mules?|flats?|oxfords?|derby|trainers?|juttis?|slippers?|footwear)\b/i,
+  },
+  {
+    category: 'makeup',
+    re: /\b(lipstick|lip\s*(?:oil|gloss|balm|liner|tint|cheek)|foundation|concealer|mascara|blush|bronzer|highlighter|primer|eyeshadow|eye\s*shadow|kajal|eyeliner|brow\s*gel|setting\s*(?:spray|powder)|compact\s*powder|cushion|makeup|cosmetics)\b/i,
+  },
+  {
+    category: 'skincare',
+    re: /\b(serum|cleanser|face\s*wash|moisturi[sz]er|sunscreen|spf\s*\d+|retinol|retinal|niacinamide|hyaluronic|salicylic|glycolic|lactic|aha|bha|toner|essence|eye\s*cream|sheet\s*mask|exfoliant|peptide|ceramide|micellar|balm\s+cleanser|skin\s*care|skincare)\b/i,
+  },
+  {
+    category: 'haircare',
+    re: /\b(shampoo|conditioner|hair\s*(?:mask|oil|serum|spray|gel|mist|butter)|leave-in|scalp|bond\s*repair|dry\s*shampoo|haircare)\b/i,
+  },
+  {
+    category: 'fragrance',
+    re: /\b(eau\s+de\s+parfum|eau\s+de\s+toilette|\bedp\b|\bedt\b|perfume|cologne|body\s*mist|fragrance|attar|oud|scent)\b/i,
+  },
+  {
+    category: 'jewelry',
+    re: /\b(earrings?|jhumkas?|necklace|pendant|bracelet|bangle|ring|anklet|choker|chain|studs?|hoops?|jewelry|jewellery)\b/i,
+  },
+  {
+    category: 'accessories',
+    re: /\b(sunglasses|watch|belt|handbag|crossbody|tote\s*bag|shoulder\s*bag|backpack|wallet|scarf|cap|beanie|hat|hair\s*claw|scrunchie|bag)\b/i,
+  },
+  {
+    category: 'home',
+    re: /\b(candle|diffuser|throw\s*blanket|cushion\s*cover|bed\s*sheet|linen\s*set|ceramic\s*mug|vase|home\s*decor)\b/i,
+  },
+  {
+    category: 'clothes',
+    re: /\b(hoodie|sweatshirt|t-shirt|tshirt|tee|shirt|polo|sweater|cardigan|knit|pullover|top|blouse|camisole|tank|jacket|coat|trench|blazer|bomber|puffer|vest|jeans|denim|trousers?|pants?|chinos?|joggers?|cargo|shorts?|skirt|dress|jumpsuit|co-?ord|kurta|kurti|saree|lehenga|dupatta|activewear|leggings|sports\s*bra|clothing|apparel)\b/i,
+  },
+];
+
+const COLOR_RE =
+  /\b(washed\s+black|matte\s+black|off[- ]?white|ivory|cream|beige|ecru|taupe|camel|brown|chocolate|espresso|black|white|charcoal|grey|gray|navy|cobalt|blue|indigo|denim|sage|olive|forest|green|burgundy|wine|oxblood|maroon|red|crimson|rust|terracotta|pink|rose|mauve|coral|blush|lavender|lilac|purple|yellow|mustard|gold|silver|nude|berry)\b/i;
+
+const ITEM_TYPE_RE =
+  /\b(hoodie|sweatshirt|t-shirt|tee|shirt|sweater|cardigan|jacket|coat|trench|blazer|jeans|trousers|pants|shorts|skirt|dress|kurta|sneakers|boots|loafers|heels|sandals|serum|cleanser|moisturizer|sunscreen|toner|lipstick|lip oil|lip gloss|blush|foundation|concealer|mascara|perfume|tote bag|sunglasses|earrings|necklace|watch)\b/i;
+
+const SUBCATEGORY_PATTERNS: Array<{ sub: string; re: RegExp; step?: ItemAttributes['routineStep'] }> = [
+  { sub: 'Cleanser', re: /\b(cleanser|face\s*wash|micellar|cleansing\s*balm)\b/i, step: 'cleanser' },
+  { sub: 'Exfoliant', re: /\b(aha|bha|glycolic|salicylic|lactic|peel|exfoli)/i, step: 'exfoliant' },
+  { sub: 'Sunscreen', re: /\b(sunscreen|spf\s*\d+|sun\s*fluid|uv\s*defender)\b/i, step: 'sunscreen' },
+  { sub: 'Moisturizer', re: /\b(moisturi[sz]er|face\s*cream|barrier\s*cream|gel\s*cream)\b/i, step: 'moisturizer' },
+  { sub: 'Serum', re: /\b(retinol|retinal|adapalene|vitamin\s*c|niacinamide|serum|ampoule|essence)\b/i, step: 'treatment' },
+  { sub: 'Hydrator', re: /\b(hyaluronic|snail\s*mucin|hydrating\s*toner|mist)\b/i, step: 'hydrator' },
+  { sub: 'Hoodie', re: /\bhoodie\b/i },
+  { sub: 'T-Shirt', re: /\b(t-shirt|tshirt|tee)\b/i },
+  { sub: 'Sneakers', re: /\bsneakers?\b/i },
+  { sub: 'Lip Care', re: /\blip\s*(oil|gloss|balm|stick|tint)\b/i },
+  { sub: 'Eau de Parfum', re: /\b(edp|eau\s+de\s+parfum|perfume)\b/i },
+];
+
+export function categorizeProduct(input: {
+  title: string;
+  schemaCategory?: string | null;
+  breadcrumbs?: string[];
+  variantLabel?: string | null;
+}): { category: CategoryId; subCategory: string | null; attributes: ItemAttributes } {
+  const hay = [
+    input.schemaCategory ?? '',
+    ...(input.breadcrumbs ?? []),
+    input.title,
+  ].join(' ');
+
+  let category: CategoryId = 'other';
+  for (const rule of CATEGORY_RULES) {
+    if (rule.re.test(hay)) {
+      category = rule.category;
+      break;
+    }
+  }
+
+  let subCategory: string | null = null;
+  let routineStep: ItemAttributes['routineStep'];
+  for (const p of SUBCATEGORY_PATTERNS) {
+    if (p.re.test(input.title) || p.re.test(hay)) {
+      subCategory = p.sub;
+      routineStep = p.step;
+      break;
+    }
+  }
+
+  const colorMatch = `${input.variantLabel ?? ''} ${input.title}`.match(COLOR_RE);
+  const typeMatch = input.title.match(ITEM_TYPE_RE);
+
+  const attributes: ItemAttributes = {
+    color: colorMatch?.[1]?.toLowerCase(),
+    itemType: typeMatch?.[1]?.toLowerCase().replace(/\s+/g, ' '),
+    routineStep,
+  };
+
+  return { category, subCategory, attributes };
+}

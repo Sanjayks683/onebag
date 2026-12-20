@@ -1,0 +1,255 @@
+export type CategoryId =
+  | 'clothes'
+  | 'footwear'
+  | 'skincare'
+  | 'makeup'
+  | 'haircare'
+  | 'fragrance'
+  | 'accessories'
+  | 'jewelry'
+  | 'home'
+  | 'other';
+
+export const CATEGORY_META: Record<CategoryId, { label: string; shortLabel: string; order: number }> = {
+  clothes: { label: 'Clothes', shortLabel: 'Clothes', order: 1 },
+  footwear: { label: 'Footwear', shortLabel: 'Shoes', order: 2 },
+  skincare: { label: 'Skincare', shortLabel: 'Skincare', order: 3 },
+  makeup: { label: 'Makeup', shortLabel: 'Makeup', order: 4 },
+  haircare: { label: 'Haircare', shortLabel: 'Hair', order: 5 },
+  fragrance: { label: 'Fragrance', shortLabel: 'Fragrance', order: 6 },
+  accessories: { label: 'Accessories', shortLabel: 'Accessories', order: 7 },
+  jewelry: { label: 'Jewelry', shortLabel: 'Jewelry', order: 8 },
+  home: { label: 'Home & Living', shortLabel: 'Home', order: 9 },
+  other: { label: 'Other', shortLabel: 'Other', order: 10 },
+};
+
+export type PlatformKind =
+  | 'shopify'
+  | 'woocommerce'
+  | 'bigcommerce'
+  | 'magento'
+  | 'sfcc'
+  | 'custom';
+
+export type SyncMode = 'live-api' | 'capture-only';
+
+export type CaptureSource = 'network' | 'json-ld' | 'opengraph' | 'dom' | 'manual' | 'llm' | 'sample';
+
+export type ItemStatus = 'in_bag' | 'saved' | 'purchased';
+
+export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED' | 'JPY';
+
+export type MatchStatus =
+  | 'exact_match'
+  | 'better_pack'
+  | 'different_size'
+  | 'possible_dupe'
+  | 'possible_counterfeit'
+  | 'unverified';
+
+export interface UnitSize {
+  value: number;
+  unit: 'ml' | 'g' | 'oz' | 'count';
+  packCount: number;
+}
+
+export interface FabricFiber {
+  name: string;
+  pct: number;
+}
+
+export interface FabricInfo {
+  fibers: FabricFiber[];
+  raw: string;
+  syntheticHeavy: boolean;
+  utilityException: boolean;
+  note: string | null;
+}
+
+export interface AlternateOffer {
+  merchant: string;
+  title: string;
+  url: string;
+  priceMinor: number;
+  currency: string;
+  matchStatus: MatchStatus;
+  unitSize?: UnitSize | null;
+  unitPriceMinor: number | null;
+  savingsMinor: number | null;
+  source: 'serpapi' | 'serper' | 'searxng' | 'manual' | 'sample';
+  fetchedAt: number;
+}
+
+export interface StoreRecord {
+  origin: string;
+  displayName: string;
+  logoDataUrl: string | null;
+  monogramColor: string;
+  platform: PlatformKind;
+  syncMode: SyncMode;
+  cartUrl: string | null;
+  allowlisted?: boolean;
+  ignored?: boolean;
+  updatedAt: number;
+}
+
+export interface ItemAttributes {
+  color?: string;
+  itemType?: string;
+  activeIngredient?: string;
+  routineStep?: 'cleanser' | 'exfoliant' | 'treatment' | 'hydrator' | 'moisturizer' | 'sunscreen';
+}
+
+export interface CartItemRecord {
+  id: string;
+  fingerprint: string;
+  origin: string;
+  productUrl: string;
+  title: string;
+  brand: string | null;
+  imageUrl: string | null;
+  variantLabel: string | null;
+  priceMinor: number;
+  mrpMinor: number | null;
+  currency: string;
+  quantity: number;
+  category: CategoryId;
+  subCategory: string | null;
+  gtin: string | null;
+  unitSize: UnitSize | null;
+  fabric: FabricInfo | null;
+  ingredientsRaw: string | null;
+  detectedActives: string[];
+  attributes: ItemAttributes;
+  alternateOffers: AlternateOffer[];
+  offersCheckedAt: number | null;
+  estimatedWears: number;
+  note?: string | null;
+  status: ItemStatus;
+  captureSource: CaptureSource;
+  confidence: number;
+  isSample?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  deviceId: string;
+}
+
+export interface OverlapGroup {
+  key: string;
+  label: string;
+  category: CategoryId;
+  itemIds: string[];
+  totalMinor: number;
+  currency: string;
+}
+
+export interface RoutineConflict {
+  id: string;
+  severity: 'high' | 'caution' | 'duplicate' | 'compatible';
+  title: string;
+  detail: string;
+  itemIds: string[];
+  actives: string[];
+}
+
+export interface CaptureLogEntry {
+  id: string;
+  timestamp: number;
+  origin: string;
+  source: CaptureSource | 'classifier';
+  status: 'captured' | 'merged' | 'ignored' | 'failed';
+  detail: string;
+  confidence?: number;
+}
+
+export type PriceMatchProviderKind = 'smart-links' | 'serpapi' | 'serper' | 'searxng';
+export type AiProviderKind = 'off' | 'lmstudio' | 'gemini' | 'openai';
+
+export interface OneBagSettings {
+  displayCurrency: CurrencyCode;
+  region: 'in' | 'us' | 'gb' | 'eu';
+  monthlyBudgetMinor: number | null;
+  showCaptureToast: boolean;
+  cacheThumbnails: boolean;
+  priceMatchProvider: PriceMatchProviderKind;
+  serpApiKey: string;
+  serperApiKey: string;
+  searxngUrl: string;
+  aiProvider: AiProviderKind;
+  lmStudioUrl: string;
+  lmStudioModel: string;
+  geminiApiKey: string;
+  openaiApiKey: string;
+  deviceId: string;
+}
+
+export const DEFAULT_SETTINGS: OneBagSettings = {
+  displayCurrency: 'INR',
+  region: 'in',
+  monthlyBudgetMinor: null,
+  showCaptureToast: true,
+  cacheThumbnails: true,
+  priceMatchProvider: 'smart-links',
+  serpApiKey: '',
+  serperApiKey: '',
+  searxngUrl: '',
+  aiProvider: 'off',
+  lmStudioUrl: 'http://127.0.0.1:1234',
+  lmStudioModel: 'qwen/qwen3.5-9b',
+  geminiApiKey: '',
+  openaiApiKey: '',
+  deviceId: 'local-browser',
+};
+
+export interface ExtractedProductCandidate {
+  origin: string;
+  productUrl: string;
+  title?: string | null;
+  brand?: string | null;
+  imageUrl?: string | null;
+  variantLabel?: string | null;
+  priceMinor?: number | null;
+  mrpMinor?: number | null;
+  currency?: string | null;
+  quantity?: number;
+  gtin?: string | null;
+  sku?: string | null;
+  schemaCategory?: string | null;
+  breadcrumbs?: string[];
+  description?: string | null;
+  specsText?: string | null;
+  ingredientsRaw?: string | null;
+  source: CaptureSource;
+  confidence: number;
+}
+
+/** Generate a sortable UUIDv7-like ID without external deps (works in browser, Node, RN). */
+export function makeId(): string {
+  const now = BigInt(Date.now());
+  const tsHex = now.toString(16).padStart(12, '0');
+  const bytes = new Uint8Array(10);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const randHex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${tsHex.slice(0, 8)}-${tsHex.slice(8, 12)}-7${randHex.slice(0, 3)}-${((parseInt(randHex.slice(3, 4), 16) & 0x3) | 0x8).toString(16)}${randHex.slice(4, 7)}-${randHex.slice(7, 19)}`;
+}
+
+/** Simple deterministic FNV-1a hex hash (synchronous across all JS runtimes). */
+export function stableHash(input: string): string {
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}

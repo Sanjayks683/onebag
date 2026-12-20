@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "OneBag — Universal Lifestyle Cart",
+  "version": "0.1.0",
+  "description": "One clean, private bag across every clothing, footwear, skincare, and makeup store you shop. Zero accounts, zero tracking.",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "alarms",
+    "favicon"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "optional_host_permissions": [
+    "http://127.0.0.1:1234/*",
+    "https://world.openbeautyfacts.org/*",
+    "https://serpapi.com/*",
+    "https://google.serper.dev/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open OneBag",
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["main-interceptor.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content-bridge.js"],
+      "world": "ISOLATED",
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  }
+}

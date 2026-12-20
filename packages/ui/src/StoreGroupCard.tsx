@@ -1,0 +1,186 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  convertMinor,
+  domainToDisplayName,
+  formatMoney,
+  pickMonogramColor,
+  type CartItemRecord,
+  type CurrencyCode,
+  type StoreRecord,
+} from '@onebag/core';
+import { IconArrowUpRight, IconCheck, IconChevronDown, IconPause, IconTrash } from './Icons.tsx';
+import { StoreLogoTile } from './StoreLogoTile.tsx';
+import { CartItemRow } from './CartItemRow.tsx';
+
+interface StoreGroupCardProps {
+  origin: string;
+  store?: StoreRecord;
+  items: CartItemRecord[];
+  displayCurrency: CurrencyCode;
+  compact?: boolean;
+  conflictItemIds: Set<string>;
+  onQtyChange: (id: string, nextQty: number) => void;
+  onOpenInsights: (item: CartItemRecord) => void;
+  onSaveToggle: (id: string) => void;
+  onMarkStoreBought: (origin: string) => void;
+  onClearStore: (origin: string) => void;
+  onIgnoreStore?: (origin: string) => void;
+}
+
+export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
+  origin,
+  store,
+  items,
+  displayCurrency,
+  compact = false,
+  conflictItemIds,
+  onQtyChange,
+  onOpenInsights,
+  onSaveToggle,
+  onMarkStoreBought,
+  onClearStore,
+  onIgnoreStore,
+}) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [menuOpen]);
+
+  const displayName = store?.displayName || domainToDisplayName(origin);
+  const host = safeHost(origin);
+  const monogramColor = store?.monogramColor || pickMonogramColor(origin);
+  const cartUrl = store?.cartUrl || `${origin}/cart`;
+
+  const totalUnits = items.reduce((s, i) => s + i.quantity, 0);
+  const subtotalMinor = items.reduce(
+    (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+    0,
+  );
+
+  return (
+    <section className="ob-store-card ob-enter" aria-label={`${displayName} bag`}>
+      <header className="ob-store-head">
+        <div className="ob-store-identity">
+          <StoreLogoTile
+            name={displayName}
+            logoDataUrl={store?.logoDataUrl ?? null}
+            monogramColor={monogramColor}
+            size={compact ? 34 : 38}
+          />
+          <div style={{ minWidth: 0 }}>
+            <div className="ob-store-name">{displayName}</div>
+            <div className="ob-store-meta">
+              <span>{totalUnits} {totalUnits === 1 ? 'item' : 'items'}</span>
+              <span>·</span>
+              <span className="ob-tabular" style={{ color: 'var(--ob-ink-soft)', fontWeight: 500 }}>
+                {formatMoney(subtotalMinor, displayCurrency)}
+              </span>
+              {!compact && host && (
+                <span className="ob-store-host">
+                  <span>·</span>
+                  <span>{host}</span>
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="ob-store-actions" ref={menuRef}>
+          <div className="ob-split-btn">
+            <a
+              href={cartUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="ob-split-main"
+            >
+              <span>{compact ? 'Bag' : 'Open Bag'}</span>
+              <IconArrowUpRight size={12.5} />
+            </a>
+            <button
+              type="button"
+              className="ob-split-caret"
+              aria-label={`More actions for ${displayName}`}
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((o) => !o)}
+            >
+              <IconChevronDown size={13} />
+            </button>
+
+            {menuOpen && (
+              <div className="ob-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ob-menu-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onMarkStoreBought(origin);
+                  }}
+                >
+                  <IconCheck size={13} /> Mark store bought
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ob-menu-item"
+                  data-tone="danger"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onClearStore(origin);
+                  }}
+                >
+                  <IconTrash size={13} /> Clear {displayName} items
+                </button>
+                {onIgnoreStore && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ob-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onIgnoreStore(origin);
+                    }}
+                  >
+                    <IconPause size={13} /> Pause tracking site
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div>
+        {items.map((item) => (
+          <CartItemRow
+            key={item.id}
+            item={item}
+            displayCurrency={displayCurrency}
+            compact={compact}
+            hasConflict={conflictItemIds.has(item.id)}
+            onQtyChange={onQtyChange}
+            onOpenInsights={onOpenInsights}
+            onSaveToggle={onSaveToggle}
+          />
+        ))}
+      </div>
+    </section>
+  );
+};
+
+function safeHost(origin: string): string {
+  try {
+    return new URL(origin).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}

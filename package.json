@@ -1,0 +1,30 @@
+{
+  "name": "onebag",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first, open-source universal lifestyle shopping cart and buying-intelligence companion.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace @onebag/extension run dev",
+    "build": "npm --workspace @onebag/extension run build",
+    "typecheck": "tsc -b packages/tokens packages/core packages/ui apps/extension --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "audit:bundle": "node scripts/audit-bundle.mjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.312",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}

@@ -1,0 +1,170 @@
+import React, { useState } from 'react';
+import {
+  CATEGORY_META,
+  convertMinor,
+  formatMoney,
+  formatUnitPrice,
+  getBestVerifiedSaving,
+  type CartItemRecord,
+  type CurrencyCode,
+} from '@onebag/core';
+import { IconBag } from './Icons.tsx';
+import { QtyStepper } from './QtyStepper.tsx';
+
+interface CartItemRowProps {
+  item: CartItemRecord;
+  displayCurrency: CurrencyCode;
+  compact?: boolean;
+  storeBadgeName?: string;
+  onQtyChange: (id: string, nextQty: number) => void;
+  onOpenInsights: (item: CartItemRecord) => void;
+  onSaveToggle?: (id: string) => void;
+  onRemove?: (id: string) => void;
+  hasConflict?: boolean;
+}
+
+export const CartItemRow: React.FC<CartItemRowProps> = ({
+  item,
+  displayCurrency,
+  compact = false,
+  storeBadgeName,
+  onQtyChange,
+  onOpenInsights,
+  onSaveToggle,
+  onRemove,
+  hasConflict = false,
+}) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const lineMinor = convertMinor(item.priceMinor * item.quantity, item.currency, displayCurrency);
+  const mrpLineMinor =
+    item.mrpMinor && item.mrpMinor > item.priceMinor
+      ? convertMinor(item.mrpMinor * item.quantity, item.currency, displayCurrency)
+      : null;
+
+  const unitLabel = formatUnitPrice(item.priceMinor, item.currency, item.unitSize);
+  const metaParts = [
+    storeBadgeName,
+    item.variantLabel,
+    unitLabel,
+    !compact ? CATEGORY_META[item.category].shortLabel : null,
+  ].filter(Boolean);
+
+  // Strictly at most ONE quiet actionable hint per card (per website.md restraint)
+  const bestSaving = getBestVerifiedSaving(item);
+  let hint: { tone: 'success' | 'accent'; text: string } | null = null;
+  if (bestSaving && bestSaving.savingsMinor) {
+    const saved = convertMinor(bestSaving.savingsMinor, bestSaving.currency, displayCurrency);
+    hint = {
+      tone: 'success',
+      text: `Save ${formatMoney(saved, displayCurrency)} at ${bestSaving.merchant} →`,
+    };
+  } else if (hasConflict) {
+    hint = {
+      tone: 'accent',
+      text: 'Check routine conflict →',
+    };
+  } else if (item.fabric?.note) {
+    hint = {
+      tone: 'accent',
+      text: `${item.fabric.fibers[0]?.pct ?? ''}% ${capitalize(item.fabric.fibers[0]?.name ?? 'Synthetic')} · View details →`,
+    };
+  }
+
+  return (
+    <article className="ob-item" data-compact={compact ? 'true' : 'false'}>
+      <button
+        type="button"
+        className="ob-media"
+        aria-label={`Inspect ${item.title}`}
+        onClick={() => onOpenInsights(item)}
+      >
+        {!imgFailed && item.imageUrl ? (
+          <img
+            src={item.imageUrl}
+            alt={item.title}
+            loading="lazy"
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          <span style={{ color: 'var(--ob-faint)' }}>
+            <IconBag size={22} />
+          </span>
+        )}
+      </button>
+
+      <div className="ob-item-body">
+        <div>
+          <div className="ob-item-top">
+            <button
+              type="button"
+              className="ob-item-title"
+              onClick={() => onOpenInsights(item)}
+            >
+              {item.title}
+            </button>
+          </div>
+          {metaParts.length > 0 && (
+            <div className="ob-item-meta">{metaParts.join(' · ')}</div>
+          )}
+        </div>
+
+        <div className="ob-item-bottom">
+          <div className="ob-price-group">
+            <span className="ob-price">{formatMoney(lineMinor, displayCurrency)}</span>
+            {mrpLineMinor && (
+              <span className="ob-mrp">{formatMoney(mrpLineMinor, displayCurrency)}</span>
+            )}
+          </div>
+
+          <div className="ob-item-controls">
+            {!compact && onSaveToggle && (
+              <button
+                type="button"
+                className="ob-text-btn"
+                onClick={() => onSaveToggle(item.id)}
+              >
+                {item.status === 'saved' ? 'Move to bag' : 'Save'}
+              </button>
+            )}
+            {!compact && item.status === 'saved' && onRemove && (
+              <button
+                type="button"
+                className="ob-text-btn"
+                data-tone="danger"
+                onClick={() => onRemove(item.id)}
+              >
+                Remove
+              </button>
+            )}
+            {item.status === 'in_bag' && (
+              <QtyStepper
+                quantity={item.quantity}
+                itemTitle={item.title}
+                onChange={(next) => onQtyChange(item.id, next)}
+              />
+            )}
+          </div>
+        </div>
+
+        {hint && (
+          <button
+            type="button"
+            className="ob-hint"
+            data-tone={hint.tone}
+            onClick={() => onOpenInsights(item)}
+          >
+            <span className="ob-hint-dot" aria-hidden="true" />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {hint.text}
+            </span>
+          </button>
+        )}
+      </div>
+    </article>
+  );
+};
+
+function capitalize(s: string): string {
+  return s.replace(/\b\w/g, (c) => c.toUpperCase());
+}

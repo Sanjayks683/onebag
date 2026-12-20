@@ -1,0 +1,324 @@
+import type {
+  CartItemRecord,
+  CategoryId,
+  CurrencyCode,
+  OneBagSettings,
+  OverlapGroup,
+} from '../schema.ts';
+import { stableHash } from '../schema.ts';
+import { minorMultiplier } from '../extractors/price.ts';
+import { getBestVerifiedSaving } from '../priceMatch/index.ts';
+
+const STRIP_PARAMS = new Set([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'gclid',
+  'fbclid',
+  'msclkid',
+  'ref',
+  'referrer',
+  'mc_cid',
+  'mc_eid',
+  'igshid',
+]);
+
+export function canonicalizeProductUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    u.hash = '';
+    for (const key of Array.from(u.searchParams.keys())) {
+      if (STRIP_PARAMS.has(key.toLowerCase()) || key.toLowerCase().startsWith('utm_')) {
+        u.searchParams.delete(key);
+      }
+    }
+    const cleanPath = u.pathname.replace(/\/+$/, '') || '/';
+    return `${u.origin}${cleanPath}${u.search ? `?${u.searchParams.toString()}` : ''}`;
+  } catch {
+    return rawUrl.trim();
+  }
+}
+
+export function buildItemFingerprint(origin: string, productUrl: string, variantLabel?: string | null, sku?: string | null): string {
+  const canonical = canonicalizeProductUrl(productUrl);
+  const key = `${origin.toLowerCase()}|${sku?.toLowerCase().trim() || canonical.toLowerCase()}|${(variantLabel ?? '').toLowerCase().replace(/\s+/g, ' ').trim()}`;
+  return stableHash(key);
+}
+
+/** Static offline fallback FX rates relative to 1 USD (updated manually when online if desired). */
+export const DEFAULT_FX_RATES_PER_USD: Record<CurrencyCode, number> = {
+  USD: 1,
+  INR: 84.5,
+  EUR: 0.92,
+  GBP: 0.79,
+  AED: 3.67,
+  JPY: 154,
+};
+
+export function convertMinor(
+  amountMinor: number,
+  fromCurrency: string,
+  toCurrency: CurrencyCode,
+  rates: Record<string, number> = DEFAULT_FX_RATES_PER_USD,
+): number {
+  const from = fromCurrency.toUpperCase();
+  const to = toCurrency.toUpperCase() as CurrencyCode;
+  if (from === to) return amountMinor;
+  const fromRate = rates[from];
+  const toRate = rates[to];
+  if (!fromRate || !toRate) return amountMinor;
+  const fromMajor = amountMinor / minorMultiplier(from);
+  const usd = fromMajor / fromRate;
+  const toMajor = usd * toRate;
+  return Math.round(toMajor * minorMultiplier(to));
+}
+
+export function detectOverlaps(
+  items: CartItemRecord[],
+  displayCurrency: CurrencyCode,
+  rates: Record<string, number> = DEFAULT_FX_RATES_PER_USD,
+): OverlapGroup[] {
+  const active = items.filter((i) => i.status === 'in_bag' && !i.deletedAt);
+  const buckets = new Map<string, { label: string; category: CategoryId; items: CartItemRecord[] }>();
+
+  for (const item of active) {
+    // 1. Clothes / Footwear color + type overlap (e.g., "Black Hoodies")
+    if (item.attributes.itemType && item.attributes.color) {
+      const key = `attr:${item.attributes.color}:${item.attributes.itemType}`;
+      const label = `${titleCase(item.attributes.color)} ${pluralize(item.attributes.itemType)}`;
+      const list = buckets.get(key) ?? { label, category: item.category, items: [] };
+      list.items.push(item);
+      buckets.set(key, list);
+    }
+    // 2. Fallback: same subCategory across >= 2 items (e.g., "Serums" or "Hoodies")
+    else if (item.subCategory) {
+      const key = `sub:${item.category}:${item.subCategory.toLowerCase()}`;
+      const label = pluralize(item.subCategory);
+      const list = buckets.get(key) ?? { label, category: item.category, items: [] };
+      list.items.push(item);
+      buckets.set(key, list);
+    }
+  }
+
+  const groups: OverlapGroup[] = [];
+  for (const [key, bucket] of buckets) {
+    if (bucket.items.length < 2) continue;
+    const totalMinor = bucket.items.reduce(
+      (sum, item) => sum + convertMinor(item.priceMinor * item.quantity, item.currency, displayCurrency, rates),
+      0,
+    );
+    groups.push({
+      key,
+      label: bucket.label,
+      category: bucket.category,
+      itemIds: bucket.items.map((i) => i.id),
+      totalMinor,
+      currency: displayCurrency,
+    });
+  }
+  return groups.sort((a, b) => b.totalMinor - a.totalMinor);
+}
+
+export function computeCostPerWear(priceMinor: number, wears: number): number {
+  const safeWears = Math.max(1, Math.round(wears));
+  return Math.round(priceMinor / safeWears);
+}
+
+export interface TrimSuggestion {
+  kind: 'switch-store' | 'drop-duplicate' | 'drop-highest';
+  itemId: string;
+  title: string;
+  savingsMinor: number;
+  note: string;
+}
+
+export function computeBudgetTrimPlan(
+  items: CartItemRecord[],
+  budgetMinor: number | null,
+  displayCurrency: CurrencyCode,
+  rates: Record<string, number> = DEFAULT_FX_RATES_PER_USD,
+): { overByMinor: number; suggestions: TrimSuggestion[]; projectedTotalMinor: number } {
+  const active = items.filter((i) => i.status === 'in_bag' && !i.deletedAt);
+  const currentTotal = active.reduce(
+    (sum, i) => sum + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency, rates),
+    0,
+  );
+  if (!budgetMinor || budgetMinor <= 0 || currentTotal <= budgetMinor) {
+    return { overByMinor: 0, suggestions: [], projectedTotalMinor: currentTotal };
+  }
+
+  let remaining = currentTotal - budgetMinor;
+  const suggestions: TrimSuggestion[] = [];
+  const dropped = new Set<string>();
+
+  // 1. Always take verified cheaper-store swaps first (zero lifestyle loss!)
+  for (const item of active) {
+    const best = getBestVerifiedSaving(item);
+    if (!best || !best.savingsMinor) continue;
+    const saved = convertMinor(best.savingsMinor * item.quantity, best.currency, displayCurrency, rates);
+    if (saved > 0) {
+      suggestions.push({
+        kind: 'switch-store',
+        itemId: item.id,
+        title: item.title,
+        savingsMinor: saved,
+        note: `Switch to ${best.merchant} (exact match)`,
+      });
+      remaining -= saved;
+    }
+  }
+
+  // 2. Suggest dropping higher-priced items inside duplicate overlaps
+  if (remaining > 0) {
+    const overlaps = detectOverlaps(active, displayCurrency, rates);
+    for (const group of overlaps) {
+      if (remaining <= 0) break;
+      const members = group.itemIds
+        .map((id) => active.find((i) => i.id === id))
+        .filter((x): x is CartItemRecord => Boolean(x))
+        .sort((a, b) => convertMinor(b.priceMinor, b.currency, displayCurrency, rates) - convertMinor(a.priceMinor, a.currency, displayCurrency, rates));
+      for (const candidate of members.slice(0, members.length - 1)) {
+        if (remaining <= 0 || dropped.has(candidate.id)) continue;
+        const val = convertMinor(candidate.priceMinor * candidate.quantity, candidate.currency, displayCurrency, rates);
+        dropped.add(candidate.id);
+        suggestions.push({
+          kind: 'drop-duplicate',
+          itemId: candidate.id,
+          title: candidate.title,
+          savingsMinor: val,
+          note: `Duplicate in "${group.label}"`,
+        });
+        remaining -= val;
+      }
+    }
+  }
+
+  // 3. Final fallback: suggest saving highest non-dropped item for later
+  if (remaining > 0) {
+    const byPrice = [...active]
+      .filter((i) => !dropped.has(i.id))
+      .sort((a, b) => convertMinor(b.priceMinor * b.quantity, b.currency, displayCurrency, rates) - convertMinor(a.priceMinor * a.quantity, a.currency, displayCurrency, rates));
+    for (const item of byPrice) {
+      if (remaining <= 0) break;
+      const val = convertMinor(item.priceMinor * item.quantity, item.currency, displayCurrency, rates);
+      suggestions.push({
+        kind: 'drop-highest',
+        itemId: item.id,
+        title: item.title,
+        savingsMinor: val,
+        note: 'Move to Saved for later',
+      });
+      remaining -= val;
+    }
+  }
+
+  const totalSaved = suggestions.reduce((s, x) => s + x.savingsMinor, 0);
+  return {
+    overByMinor: currentTotal - budgetMinor,
+    suggestions,
+    projectedTotalMinor: Math.max(0, currentTotal - totalSaved),
+  };
+}
+
+/** Opt-in local LM Studio / BYO Gemini or OpenAI chat advisor grounded ONLY in user's bag JSON. */
+export async function askBagAdvisor(
+  prompt: string,
+  items: CartItemRecord[],
+  settings: OneBagSettings,
+): Promise<string> {
+  if (settings.aiProvider === 'off') {
+    throw new Error('Enable Local LM Studio or add an API key in Settings first.');
+  }
+
+  const compactBag = items
+    .filter((i) => i.status === 'in_bag' && !i.deletedAt)
+    .map((i) => ({
+      title: i.title,
+      brand: i.brand,
+      store: i.origin,
+      category: i.category,
+      variant: i.variantLabel,
+      priceMinor: i.priceMinor,
+      currency: i.currency,
+      qty: i.quantity,
+      fabric: i.fabric?.raw ?? null,
+      actives: i.detectedActives,
+    }));
+
+  const systemPrompt =
+    'You are a concise, practical personal shopping assistant. Answer strictly using the JSON bag provided. Keep replies under 120 words, plain English, no fluff.';
+  const userContent = `Bag:\n${JSON.stringify(compactBag)}\n\nQuestion: ${prompt}`;
+
+  if (settings.aiProvider === 'lmstudio') {
+    const base = settings.lmStudioUrl.replace(/\/+$/, '');
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: settings.lmStudioModel || 'qwen/qwen3.5-9b',
+        reasoning_effort: 'none',
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userContent },
+        ],
+        temperature: 0.3,
+        max_tokens: 300,
+      }),
+    });
+    if (!res.ok) throw new Error(`LM Studio returned ${res.status}. Make sure the server is running.`);
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    return data.choices?.[0]?.message?.content?.trim() || 'No response returned.';
+  }
+
+  if (settings.aiProvider === 'openai') {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${settings.openaiApiKey.trim()}`,
+      },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userContent },
+        ],
+        temperature: 0.3,
+        max_tokens: 300,
+      }),
+    });
+    if (!res.ok) throw new Error(`OpenAI API returned ${res.status}.`);
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    return data.choices?.[0]?.message?.content?.trim() || 'No response returned.';
+  }
+
+  // Gemini generateContent API
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(settings.geminiApiKey.trim())}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: userContent }] }],
+        generationConfig: { temperature: 0.3, maxOutputTokens: 300 },
+      }),
+    },
+  );
+  if (!res.ok) throw new Error(`Gemini API returned ${res.status}.`);
+  const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+  return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'No response returned.';
+}
+
+function titleCase(s: string): string {
+  return s.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function pluralize(word: string): string {
+  const clean = word.trim();
+  if (/s$/i.test(clean)) return titleCase(clean);
+  if (/y$/i.test(clean)) return titleCase(`${clean.slice(0, -1)}ies`);
+  return titleCase(`${clean}s`);
+}

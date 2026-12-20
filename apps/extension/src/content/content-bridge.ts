@@ -1,0 +1,250 @@
+/**
+ * MV3 world:"ISOLATED" bridge script.
+ * Runs Stage A site classification, listens for Tier 1 MAIN-world cart events,
+ * handles Tier 2 Shadow-DOM-safe click/submit fallback + Tier 3 1.8s badge-delta confirmation,
+ * and shows a subtle Shadow-DOM-isolated 3-second undo toast on capture.
+ */
+import {
+  detectPlatformFromUrl,
+  domainToDisplayName,
+  extractBestLogoUrl,
+  extractFromDom,
+  extractFromJsonLd,
+  extractFromOpenGraph,
+  extractSiteNameFromMeta,
+  findAddToCartElement,
+  findCartUrl,
+  mergeCandidates,
+  parseNetworkCartEvent,
+  passesProximityGuard,
+  readCartBadgeCount,
+  scoreLifestyleStore,
+  type ExtractedProductCandidate,
+  type PlatformKind,
+} from '@onebag/core';
+
+let platformHints: {
+  shopify?: boolean;
+  woocommerce?: boolean;
+  bigcommerce?: boolean;
+  magento?: boolean;
+  sfcc?: boolean;
+} = {};
+
+let detectedPlatform: PlatformKind = 'custom';
+let lastNetworkCaptureAt = 0;
+let siteActive = false;
+
+function runClassification(): void {
+  const jsonLd = extractFromJsonLd(document, window.location.href);
+  const og = extractFromOpenGraph(document, window.location.href);
+  const hasCartAffordance = Boolean(
+    document.querySelector('a[href*="/cart" i], a[href*="/bag" i], [aria-label*="cart" i], [aria-label*="bag" i], button[name="add"]'),
+  );
+  const bodySample = (document.body?.innerText || '').slice(0, 2000);
+  const hasCurrencySymbol = /(?:₹|\bRs\.?|\$|€|£|\bAED\b|¥)\s*\d/.test(bodySample);
+
+  const result = scoreLifestyleStore({
+    origin: window.location.origin,
+    pathname: window.location.pathname,
+    title: document.title,
+    textSample: bodySample,
+    hasProductSchema: jsonLd.hasProductSchema,
+    hasOpenGraphProduct: Boolean(og),
+    hasCartAffordance,
+    hasCurrencySymbol,
+    platformHints: {
+      ...platformHints,
+      shopify: platformHints.shopify || Boolean(document.querySelector('link[href*="cdn.shopify.com"], script[src*="cdn.shopify.com"]')),
+      woocommerce: platformHints.woocommerce || Boolean(document.body?.className?.includes('woocommerce')),
+    },
+  });
+
+  detectedPlatform = result.platform;
+  siteActive = result.tier !== 'silent';
+}
+
+function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null): void {
+  const storeName = orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin);
+  const logoUrl = extractBestLogoUrl(document, window.location.origin, orgLogo);
+  const cartUrl = findCartUrl(document, window.location.origin, detectedPlatform);
+
+  chrome.runtime.sendMessage(
+    {
+      type: 'ONEBAG_CAPTURE_ITEM',
+      payload: {
+        candidate,
+        storeName,
+        logoUrl,
+        platform: detectedPlatform,
+        cartUrl,
+      },
+    },
+    (res: { ok?: boolean; itemId?: string; showToast?: boolean; title?: string } | undefined) => {
+      if (chrome.runtime.lastError) return;
+      if (res?.ok && res.showToast && res.itemId) {
+        showUndoToast(res.title || candidate.title || 'Added to OneBag', res.itemId);
+      }
+    },
+  );
+}
+
+function showUndoToast(title: string, itemId: string): void {
+  const existing = document.getElementById('onebag-toast-host');
+  if (existing) existing.remove();
+
+  const host = document.createElement('div');
+  host.id = 'onebag-toast-host';
+  const shadow = host.attachShadow({ mode: 'open' });
+  const shortTitle = title.length > 34 ? `${title.slice(0, 33)}…` : title;
+
+  shadow.innerHTML = `
+    <style>
+      .toast {
+        position: fixed;
+        bottom: 22px;
+        right: 22px;
+        z-index: 2147483647;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 14px;
+        border-radius: 999px;
+        background: #1F1B16;
+        color: #FFFDF9;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-size: 12.5px;
+        font-weight: 500;
+        box-shadow: 0 12px 32px rgba(31,27,22,0.28);
+        border: 1px solid rgba(255,253,249,0.12);
+      }
+      .dot { width: 7px; height: 7px; border-radius: 999px; background: #C9975A; flex-shrink: 0; }
+      button {
+        border: 0;
+        background: rgba(255,253,249,0.16);
+        color: #FFFDF9;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover { background: rgba(255,253,249,0.26); }
+    </style>
+    <div class="toast" role="status">
+      <span class="dot"></span>
+      <span>Added · ${shortTitle.replace(/</g, '&lt;')}</span>
+      <button id="undo">Undo</button>
+    </div>
+  `;
+
+  shadow.getElementById('undo')?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'ONEBAG_UNDO_ITEM', itemId });
+    host.remove();
+  });
+
+  document.documentElement.appendChild(host);
+  window.setTimeout(() => host.remove(), 3400);
+}
+
+// Listen for MAIN-world messages
+window.addEventListener('message', (event) => {
+  if (event.source !== window || !event.data || event.data.__onebag !== true) return;
+
+  if (event.data.type === 'ONEBAG_PLATFORM_HINTS') {
+    platformHints = event.data.hints || {};
+    runClassification();
+    return;
+  }
+
+  if (event.data.type === 'ONEBAG_CART_NETWORK') {
+    const net = event.data.payload;
+    if (!net) return;
+    const plat = detectPlatformFromUrl(net.url);
+    if (plat) detectedPlatform = plat;
+    const parsed = parseNetworkCartEvent(net);
+    if (parsed.length === 0) return;
+
+    lastNetworkCaptureAt = Date.now();
+    const jsonLd = extractFromJsonLd(document, window.location.href);
+    const og = extractFromOpenGraph(document, window.location.href);
+    const dom = extractFromDom(document, window.location.href);
+
+    for (const netItem of parsed) {
+      const merged = mergeCandidates([
+        netItem,
+        ...(jsonLd.candidate ? [jsonLd.candidate] : []),
+        ...(og ? [og] : []),
+        dom,
+      ]);
+      if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo);
+    }
+  }
+});
+
+// Tier 2: Shadow-DOM-safe capture click fallback + Tier 3 badge-delta confirmation
+document.addEventListener(
+  'click',
+  (event) => {
+    if (!siteActive) return;
+    const btn = findAddToCartElement(event);
+    if (!btn) return;
+
+    const jsonLd = extractFromJsonLd(document, window.location.href);
+    if (!passesProximityGuard(btn, jsonLd.hasProductSchema)) return;
+
+    const preBadge = readCartBadgeCount(document);
+    const clickTime = Date.now();
+
+    window.setTimeout(() => {
+      // Tier 1 server AJAX response always wins if it fired within 1.8s
+      if (lastNetworkCaptureAt >= clickTime - 100) return;
+
+      const postBadge = readCartBadgeCount(document);
+      const badgeConfirmed = preBadge !== null && postBadge !== null && postBadge > preBadge;
+      const confidentPdp = jsonLd.hasProductSchema && preBadge === null;
+
+      if (!badgeConfirmed && !confidentPdp) return;
+
+      const og = extractFromOpenGraph(document, window.location.href);
+      const dom = extractFromDom(document, window.location.href, btn);
+      const isCardQuickAdd = dom.productUrl !== window.location.href;
+      const merged = isCardQuickAdd
+        ? dom
+        : mergeCandidates([
+            ...(jsonLd.candidate ? [jsonLd.candidate] : []),
+            ...(og ? [og] : []),
+            dom,
+          ]);
+      if (merged && (merged.title || merged.priceMinor)) {
+        sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo);
+      }
+    }, 1800);
+  },
+  true,
+);
+
+// Support manual "Add current page" from Side Panel
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.type === 'ONEBAG_EXTRACT_CURRENT_PAGE') {
+    const jsonLd = extractFromJsonLd(document, window.location.href);
+    const og = extractFromOpenGraph(document, window.location.href);
+    const dom = extractFromDom(document, window.location.href);
+    const merged = mergeCandidates([
+      ...(jsonLd.candidate ? [jsonLd.candidate] : []),
+      ...(og ? [og] : []),
+      dom,
+    ]);
+    sendResponse({
+      candidate: merged,
+      storeName: jsonLd.orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin),
+      logoUrl: extractBestLogoUrl(document, window.location.origin, jsonLd.orgLogo),
+      platform: detectedPlatform,
+      cartUrl: findCartUrl(document, window.location.origin, detectedPlatform),
+    });
+    return true;
+  }
+  return false;
+});
+
+runClassification();

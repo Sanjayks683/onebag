@@ -1,0 +1,69 @@
+import type { ExtractedProductCandidate } from '../schema.ts';
+import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
+import { resolveUrl } from './logo.ts';
+import { safeOrigin } from './jsonld.ts';
+
+function readMeta(doc: Document, selectors: string[]): string | null {
+  for (const sel of selectors) {
+    const el = doc.querySelector(sel);
+    const val = el?.getAttribute('content')?.trim();
+    if (val) return val;
+  }
+  return null;
+}
+
+export function extractSiteNameFromMeta(doc: Document): string | null {
+  return readMeta(doc, ['meta[property="og:site_name"]', 'meta[name="application-name"]']);
+}
+
+export function extractFromOpenGraph(doc: Document, pageUrl: string): ExtractedProductCandidate | null {
+  const origin = safeOrigin(pageUrl);
+  const ogType = readMeta(doc, ['meta[property="og:type"]'])?.toLowerCase() ?? '';
+  const priceRaw = readMeta(doc, [
+    'meta[property="product:price:amount"]',
+    'meta[property="og:price:amount"]',
+    'meta[name="twitter:data1"]',
+  ]);
+  const currencyRaw = readMeta(doc, [
+    'meta[property="product:price:currency"]',
+    'meta[property="og:price:currency"]',
+  ]);
+
+  const title = readMeta(doc, ['meta[property="og:title"]', 'meta[name="twitter:title"]']);
+  const imageRaw = readMeta(doc, ['meta[property="og:image:secure_url"]', 'meta[property="og:image"]', 'meta[name="twitter:image"]']);
+  const brand = readMeta(doc, ['meta[property="product:brand"]', 'meta[property="og:brand"]']);
+  const description = readMeta(doc, ['meta[property="og:description"]', 'meta[name="description"]']);
+  const canonical = doc.querySelector('link[rel="canonical"]')?.getAttribute('href');
+
+  const isProductMeta = ogType.includes('product') || Boolean(priceRaw);
+  if (!isProductMeta && !doc.querySelector('[itemtype*="schema.org/Product" i]')) {
+    return null;
+  }
+
+  const microPrice =
+    doc.querySelector('[itemprop="price"]')?.getAttribute('content') ??
+    doc.querySelector('[itemprop="price"]')?.textContent ??
+    null;
+  const microCurr = doc.querySelector('[itemprop="priceCurrency"]')?.getAttribute('content') ?? null;
+
+  const fallbackCurrency = inferCurrencyFromOrigin(origin);
+  const parsedPrice = parsePrice(
+    priceRaw ?? microPrice,
+    currencyRaw ?? microCurr,
+    fallbackCurrency,
+  );
+
+  return {
+    origin,
+    productUrl: canonical ? resolveUrl(canonical, origin) ?? pageUrl : pageUrl,
+    title: title ?? doc.querySelector('[itemprop="name"]')?.textContent?.trim() ?? null,
+    brand: brand ?? doc.querySelector('[itemprop="brand"]')?.textContent?.trim() ?? null,
+    imageUrl: imageRaw ? resolveUrl(imageRaw, origin) : null,
+    priceMinor: parsedPrice?.priceMinor ?? null,
+    currency: parsedPrice?.currency ?? currencyRaw ?? microCurr ?? fallbackCurrency,
+    quantity: 1,
+    description,
+    source: 'opengraph',
+    confidence: parsedPrice ? 0.78 : 0.55,
+  };
+}
