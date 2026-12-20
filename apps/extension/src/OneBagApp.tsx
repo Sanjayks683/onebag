@@ -555,7 +555,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               <span style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
                 {totalUnits} {totalUnits === 1 ? 'item' : 'items'} · {storeCount} {storeCount === 1 ? 'store' : 'stores'}
               </span>
-              <span className="ob-tabular" style={{ fontSize: 16, fontWeight: 600 }}>
+              <span key={`${totalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 16, fontWeight: 600 }}>
                 {formatMoney(totalMinor, displayCurrency)}
               </span>
             </div>
@@ -811,7 +811,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
                   <div style={{ borderTop: '1px solid var(--ob-border)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
                     <span style={{ fontSize: 13, fontWeight: 600 }}>Estimated subtotal</span>
-                    <span className="ob-tabular" style={{ fontSize: 19, fontWeight: 600 }}>
+                    <span key={`${totalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 19, fontWeight: 600 }}>
                       {formatMoney(totalMinor, displayCurrency)}
                     </span>
                   </div>

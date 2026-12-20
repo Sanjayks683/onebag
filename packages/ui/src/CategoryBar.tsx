@@ -8,6 +8,19 @@ interface CategoryBarProps {
   onSelect: (value: CategoryId | 'all') => void;
 }
 
+const CAT_DOT: Record<CategoryId, string> = {
+  clothes: '#4a3d31',
+  footwear: '#234257',
+  skincare: '#24684f',
+  makeup: '#a82c56',
+  haircare: '#6d4b37',
+  fragrance: '#8f5a1f',
+  accessories: '#564c40',
+  jewelry: '#a07932',
+  home: '#4f5a4a',
+  other: '#6c6358',
+};
+
 export const CategoryBar: React.FC<CategoryBarProps> = ({
   counts,
   totalCount,
@@ -42,6 +55,11 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
           className="ob-chip"
           onClick={() => onSelect(cat)}
         >
+          <span
+            className="ob-cat-dot"
+            style={{ background: selected === cat ? '#FFFDF9' : CAT_DOT[cat] }}
+            aria-hidden="true"
+          />
           {CATEGORY_META[cat].shortLabel}
           <span className="ob-chip-count">{counts[cat]}</span>
         </button>
