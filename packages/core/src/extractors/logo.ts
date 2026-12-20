@@ -33,7 +33,7 @@ export function getStoreSignature(origin: string): StoreSignature {
     const core = (host.split('.')[0] ?? host).toLowerCase();
     if (KNOWN_SIGNATURES[core]) return KNOWN_SIGNATURES[core]!;
   } catch {
-    // Fall through to deterministic signature
+    // Fall through to deterministic subtle tone
   }
   const base = pickMonogramColor(origin);
   return {
@@ -93,89 +93,113 @@ export function pickMonogramColor(origin: string): string {
 }
 
 /**
- * Crisp typographic retailer emblem SVGs for lifestyle brands (fallback when a site
- * doesn't expose a high-res apple-touch-icon, and used offline in the sample bag).
+ * Direct candidate URLs on the brand's own origin (never generates fake logos,
+ * never sends browsing history to a third-party logo API).
  */
-export function buildBrandLogoSvgDataUrl(name: string, origin?: string): string {
-  const key = (origin ? domainToDisplayName(origin) : name).toLowerCase().replace(/[^a-z0-9]/g, '');
-
-  const customMarks: Record<string, string> = {
-    zara: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#FFFFFF"/><text x="48" y="57" text-anchor="middle" fill="#181512" font-family="Georgia, Times New Roman, serif" font-size="31" font-weight="700" letter-spacing="-3.5">ZARA</text><line x1="18" y1="68" x2="78" y2="68" stroke="#181512" stroke-width="1.5" opacity="0.22"/></svg>`,
-    uniqlo: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#D12426"/><text x="48" y="42" text-anchor="middle" fill="#FFFFFF" font-family="Plus Jakarta Sans, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="2.2">UNI</text><text x="48" y="70" text-anchor="middle" fill="#FFFFFF" font-family="Plus Jakarta Sans, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="2.2">QLO</text></svg>`,
-    nykaa: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#E82C6A"/><stop offset="100%" stop-color="#A61D4C"/></linearGradient></defs><rect width="96" height="96" fill="url(#g)"/><text x="48" y="54" text-anchor="middle" fill="#FFFFFF" font-family="Georgia, serif" font-style="italic" font-size="40" font-weight="700">N</text><circle cx="67" cy="27" r="4.5" fill="#FFD3E2"/><text x="48" y="76" text-anchor="middle" fill="#FFE6EE" font-family="Plus Jakarta Sans, Arial, sans-serif" font-size="11" font-weight="600" letter-spacing="2.4">NYKAA</text></svg>`,
-    minimalist: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#181816"/><rect x="10" y="10" width="76" height="76" fill="none" stroke="#F6F3EC" stroke-width="1.5" opacity="0.22"/><text x="48" y="55" text-anchor="middle" fill="#FFFFFF" font-family="Plus Jakarta Sans, Arial, sans-serif" font-size="30" font-weight="600" letter-spacing="-1">Mi.</text><rect x="28" y="67" width="40" height="2" fill="#8AB8A7"/></svg>`,
-    nike: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#1B2834"/><text x="48" y="51" text-anchor="middle" fill="#FFFFFF" font-family="Plus Jakarta Sans, Arial, sans-serif" font-style="italic" font-size="25" font-weight="800" letter-spacing="0.5">NIKE</text><path d="M22 65 Q42 71 76 58 Q48 76 22 65Z" fill="#DCE5EC"/></svg>`,
-    sephora: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#161514"/><rect x="14" y="0" width="10" height="96" fill="#FFFFFF" opacity="0.92"/><rect x="43" y="0" width="10" height="96" fill="#FFFFFF" opacity="0.92"/><rect x="72" y="0" width="10" height="96" fill="#FFFFFF" opacity="0.92"/><path d="M48 22 C60 40, 60 56, 48 74 C36 56, 36 40, 48 22Z" fill="#161514" stroke="#FFFFFF" stroke-width="3"/></svg>`,
-    myntra: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#FFFFFF"/><path d="M20 70 L36 28 L48 54 L60 28 L76 70" fill="none" stroke="#E83E6B" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-    ajio: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#233C4B"/><text x="48" y="57" text-anchor="middle" fill="#FFFFFF" font-family="Plus Jakarta Sans, Arial, sans-serif" font-size="25" font-weight="600" letter-spacing="3">AJIO</text></svg>`,
-    tira: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#6F2343"/><text x="48" y="58" text-anchor="middle" fill="#FFF4F8" font-family="Georgia, serif" font-size="28" font-weight="600" letter-spacing="2">tira</text></svg>`,
-    hm: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#FFFFFF"/><text x="48" y="58" text-anchor="middle" fill="#C92127" font-family="Georgia, serif" font-style="italic" font-size="30" font-weight="700">H&amp;M</text></svg>`,
-    glossier: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#FCEBF0"/><text x="48" y="61" text-anchor="middle" fill="#1F1B16" font-family="Georgia, serif" font-style="italic" font-size="44" font-weight="700">G.</text></svg>`,
-    aesop: `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#332E28"/><text x="48" y="57" text-anchor="middle" fill="#F2EBE0" font-family="Georgia, serif" font-size="26" font-weight="500" letter-spacing="0.5">Aēsop</text></svg>`,
-  };
-
-  if (customMarks[key]) {
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(customMarks[key]!)}`;
+export function buildDirectStoreIconCandidates(origin: string): string[] {
+  try {
+    const base = new URL(origin).origin;
+    return [
+      `${base}/apple-touch-icon.png`,
+      `${base}/apple-touch-icon-precomposed.png`,
+      `${base}/favicon.ico`,
+    ];
+  } catch {
+    return [];
   }
-
-  return buildMonogramSvgDataUrl(name, origin ? pickMonogramColor(origin) : '#3a342c');
-}
-
-export function buildMonogramSvgDataUrl(name: string, bgColor: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  const initials =
-    words.length >= 2
-      ? `${words[0]!.charAt(0)}${words[1]!.charAt(0)}`.toUpperCase()
-      : (words[0] ?? 'S').slice(0, 2).toUpperCase();
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="22" fill="${bgColor}"/><rect x="8" y="8" width="80" height="80" rx="16" fill="none" stroke="#FFFDF9" stroke-opacity="0.18" stroke-width="1.5"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#FFFDF9" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="36" font-weight="600" letter-spacing="-0.03em">${escapeXml(initials)}</text></svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
-function escapeXml(str: string): string {
-  return str.replace(/[<>&'"]/g, (c) => {
-    switch (c) {
-      case '<': return '&lt;';
-      case '>': return '&gt;';
-      case '&': return '&amp;';
-      case "'": return '&apos;';
-      default: return '&quot;';
-    }
-  });
 }
 
 /**
- * Pick best local icon URL from document `<link>` elements (never leaks browsing data to third parties).
+ * Extract the real brand logo or icon URL directly from the visited website's live DOM.
+ * Priority: high-res square apple-touch-icon -> JSON-LD Organization.logo -> og:logo
+ * -> largest PNG/SVG icon -> msapplication-TileImage -> header brand logo image -> origin/favicon.ico.
  */
 export function extractBestLogoUrl(doc: Document, origin: string, orgLogoUrl?: string | null): string | null {
+  const urls = extractLogoCandidatesFromDom(doc, origin, orgLogoUrl);
+  return urls[0] ?? null;
+}
+
+export function extractLogoCandidatesFromDom(doc: Document, origin: string, orgLogoUrl?: string | null): string[] {
   const candidates: Array<{ url: string; score: number }> = [];
+  const seen = new Set<string>();
+  const push = (raw: string | null | undefined, score: number) => {
+    if (!raw) return;
+    const resolved = resolveUrl(raw.trim(), origin);
+    if (!resolved || seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push({ url: resolved, score });
+  };
 
-  if (orgLogoUrl) {
-    const resolved = resolveUrl(orgLogoUrl, origin);
-    if (resolved) candidates.push({ url: resolved, score: 110 });
-  }
+  // 1. Structured Organization / Brand logo from JSON-LD
+  if (orgLogoUrl) push(orgLogoUrl, 130);
 
+  // 2. Meta og:logo or Windows tile image
+  push(doc.querySelector('meta[property="og:logo"]')?.getAttribute('content'), 125);
+  push(doc.querySelector('meta[name="msapplication-TileImage"]')?.getAttribute('content'), 105);
+
+  // 3. <link> touch icons & favicons (prefer largest resolution & SVG)
   const links = Array.from(doc.querySelectorAll('link[rel]'));
   for (const link of links) {
     const rel = (link.getAttribute('rel') || '').toLowerCase();
     const href = link.getAttribute('href');
     if (!href) continue;
-    const resolved = resolveUrl(href, origin);
-    if (!resolved) continue;
 
     const sizes = link.getAttribute('sizes') || '';
     const sizeMatch = sizes.match(/(\d+)\s*x\s*(\d+)/i);
     const dim = sizeMatch ? Math.max(Number(sizeMatch[1]), Number(sizeMatch[2])) : 0;
 
     if (rel.includes('apple-touch-icon')) {
-      candidates.push({ url: resolved, score: 100 + Math.min(dim, 180) });
+      push(href, 110 + Math.min(dim, 180));
     } else if (rel.includes('icon')) {
-      const isSvg = resolved.toLowerCase().endsWith('.svg') || link.getAttribute('type') === 'image/svg+xml';
-      candidates.push({ url: resolved, score: isSvg ? 95 : 40 + Math.min(dim, 128) });
+      const isSvg = href.toLowerCase().includes('.svg') || link.getAttribute('type') === 'image/svg+xml';
+      push(href, isSvg ? 102 : 45 + Math.min(dim, 128));
     }
   }
 
+  // 4. Actual header logo <img> inside the site's top bar linking to home
+  const headerImgs = Array.from(
+    doc.querySelectorAll('header a[href="/"] img, header img[alt*="logo" i], header img[class*="logo" i], img[id*="logo" i]'),
+  );
+  for (const img of headerImgs.slice(0, 4)) {
+    const src = img.getAttribute('src') || img.getAttribute('data-src');
+    if (src && !src.startsWith('data:image/svg')) {
+      push(src, 98);
+    }
+  }
+
+  // 5. Standard real site root icon fallbacks
+  for (const fallback of buildDirectStoreIconCandidates(origin)) {
+    push(fallback, fallback.endsWith('favicon.ico') ? 10 : 20);
+  }
+
   candidates.sort((a, b) => b.score - a.score);
-  return candidates[0]?.url ?? null;
+  return candidates.map((c) => c.url);
+}
+
+/**
+ * Serialize a tiny inline header `<svg>` logo directly from the brand's live site
+ * when a store renders its wordmark as inline SVG instead of an `<img>`.
+ */
+export function extractInlineHeaderLogoSvg(doc: Document): string | null {
+  const svgs = Array.from(
+    doc.querySelectorAll('header a[href="/"] svg, header [class*="logo" i] svg'),
+  );
+  for (const svg of svgs.slice(0, 3)) {
+    try {
+      const rect = svg.getBoundingClientRect();
+      if ((rect.width > 0 && rect.width < 12) || (rect.height > 0 && rect.height < 12)) continue;
+      if (rect.width > 360 || rect.height > 120) continue;
+      const clone = svg.cloneNode(true) as SVGElement;
+      if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      const markup = clone.outerHTML;
+      if (markup.length > 16 && markup.length <= 24 * 1024 && !/<script/i.test(markup)) {
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 export function resolveUrl(href: string, base: string): string | null {

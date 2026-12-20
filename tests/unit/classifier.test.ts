@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildBrandLogoSvgDataUrl, categorizeProduct, getStoreSignature, scoreLifestyleStore } from '@onebag/core';
+import {
+  buildDirectStoreIconCandidates,
+  categorizeProduct,
+  extractLogoCandidatesFromDom,
+  getStoreSignature,
+  scoreLifestyleStore,
+} from '@onebag/core';
 
 describe('universal lifestyle store classifier', () => {
   it('auto-arms Shopify D2C beauty brand', () => {
@@ -56,11 +62,19 @@ describe('universal lifestyle store classifier', () => {
     expect(categorizeProduct({ title: 'Santal 33 Eau de Parfum' }).category).toBe('fragrance');
   });
 
-  it('returns bespoke brand logo SVGs and distinct store color signatures', () => {
-    const zaraLogo = buildBrandLogoSvgDataUrl('Zara', 'https://www.zara.com');
-    const nykaaLogo = buildBrandLogoSvgDataUrl('Nykaa', 'https://www.nykaa.com');
-    expect(zaraLogo).toContain('ZARA');
-    expect(nykaaLogo).toContain('NYKAA');
+  it('resolves real logo candidates from the brand website without generating fake logos', () => {
+    document.head.innerHTML = `
+      <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+      <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    `;
+    const urls = extractLogoCandidatesFromDom(document, 'https://www.zara.com', 'https://www.zara.com/logo.svg');
+    expect(urls[0]).toBe('https://www.zara.com/icons/apple-touch-icon.png');
+    expect(urls).toContain('https://www.zara.com/logo.svg');
+    expect(buildDirectStoreIconCandidates('https://www.nykaa.com')).toEqual([
+      'https://www.nykaa.com/apple-touch-icon.png',
+      'https://www.nykaa.com/apple-touch-icon-precomposed.png',
+      'https://www.nykaa.com/favicon.ico',
+    ]);
     expect(getStoreSignature('https://www.uniqlo.com').accent).not.toBe(
       getStoreSignature('https://www.beminimalist.co').accent,
     );

@@ -3,7 +3,6 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   DEFAULT_SETTINGS,
   analyzeSkincareBag,
-  buildBrandLogoSvgDataUrl,
   convertMinor,
   detectActives,
   detectOverlaps,
@@ -314,7 +313,25 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     setLocalSettings(next);
   };
 
+  const resolveLiveLogoForOrigin = async (origin: string, logoUrls?: string[]): Promise<string | null> => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      try {
+        const res = await new Promise<{ logoDataUrl?: string | null } | undefined>((resolve) => {
+          chrome.runtime.sendMessage({ type: 'ONEBAG_FETCH_SITE_LOGO', origin, logoUrls }, (r) => {
+            if (chrome.runtime.lastError) resolve(undefined);
+            else resolve(r);
+          });
+        });
+        if (res?.logoDataUrl) return res.logoDataUrl;
+      } catch {
+        // Fall through to direct store icon URL
+      }
+    }
+    return logoUrls?.[0] ?? null;
+  };
+
   const handleManualAdd = async (input: ManualItemInput) => {
+    const logoDataUrl = await resolveLiveLogoForOrigin(input.origin);
     await upsertCapturedProduct({
       candidate: {
         origin: input.origin,
@@ -333,7 +350,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         confidence: 1,
       },
       storeName: input.displayName,
-      logoDataUrl: buildBrandLogoSvgDataUrl(input.displayName, input.origin),
+      logoDataUrl,
     });
   };
 
@@ -355,9 +372,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           setAddOpen(true);
           return;
         }
+        const logoDataUrl = await resolveLiveLogoForOrigin(res.candidate.origin, res.logoUrls);
         await upsertCapturedProduct({
           candidate: res.candidate,
           storeName: res.storeName,
+          logoDataUrl,
           platform: res.platform,
           cartUrl: res.cartUrl,
         });
@@ -391,10 +410,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       return;
     }
     const storeName = offer.merchant || domainToDisplayName(nextOrigin);
+    const liveLogo = await resolveLiveLogoForOrigin(nextOrigin);
     await db.stores.put({
       origin: nextOrigin,
       displayName: storeName,
-      logoDataUrl: buildBrandLogoSvgDataUrl(storeName, nextOrigin),
+      logoDataUrl: liveLogo,
       monogramColor: pickMonogramColor(nextOrigin),
       platform: 'custom',
       syncMode: 'capture-only',

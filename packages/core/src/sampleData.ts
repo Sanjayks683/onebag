@@ -1,5 +1,4 @@
 import type { CartItemRecord, StoreRecord } from './schema.ts';
-import { buildBrandLogoSvgDataUrl } from './extractors/logo.ts';
 import { buildItemFingerprint } from './insights/index.ts';
 
 /** Studio-lit 4:5 editorial product photography illustrations (100% offline, zero broken CDN links). */
@@ -93,7 +92,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       origin: 'https://www.nykaa.com',
       displayName: 'Nykaa',
-      logoDataUrl: buildBrandLogoSvgDataUrl('Nykaa', 'https://www.nykaa.com'),
+      logoDataUrl: 'https://www.nykaa.com/favicon.ico',
       monogramColor: '#a82c56',
       platform: 'custom',
       syncMode: 'capture-only',
@@ -103,7 +102,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       origin: 'https://www.zara.com',
       displayName: 'Zara',
-      logoDataUrl: buildBrandLogoSvgDataUrl('Zara', 'https://www.zara.com'),
+      logoDataUrl: 'https://www.zara.com/favicon.ico',
       monogramColor: '#1f1b16',
       platform: 'custom',
       syncMode: 'capture-only',
@@ -113,7 +112,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       origin: 'https://www.uniqlo.com',
       displayName: 'Uniqlo',
-      logoDataUrl: buildBrandLogoSvgDataUrl('Uniqlo', 'https://www.uniqlo.com'),
+      logoDataUrl: 'https://www.uniqlo.com/favicon.ico',
       monogramColor: '#b82524',
       platform: 'custom',
       syncMode: 'capture-only',
@@ -123,7 +122,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       origin: 'https://www.nike.com',
       displayName: 'Nike',
-      logoDataUrl: buildBrandLogoSvgDataUrl('Nike', 'https://www.nike.com'),
+      logoDataUrl: 'https://www.nike.com/favicon.ico',
       monogramColor: '#233b4d',
       platform: 'custom',
       syncMode: 'capture-only',
@@ -133,7 +132,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       origin: 'https://www.beminimalist.co',
       displayName: 'Minimalist',
-      logoDataUrl: buildBrandLogoSvgDataUrl('Minimalist', 'https://www.beminimalist.co'),
+      logoDataUrl: 'https://www.beminimalist.co/favicon.ico',
       monogramColor: '#275948',
       platform: 'shopify',
       syncMode: 'live-api',

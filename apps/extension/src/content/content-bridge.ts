@@ -7,10 +7,11 @@
 import {
   detectPlatformFromUrl,
   domainToDisplayName,
-  extractBestLogoUrl,
   extractFromDom,
   extractFromJsonLd,
   extractFromOpenGraph,
+  extractInlineHeaderLogoSvg,
+  extractLogoCandidatesFromDom,
   extractSiteNameFromMeta,
   findAddToCartElement,
   findCartUrl,
@@ -66,7 +67,9 @@ function runClassification(): void {
 
 function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null): void {
   const storeName = orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin);
-  const logoUrl = extractBestLogoUrl(document, window.location.origin, orgLogo);
+  const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, orgLogo);
+  const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
+  if (inlineLogoSvg) logoCandidates.unshift(inlineLogoSvg);
   const cartUrl = findCartUrl(document, window.location.origin, detectedPlatform);
 
   chrome.runtime.sendMessage(
@@ -75,7 +78,7 @@ function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | nu
       payload: {
         candidate,
         storeName,
-        logoUrl,
+        logoUrls: logoCandidates,
         platform: detectedPlatform,
         cartUrl,
       },
@@ -235,10 +238,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       ...(og ? [og] : []),
       dom,
     ]);
+    const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, jsonLd.orgLogo);
+    const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
+    if (inlineLogoSvg) logoCandidates.unshift(inlineLogoSvg);
     sendResponse({
       candidate: merged,
       storeName: jsonLd.orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin),
-      logoUrl: extractBestLogoUrl(document, window.location.origin, jsonLd.orgLogo),
+      logoUrls: logoCandidates,
       platform: detectedPlatform,
       cartUrl: findCartUrl(document, window.location.origin, detectedPlatform),
     });
