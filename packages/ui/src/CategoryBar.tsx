@@ -1,5 +1,5 @@
 import React from 'react';
-import { CATEGORY_META, type CategoryId } from '@onebag/core';
+import { CATEGORY_COLORS, CATEGORY_META, type CategoryId } from '@onebag/core';
 
 interface CategoryBarProps {
   counts: Partial<Record<CategoryId, number>>;
@@ -8,26 +8,25 @@ interface CategoryBarProps {
   onSelect: (value: CategoryId | 'all') => void;
 }
 
-const CAT_DOT: Record<CategoryId, string> = {
-  clothes: '#4a3d31',
-  footwear: '#234257',
-  skincare: '#24684f',
-  makeup: '#a82c56',
-  haircare: '#6d4b37',
-  fragrance: '#8f5a1f',
-  accessories: '#564c40',
-  jewelry: '#a07932',
-  home: '#4f5a4a',
-  other: '#6c6358',
-};
+interface CategoryBarProps {
+  counts: Partial<Record<CategoryId, number>>;
+  totalCount: number;
+  selected: CategoryId | 'all';
+  onSelect: (value: CategoryId | 'all') => void;
+  allowedCategories?: CategoryId[];
+  accentColor?: string;
+}
 
 export const CategoryBar: React.FC<CategoryBarProps> = ({
   counts,
   totalCount,
   selected,
   onSelect,
+  allowedCategories,
+  accentColor,
 }) => {
-  const activeCategories = (Object.keys(CATEGORY_META) as CategoryId[])
+  const pool = allowedCategories ?? (Object.keys(CATEGORY_META) as CategoryId[]);
+  const activeCategories = pool
     .filter((cat) => (counts[cat] ?? 0) > 0)
     .sort((a, b) => CATEGORY_META[a].order - CATEGORY_META[b].order);
 
@@ -41,6 +40,7 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
         aria-selected={selected === 'all'}
         data-active={selected === 'all' ? 'true' : 'false'}
         className="ob-chip"
+        style={selected === 'all' && accentColor ? { background: accentColor, borderColor: accentColor } : undefined}
         onClick={() => onSelect('all')}
       >
         All <span className="ob-chip-count">{totalCount}</span>
@@ -53,11 +53,12 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
           aria-selected={selected === cat}
           data-active={selected === cat ? 'true' : 'false'}
           className="ob-chip"
+          style={selected === cat ? { background: CATEGORY_COLORS[cat], borderColor: CATEGORY_COLORS[cat] } : undefined}
           onClick={() => onSelect(cat)}
         >
           <span
             className="ob-cat-dot"
-            style={{ background: selected === cat ? '#FFFDF9' : CAT_DOT[cat] }}
+            style={{ background: selected === cat ? '#FFFDF9' : CATEGORY_COLORS[cat] }}
             aria-hidden="true"
           />
           {CATEGORY_META[cat].shortLabel}

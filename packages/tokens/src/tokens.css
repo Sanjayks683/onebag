@@ -1,35 +1,55 @@
 /* OneBag Design Tokens — Warm Daylight Editorial (compliant with website.md) */
 
 :root {
-  /* 60% Canvas */
-  --ob-bg: #f6f3ec;
-  --ob-bg-subtle: #efeae0;
+  /* 60% Canvas — warm daylight porcelain with subtle boutique radial washes */
+  --ob-bg: #faf6f0;
+  --ob-bg-subtle: #f1ebe0;
 
   /* 30% Surface & Ink */
-  --ob-surface: #fffdf9;
-  --ob-surface-2: #f1ece2;
-  --ob-surface-3: #e9e2d5;
-  --ob-border: #e3dcd0;
-  --ob-border-strong: #c9beaa;
+  --ob-surface: #fffefd;
+  --ob-surface-2: #f4eee4;
+  --ob-surface-3: #e8e0d2;
+  --ob-border: #e5ddd0;
+  --ob-border-strong: #cbbfab;
   --ob-ink: #1f1b16;
   --ob-ink-soft: #3a342c;
-  --ob-muted: #6c6358;
-  --ob-faint: #8f8578;
+  --ob-muted: #685f54;
+  --ob-faint: #8c8276;
 
-  /* 10% Accents (2 restrained semantic accents + sparse destructive) */
-  --ob-accent: #8f5a1f;
-  --ob-accent-hover: #734616;
-  --ob-accent-soft: #fbf2e4;
-  --ob-accent-line: #e4c9a2;
+  /* 10% Accents — Jewel-Earth Boutique Department Palette */
+  --ob-accent: #9e6217;
+  --ob-accent-hover: #7d4b0f;
+  --ob-accent-soft: #fdf3e2;
+  --ob-accent-line: #e9cfa0;
 
-  --ob-success: #24684f;
-  --ob-success-hover: #1b503c;
-  --ob-success-soft: #eaf5f0;
-  --ob-success-line: #b9dccd;
+  --ob-success: #1b6f52;
+  --ob-success-hover: #13533d;
+  --ob-success-soft: #e9f6f0;
+  --ob-success-line: #b5dccb;
 
-  --ob-danger: #a43b34;
-  --ob-danger-soft: #fceeed;
-  --ob-danger-line: #e6bdb9;
+  --ob-danger: #a83232;
+  --ob-danger-soft: #fdeeec;
+  --ob-danger-line: #e9bcb8;
+
+  /* Department Accents */
+  --ob-wardrobe: #b44a2c;
+  --ob-wardrobe-deep: #6f2a17;
+  --ob-wardrobe-soft: #fdf1ec;
+  --ob-wardrobe-line: #eccbc0;
+
+  --ob-beauty: #1b6f52;
+  --ob-beauty-deep: #114634;
+  --ob-beauty-soft: #eaf7f1;
+  --ob-beauty-line: #b9dfd0;
+
+  --ob-accessories: #9e6217;
+  --ob-accessories-deep: #5e380b;
+  --ob-accessories-soft: #fdf4e2;
+  --ob-accessories-line: #ebd4a5;
+
+  --ob-rose: #b22e5f;
+  --ob-slate: #264f73;
+  --ob-indigo: #394877;
 
   /* Typography */
   --ob-serif: "Newsreader", Georgia, "Times New Roman", serif;
@@ -69,7 +89,12 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: var(--ob-bg);
+  background-color: var(--ob-bg);
+  background-image:
+    radial-gradient(ellipse 72% 48% at 6% -6%, rgba(229, 170, 140, 0.22) 0%, transparent 62%),
+    radial-gradient(ellipse 68% 46% at 96% 8%, rgba(120, 185, 158, 0.17) 0%, transparent 58%),
+    radial-gradient(ellipse 58% 42% at 88% 96%, rgba(232, 196, 132, 0.14) 0%, transparent 60%);
+  background-attachment: fixed;
   color: var(--ob-ink);
   font-family: var(--ob-sans);
   font-size: 14px;

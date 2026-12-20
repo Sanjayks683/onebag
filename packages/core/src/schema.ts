@@ -23,6 +23,74 @@ export const CATEGORY_META: Record<CategoryId, { label: string; shortLabel: stri
   other: { label: 'Other', shortLabel: 'Other', order: 10 },
 };
 
+export type DepartmentId = 'wardrobe' | 'beauty' | 'accessories';
+
+export const DEPARTMENT_ORDER: DepartmentId[] = ['wardrobe', 'beauty', 'accessories'];
+
+export const DEPARTMENT_META: Record<
+  DepartmentId,
+  {
+    label: string;
+    shortLabel: string;
+    subtitle: string;
+    accent: string;
+    accentDeep: string;
+    wash: string;
+    border: string;
+    categories: CategoryId[];
+  }
+> = {
+  wardrobe: {
+    label: 'Wardrobe',
+    shortLabel: 'Wardrobe',
+    subtitle: 'Clothes & footwear',
+    accent: '#b44a2c',
+    accentDeep: '#6f2a17',
+    wash: '#fdf1ec',
+    border: '#eccbc0',
+    categories: ['clothes', 'footwear'],
+  },
+  beauty: {
+    label: 'Beauty',
+    shortLabel: 'Beauty',
+    subtitle: 'Skincare, makeup & hair',
+    accent: '#1b6f52',
+    accentDeep: '#114634',
+    wash: '#eaf7f1',
+    border: '#b9dfd0',
+    categories: ['skincare', 'makeup', 'haircare'],
+  },
+  accessories: {
+    label: 'Accessories & More',
+    shortLabel: 'Accessories',
+    subtitle: 'Fragrance, jewelry, home & more',
+    accent: '#9e6217',
+    accentDeep: '#5e380b',
+    wash: '#fdf4e2',
+    border: '#ebd4a5',
+    categories: ['fragrance', 'jewelry', 'accessories', 'home', 'other'],
+  },
+};
+
+export const CATEGORY_COLORS: Record<CategoryId, string> = {
+  clothes: '#b44a2c',
+  footwear: '#264f73',
+  skincare: '#1b6f52',
+  makeup: '#b22e5f',
+  haircare: '#7f5236',
+  fragrance: '#a66a1d',
+  accessories: '#525a6e',
+  jewelry: '#c08a24',
+  home: '#4e6b4f',
+  other: '#766a5e',
+};
+
+export function getDepartmentForCategory(category: CategoryId): DepartmentId {
+  if (category === 'clothes' || category === 'footwear') return 'wardrobe';
+  if (category === 'skincare' || category === 'makeup' || category === 'haircare') return 'beauty';
+  return 'accessories';
+}
+
 export type PlatformKind =
   | 'shopify'
   | 'woocommerce'

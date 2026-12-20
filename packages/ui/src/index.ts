@@ -5,6 +5,7 @@ export * from './StoreLogoTile.tsx';
 export * from './QtyStepper.tsx';
 export * from './BudgetMeter.tsx';
 export * from './CategoryBar.tsx';
+export * from './CategoryDonut.tsx';
 export * from './CartItemRow.tsx';
 export * from './StoreGroupCard.tsx';
 export * from './ItemInsightsDrawer.tsx';

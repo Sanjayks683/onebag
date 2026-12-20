@@ -1,0 +1,98 @@
+import React from 'react';
+import { CATEGORY_COLORS, CATEGORY_META, formatMoney, type CategoryId, type CurrencyCode } from '@onebag/core';
+
+export interface CategorySlice {
+  category: CategoryId;
+  amountMinor: number;
+}
+
+interface CategoryDonutProps {
+  slices: CategorySlice[];
+  totalMinor: number;
+  itemCount: number;
+  currency: CurrencyCode;
+  size?: number;
+}
+
+export const CategoryDonut: React.FC<CategoryDonutProps> = ({
+  slices,
+  totalMinor,
+  itemCount,
+  currency,
+  size = 176,
+}) => {
+  const safeTotal = Math.max(1, totalMinor);
+  const stroke = 20;
+  const radius = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const center = size / 2;
+  const gapPx = slices.length > 1 ? 3 : 0;
+
+  let offset = 0;
+  const arcs = slices.map((slice) => {
+    const frac = Math.max(0, slice.amountMinor / safeTotal);
+    const rawLen = frac * circumference;
+    const drawLen = Math.max(1.5, rawLen - gapPx);
+    const arc = {
+      ...slice,
+      color: CATEGORY_COLORS[slice.category] ?? '#766a5e',
+      dashArray: `${drawLen} ${Math.max(0, circumference - drawLen)}`,
+      dashOffset: -offset,
+      pct: Math.round(frac * 100),
+    };
+    offset += rawLen;
+    return arc;
+  });
+
+  return (
+    <div className="ob-donut-wrap">
+      <div className="ob-donut-figure" style={{ width: size, height: size }}>
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label="Spending breakdown by category">
+          <circle
+            cx={center}
+            cy={center}
+            r={radius}
+            fill="none"
+            stroke="var(--ob-surface-2)"
+            strokeWidth={stroke}
+          />
+          {arcs.map((arc) => (
+            <circle
+              key={arc.category}
+              cx={center}
+              cy={center}
+              r={radius}
+              fill="none"
+              stroke={arc.color}
+              strokeWidth={stroke}
+              strokeLinecap="butt"
+              strokeDasharray={arc.dashArray}
+              strokeDashoffset={arc.dashOffset}
+              transform={`rotate(-90 ${center} ${center})`}
+              className="ob-donut-arc"
+            >
+              <title>{`${CATEGORY_META[arc.category].label}: ${formatMoney(arc.amountMinor, currency)} (${arc.pct}%)`}</title>
+            </circle>
+          ))}
+        </svg>
+        <div className="ob-donut-center">
+          <span className="ob-donut-total ob-tabular">{formatMoney(totalMinor, currency)}</span>
+          <span className="ob-donut-sub">
+            {itemCount} {itemCount === 1 ? 'item' : 'items'}
+          </span>
+        </div>
+      </div>
+
+      <ul className="ob-donut-legend">
+        {arcs.map((arc) => (
+          <li key={arc.category} className="ob-donut-legend-row">
+            <span className="ob-donut-swatch" style={{ background: arc.color }} aria-hidden="true" />
+            <span className="ob-donut-label">{CATEGORY_META[arc.category].label}</span>
+            <span className="ob-donut-pct ob-tabular">{arc.pct}%</span>
+            <span className="ob-donut-amt ob-tabular">{formatMoney(arc.amountMinor, currency)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+};
