@@ -6,8 +6,10 @@ import {
   categorizeProduct,
   createSampleData,
   detectActives,
+  doesVariantLabelMatch,
   domainToDisplayName,
   formatVariantSummary,
+  isAuthoritativeFullSnapshot,
   makeId,
   parseFabric,
   parseUnitSize,
@@ -440,21 +442,19 @@ function itemMatchesTarget(
     if (vIdx >= 0) return { matched: true, variantIdx: vIdx };
   }
 
-  // 2. Product group key (URL ignoring ?variant=) or base title match
+  // 2. Strict product group key (URL ignoring ?variant=) or exact normalized base title match
+  // (avoids colliding "Classic Hoodie" against "Classic Hoodie Zip")
   const productMatches =
     Boolean(tGroup && (item.productGroupKey || buildProductGroupKey(item.origin, item.productUrl)) === tGroup) ||
-    Boolean(tBase && (itemBase === tBase || itemBase.includes(tBase) || tBase.includes(itemBase)));
+    Boolean(tBase && itemBase && itemBase === tBase);
 
   if (!productMatches) return { matched: false, variantIdx: null };
 
   if (variants && tVar) {
-    const vIdx = variants.findIndex(
-      (v) =>
-        norm(v.label) === tVar ||
-        norm(v.label).replace(/^size\s+/i, '') === tVar.replace(/^size\s+/i, '') ||
-        tVar.includes(norm(v.label)),
-    );
+    const vIdx = variants.findIndex((v) => doesVariantLabelMatch(v.label, tVar));
     if (vIdx >= 0) return { matched: true, variantIdx: vIdx };
+    // Never delete the whole multi-variant card when a specific target variant wasn't found
+    if (variants.length > 1) return { matched: false, variantIdx: null };
   }
   return { matched: true, variantIdx: null };
 }
@@ -466,7 +466,12 @@ function itemMatchesTarget(
 export async function reconcileStoreCartSnapshot(
   origin: string,
   snapshotItems: ExtractedProductCandidate[],
+  expectedTotalCount?: number,
 ): Promise<SyncChangeResult> {
+  if (!isAuthoritativeFullSnapshot(snapshotItems, expectedTotalCount)) {
+    return { changedCount: 0, removedItems: 0, updatedQty: 0, restoreRecords: [], summary: null };
+  }
+
   const active = await db.items
     .where('origin')
     .equals(origin)
@@ -495,6 +500,7 @@ export async function reconcileStoreCartSnapshot(
       priceMinor: s.priceMinor && Number.isFinite(s.priceMinor) && s.priceMinor > 0 ? Math.round(s.priceMinor) : 0,
     };
   });
+  const usedSnapIdx = new Set<number>();
 
   for (const item of active) {
     const itemGroup = item.productGroupKey || buildProductGroupKey(item.origin, item.productUrl);
@@ -516,13 +522,37 @@ export async function reconcileStoreCartSnapshot(
     for (const line of lines) {
       const lSku = norm(line.sku);
       const lVar = norm(line.label).replace(/^size\s+/i, '');
-      const match = snapEntries.find((s) => {
-        if (lSku && s.sku && lSku === s.sku) return true;
-        const sameProd = s.groupKey === itemGroup || (itemBase && s.baseTitle && s.baseTitle === itemBase);
-        if (!sameProd) return false;
-        const sVar = s.variantLabel.replace(/^size\s+/i, '');
-        return !lVar || !sVar || lVar === 'standard' || sVar === 'standard' || lVar === sVar;
-      });
+      const sameProductSnapIndices = snapEntries
+        .map((s, idx) => ({ s, idx }))
+        .filter(({ s, idx }) => !usedSnapIdx.has(idx) && (s.groupKey === itemGroup || (itemBase && s.baseTitle && s.baseTitle === itemBase)));
+
+      // Pass 1: exact SKU match across unused snapshot lines
+      let matchIdx = -1;
+      if (lSku) {
+        matchIdx = snapEntries.findIndex((s, idx) => !usedSnapIdx.has(idx) && s.sku && s.sku === lSku);
+      }
+      // Pass 2: exact variant label match within same product
+      if (matchIdx < 0) {
+        const hit = sameProductSnapIndices.find(({ s }) => {
+          const sVar = s.variantLabel.replace(/^size\s+/i, '');
+          if (lVar && sVar && lVar !== 'standard' && sVar !== 'standard') {
+            return doesVariantLabelMatch(lVar, sVar) || doesVariantLabelMatch(sVar, lVar);
+          }
+          return lVar === 'standard' && sVar === 'standard';
+        });
+        if (hit) matchIdx = hit.idx;
+      }
+      // Pass 3: allow single 'standard' fallback ONLY when unambiguous (1 line & 1 snapshot entry for this product)
+      if (matchIdx < 0 && lines.length === 1 && sameProductSnapIndices.length === 1) {
+        const only = sameProductSnapIndices[0]!;
+        const sVar = only.s.variantLabel.replace(/^size\s+/i, '');
+        if (lVar === 'standard' || sVar === 'standard') {
+          matchIdx = only.idx;
+        }
+      }
+
+      const match = matchIdx >= 0 ? snapEntries[matchIdx]! : null;
+      if (matchIdx >= 0) usedSnapIdx.add(matchIdx);
 
       if (!match || match.quantity <= 0) {
         itemChanged = true;

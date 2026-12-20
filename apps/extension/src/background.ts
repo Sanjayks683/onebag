@@ -163,7 +163,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'ONEBAG_SYNC_CART_SNAPSHOT' && typeof msg.origin === 'string' && Array.isArray(msg.items)) {
     (async () => {
       const settings = await getSettings();
-      const res = await reconcileStoreCartSnapshot(msg.origin, msg.items as ExtractedProductCandidate[]);
+      const expectedTotal = typeof msg.totalCount === 'number' ? msg.totalCount : undefined;
+      const res = await reconcileStoreCartSnapshot(msg.origin, msg.items as ExtractedProductCandidate[], expectedTotal);
       sendResponse({ ok: true, ...res, showToast: settings.showCaptureToast });
     })();
     return true;

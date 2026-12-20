@@ -144,13 +144,28 @@ function relay(
             ? req.url
             : '';
     const method = (initCfg?.method || (typeof Request !== 'undefined' && req instanceof Request ? req.method : 'GET')).toUpperCase();
-    const reqSummary = shouldIntercept(url, method) ? sanitizeRequestBody(initCfg?.body) : null;
+    const matched = shouldIntercept(url, method);
+    const directReqSummary = matched ? sanitizeRequestBody(initCfg?.body) : null;
+    let requestBodyPromise: Promise<Record<string, string | number> | null> = Promise.resolve(directReqSummary);
+    if (matched && !directReqSummary && typeof Request !== 'undefined' && req instanceof Request && method !== 'GET' && method !== 'HEAD') {
+      try {
+        requestBodyPromise = req
+          .clone()
+          .text()
+          .then((txt) => sanitizeRequestBody(txt))
+          .catch(() => null);
+      } catch {
+        requestBodyPromise = Promise.resolve(null);
+      }
+    }
     const res = await origFetch.apply(this, args);
 
     try {
-      if (res.ok && res.status >= 200 && res.status < 300 && shouldIntercept(url, method)) {
+      if (res.ok && res.status >= 200 && res.status < 300 && matched) {
         const clone = res.clone();
-        clone.text().then((body) => relay(url, method, res.status, body, reqSummary)).catch(() => {});
+        Promise.all([clone.text(), requestBodyPromise])
+          .then(([body, reqSummary]) => relay(url, method, res.status, body, reqSummary))
+          .catch(() => {});
       }
     } catch {
       // Never break host site fetch behavior

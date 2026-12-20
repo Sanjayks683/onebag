@@ -320,6 +320,39 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
   return [];
 }
 
+/**
+ * Strict variant-label equality helper: prevents short labels like "S" or "M" from
+ * accidentally substring-matching "XS", "XL", or "Medium", and prevents "Rose" matching "Rosewater".
+ */
+export function doesVariantLabelMatch(storedLabel: string | null | undefined, targetLabel: string | null | undefined): boolean {
+  const a = (storedLabel ?? '').toLowerCase().replace(/^size\s+/i, '').replace(/\s+/g, ' ').trim();
+  const b = (targetLabel ?? '').toLowerCase().replace(/^size\s+/i, '').replace(/\s+/g, ' ').trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  // Allow word-boundary match when target contains extra context like "Black / M" vs "M",
+  // but reject bare single-letter partial collisions and require a separator/boundary.
+  if (b.includes('/') || b.includes('·') || b.includes(',')) {
+    const tokens = b.split(/[/·,]/).map((t) => t.replace(/^size\s+/i, '').trim()).filter(Boolean);
+    if (tokens.includes(a)) return true;
+  }
+  return false;
+}
+
+/**
+ * Guard against wiping items on partial or paginated cart snapshots where the API reports
+ * more total units (`expectedTotalCount`) than the returned `items[]` actually account for.
+ */
+export function isAuthoritativeFullSnapshot(
+  snapshotItems: ReadonlyArray<{ quantity?: number | null }>,
+  expectedTotalCount?: number | null,
+): boolean {
+  if (expectedTotalCount === undefined || expectedTotalCount === null) return true;
+  if (!Number.isFinite(expectedTotalCount) || expectedTotalCount < 0) return false;
+  const sumQty = snapshotItems.reduce((sum, i) => sum + Math.max(0, Math.round(i.quantity ?? 1)), 0);
+  if (expectedTotalCount === 0) return sumQty === 0;
+  return sumQty >= expectedTotalCount;
+}
+
 function readFirstString(obj: Record<string, unknown>, keys: string[]): string | null {
   for (const k of keys) {
     const v = obj[k];

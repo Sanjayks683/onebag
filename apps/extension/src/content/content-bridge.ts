@@ -319,7 +319,7 @@ window.addEventListener('message', (event) => {
           currency: i.currency || platformHints.currency || null,
         }));
         chrome.runtime.sendMessage(
-          { type: 'ONEBAG_SYNC_CART_SNAPSHOT', origin: window.location.origin, items: enriched },
+          { type: 'ONEBAG_SYNC_CART_SNAPSHOT', origin: window.location.origin, items: enriched, totalCount: syncAction.totalCount },
           handleSyncResponse,
         );
       } else if (syncAction.kind === 'remove') {
