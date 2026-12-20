@@ -190,9 +190,10 @@ export function extractInlineHeaderLogoSvg(doc: Document): string | null {
       if ((rect.width > 0 && rect.width < 12) || (rect.height > 0 && rect.height < 12)) continue;
       if (rect.width > 360 || rect.height > 120) continue;
       const clone = svg.cloneNode(true) as SVGElement;
+      if (clone.children.length === 0) continue;
       if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
       const markup = clone.outerHTML;
-      const isUnsafe = /<(?:script|foreignObject|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:/i.test(markup);
+      const isUnsafe = /<(?:script|foreignObject|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:|data:/i.test(markup);
       if (markup.length > 16 && markup.length <= 24 * 1024 && !isUnsafe) {
         return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
       }

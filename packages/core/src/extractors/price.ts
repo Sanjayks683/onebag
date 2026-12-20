@@ -108,7 +108,8 @@ export function parsePrice(
 export function formatMoney(priceMinor: number, currency: string, opts?: { compact?: boolean }): string {
   const code = currency.toUpperCase();
   const mult = minorMultiplier(code);
-  const amount = priceMinor / mult;
+  const safeMinor = Number.isFinite(priceMinor) ? priceMinor : 0;
+  const amount = safeMinor / mult;
   const locale = code === 'INR' ? 'en-IN' : code === 'EUR' ? 'de-DE' : 'en-US';
   const showDecimals = !opts?.compact && mult > 1 && Math.abs(amount % 1) > 0.001;
   try {
