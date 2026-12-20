@@ -5,8 +5,6 @@
   "description": "One clean, private bag across every clothing, footwear, skincare, and makeup store you shop. Zero accounts, zero tracking.",
   "permissions": [
     "sidePanel",
-    "storage",
-    "alarms",
     "favicon"
   ],
   "host_permissions": [
