@@ -7,6 +7,7 @@ import {
   formatMoney,
   formatUnitPrice,
   formatUnitSize,
+  getItemLineTotalMinor,
   safeHttpUrl,
   type ActiveKey,
   type CartItemRecord,
@@ -68,8 +69,8 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
   if (!item) return null;
 
-  const currentMinor = convertMinor(item.priceMinor, item.currency, displayCurrency);
-  const unitPrice = formatUnitPrice(item.priceMinor, item.currency, item.unitSize);
+  const currentMinor = convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency);
+  const unitPrice = !item.variants || item.variants.length <= 1 ? formatUnitPrice(item.priceMinor, item.currency, item.unitSize) : null;
   const sizeLabel = formatUnitSize(item.unitSize);
   const compareLinks = buildSmartCompareLinks(item, settings.region);
   const itemConflicts = conflicts.filter((c) => c.itemIds.includes(item.id));
@@ -129,8 +130,14 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
             </h2>
             <div className="ob-tabular" style={{ marginTop: 6, fontSize: 13, color: 'var(--ob-ink-soft)' }}>
               {formatMoney(currentMinor, displayCurrency)}
-              {sizeLabel ? ` · ${sizeLabel}` : ''}
-              {unitPrice ? ` · ${unitPrice}` : ''}
+              {item.variants && item.variants.length > 1
+                ? ` · ${item.variants.map((v) => `${v.label} ×${v.quantity}`).join(', ')}`
+                : (
+                  <>
+                    {sizeLabel ? ` · ${sizeLabel}` : ''}
+                    {unitPrice ? ` · ${unitPrice}` : ''}
+                  </>
+                )}
             </div>
           </div>
           <button type="button" className="ob-icon-btn" aria-label="Close item details" onClick={onClose}>

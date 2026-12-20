@@ -13,6 +13,7 @@ import {
   formatMoney,
   getBestVerifiedSaving,
   getDepartmentForCategory,
+  getItemLineTotalMinor,
   pickMonogramColor,
   runPriceMatch,
   safeHttpUrl,
@@ -44,6 +45,7 @@ import {
 } from '@onebag/ui';
 import {
   clearSampleBag,
+  consolidateExistingBagVariants,
   db,
   deleteAllData,
   exportBackupJson,
@@ -53,6 +55,7 @@ import {
   notifySync,
   saveSettings,
   updateExtensionBadge,
+  updateItemVariantQty,
   upsertCapturedProduct,
 } from './db.ts';
 
@@ -119,6 +122,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
   useEffect(() => {
     void getSettings().then(setLocalSettings);
+    void consolidateExistingBagVariants();
     if (typeof BroadcastChannel === 'undefined') return;
     const ch = new BroadcastChannel('onebag-sync');
     ch.onmessage = () => {
@@ -205,15 +209,15 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     if (sortMode === 'price-desc') {
       return [...list].sort(
         (a, b) =>
-          convertMinor(b.priceMinor * b.quantity, b.currency, displayCurrency) -
-          convertMinor(a.priceMinor * a.quantity, a.currency, displayCurrency),
+          convertMinor(getItemLineTotalMinor(b), b.currency, displayCurrency) -
+          convertMinor(getItemLineTotalMinor(a), a.currency, displayCurrency),
       );
     }
     if (sortMode === 'price-asc') {
       return [...list].sort(
         (a, b) =>
-          convertMinor(a.priceMinor * a.quantity, a.currency, displayCurrency) -
-          convertMinor(b.priceMinor * b.quantity, b.currency, displayCurrency),
+          convertMinor(getItemLineTotalMinor(a), a.currency, displayCurrency) -
+          convertMinor(getItemLineTotalMinor(b), b.currency, displayCurrency),
       );
     }
     if (sortMode === 'recent') {
@@ -239,7 +243,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const bagTotalMinor = useMemo(
     () =>
       inBagItems.reduce(
-        (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+        (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
         0,
       ),
     [inBagItems, displayCurrency],
@@ -249,7 +253,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const deptTotalMinor = useMemo(
     () =>
       deptItems.reduce(
-        (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+        (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
         0,
       ),
     [deptItems, displayCurrency],
@@ -287,6 +291,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     await db.items.update(id, { quantity: nextQty, updatedAt: Date.now() });
     notifySync();
     await updateExtensionBadge();
+  };
+
+  const handleVariantQtyChange = async (id: string, variantLabel: string, nextQty: number) => {
+    await updateItemVariantQty(id, variantLabel, nextQty);
   };
 
   const handleRemove = async (id: string) => {
@@ -639,7 +647,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     const meta = DEPARTMENT_META[deptId];
     const groups = groupItemsByStore(items);
     const deptSub = items.reduce(
-      (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+      (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
       0,
     );
     const units = items.reduce((s, i) => s + i.quantity, 0);
@@ -695,6 +703,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             compact={compactView}
             conflictItemIds={deptId === 'beauty' ? conflictItemIds : new Set()}
             onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
+            onVariantQtyChange={(id, vl, qty) => void handleVariantQtyChange(id, vl, qty)}
             onOpenInsights={(item) => setInspectItemId(item.id)}
             onSaveToggle={(id) => void handleSaveToggle(id)}
             onMarkStoreBought={(o) => void handleMarkStoreBought(o, deptId)}
@@ -1020,6 +1029,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                         storeOrigin={item.origin}
                         hasConflict={conflictItemIds.has(item.id)}
                         onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
+                        onVariantQtyChange={(id, vl, qty) => void handleVariantQtyChange(id, vl, qty)}
                         onOpenInsights={(i) => setInspectItemId(i.id)}
                         onSaveToggle={(id) => void handleSaveToggle(id)}
                       />
@@ -1040,7 +1050,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                       ? populatedDepts.map((deptId) => {
                           const meta = DEPARTMENT_META[deptId];
                           const sub = inBagByDept[deptId].reduce(
-                            (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+                            (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
                             0,
                           );
                           return (
@@ -1072,7 +1082,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                         })
                       : filteredGroupedByStore.map(([origin, storeItems]) => {
                           const sub = storeItems.reduce(
-                            (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+                            (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
                             0,
                           );
                           const targetDept = effectiveDept === 'all' ? getDepartmentForCategory(storeItems[0]!.category) : effectiveDept;

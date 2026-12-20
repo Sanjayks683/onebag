@@ -168,15 +168,24 @@ export interface ItemAttributes {
   routineStep?: 'cleanser' | 'exfoliant' | 'treatment' | 'hydrator' | 'moisturizer' | 'sunscreen';
 }
 
+export interface ItemVariantLine {
+  label: string;
+  quantity: number;
+  priceMinor: number;
+  sku?: string | null;
+}
+
 export interface CartItemRecord {
   id: string;
   fingerprint: string;
+  productGroupKey?: string;
   origin: string;
   productUrl: string;
   title: string;
   brand: string | null;
   imageUrl: string | null;
   variantLabel: string | null;
+  variants?: ItemVariantLine[];
   priceMinor: number;
   mrpMinor: number | null;
   currency: string;
@@ -325,6 +334,26 @@ export function decodeHtmlEntities(input: string): string {
       const code = parseInt(hex, 16);
       return Number.isFinite(code) && code > 0 && code < 0x10ffff ? String.fromCodePoint(code) : '';
     });
+}
+
+/** Exact minor-unit line total across all merged sizes/variants of a product card. */
+export function getItemLineTotalMinor(item: Pick<CartItemRecord, 'priceMinor' | 'quantity' | 'variants'>): number {
+  if (item.variants && item.variants.length > 0) {
+    return item.variants.reduce((sum, v) => sum + v.priceMinor * v.quantity, 0);
+  }
+  return item.priceMinor * item.quantity;
+}
+
+/** Human-friendly label summarizing multiple sizes/variants on one card (e.g. "2 sizes · M, L"). */
+export function formatVariantSummary(variants: ItemVariantLine[]): string {
+  if (variants.length === 0) return '';
+  if (variants.length === 1) return variants[0]!.label;
+  const allSizes = variants.every((v) =>
+    /^(?:size\s+|uk\s+|us\s+|eu\s+)?(?:xxs|xs|s|m|l|xl|xxl|xxxl|\d+(?:\.\d+)?)$/i.test(v.label.trim()),
+  );
+  const word = allSizes ? 'sizes' : 'variants';
+  const shortLabels = variants.map((v) => v.label.replace(/^size\s+/i, '').trim()).join(', ');
+  return `${variants.length} ${word} · ${shortLabels}`;
 }
 
 /** Only allow http/https external URLs — prevents javascript:/data:/vbscript: XSS sinks. */

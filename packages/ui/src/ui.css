@@ -820,6 +820,72 @@
   margin-top: 2px;
 }
 
+/* Multi-size / Multi-variant Consolidated Card Breakdown */
+.ob-variant-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--ob-bg);
+  border: 1px solid var(--ob-border);
+}
+
+.ob-variant-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ob-variant-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--ob-r-pill);
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ob-ink-soft);
+  letter-spacing: 0.02em;
+}
+
+.ob-variant-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--ob-border);
+}
+
+.ob-variant-row:first-of-type {
+  padding-top: 2px;
+  border-top: 0;
+}
+
+.ob-variant-info {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ob-variant-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ob-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ob-variant-price {
+  font-size: 11.5px;
+  color: var(--ob-muted);
+}
+
 .ob-item-bottom {
   display: flex;
   align-items: center;

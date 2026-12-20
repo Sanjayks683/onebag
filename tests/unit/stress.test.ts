@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   analyzeSkincareBag,
   buildItemFingerprint,
+  buildProductGroupKey,
   buildRoutinePlan,
   categorizeProduct,
   computeBudgetTrimPlan,
@@ -13,6 +14,8 @@ import {
   extractInlineHeaderLogoSvg,
   extractLogoCandidatesFromDom,
   formatMoney,
+  formatVariantSummary,
+  getItemLineTotalMinor,
   mergeCandidates,
   parseFabric,
   parseNetworkCartEvent,
@@ -20,6 +23,7 @@ import {
   parseUnitSize,
   resolveUrl,
   safeHttpUrl,
+  splitVariantTitleSuffix,
   verifyOfferMatch,
   type CartItemRecord,
   type CategoryId,
@@ -418,5 +422,46 @@ describe('security, XSS hardening, malformed inputs, and stress tests', () => {
     const totalTrimSaved = trim.suggestions.reduce((s, x) => s + x.savingsMinor, 0);
     expect(totalTrimSaved).toBe(400000);
     expect(trim.projectedTotalMinor).toBe(200000);
+  });
+
+  it('groups multiple sizes/variants of the same product with exact per-variant pricing', () => {
+    // Same URL with different ?variant= / ?size= params share one productGroupKey
+    const k1 = buildProductGroupKey('https://www.wearcomet.com', 'https://www.wearcomet.com/products/x-lows-sesame?variant=111&utm_source=ig');
+    const k2 = buildProductGroupKey('https://www.wearcomet.com', 'https://www.wearcomet.com/products/x-lows-sesame?variant=222&size=UK9');
+    expect(k1).toBe(k2);
+
+    // Shopify trailing size suffixes split cleanly
+    expect(splitVariantTitleSuffix('Can Cubs Hoodie (Flock) - S')).toEqual({
+      baseTitle: 'Can Cubs Hoodie (Flock)',
+      extractedVariant: 'S',
+    });
+    expect(splitVariantTitleSuffix('Gully Number 001 - Baaz Faris Black - UK 6')).toEqual({
+      baseTitle: 'Gully Number 001 - Baaz Faris Black',
+      extractedVariant: 'UK 6',
+    });
+
+    // Multi-size vs multi-volume summary labels & exact combined totals (30ml @ ₹599 + 50ml @ ₹899 = ₹1,498)
+    expect(
+      formatVariantSummary([
+        { label: 'Size M', quantity: 1, priceMinor: 249000 },
+        { label: 'Size L', quantity: 2, priceMinor: 249000 },
+      ]),
+    ).toBe('2 sizes · M, L');
+    expect(
+      formatVariantSummary([
+        { label: '30 ml', quantity: 1, priceMinor: 59900 },
+        { label: '50 ml', quantity: 1, priceMinor: 89900 },
+      ]),
+    ).toBe('2 variants · 30 ml, 50 ml');
+
+    const mixedLine = getItemLineTotalMinor({
+      priceMinor: 59900,
+      quantity: 2,
+      variants: [
+        { label: '30 ml', quantity: 1, priceMinor: 59900 },
+        { label: '50 ml', quantity: 1, priceMinor: 89900 },
+      ],
+    });
+    expect(mixedLine).toBe(149800);
   });
 });

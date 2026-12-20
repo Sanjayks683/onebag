@@ -86,21 +86,35 @@ function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | nu
         cartUrl,
       },
     },
-    (res: { ok?: boolean; itemId?: string; merged?: boolean; previousQty?: number; showToast?: boolean; title?: string } | undefined) => {
+    (res: {
+      ok?: boolean;
+      itemId?: string;
+      merged?: boolean;
+      previousQty?: number;
+      undo?: { mode?: string; variantLabel?: string; previousQty?: number };
+      showToast?: boolean;
+      title?: string;
+      variantLabel?: string | null;
+    } | undefined) => {
       if (chrome.runtime.lastError) return;
       if (res?.ok && res.showToast && res.itemId) {
-        showUndoToast(
-          res.title || candidate.title || 'Added to OneBag',
-          res.itemId,
-          Boolean(res.merged),
-          res.previousQty,
-        );
+        const toastTitle =
+          res.undo?.mode === 'remove-variant' && res.undo.variantLabel
+            ? `${res.title || candidate.title || 'Item'} (+${res.undo.variantLabel})`
+            : res.title || candidate.title || 'Added to OneBag';
+        showUndoToast(toastTitle, res.itemId, Boolean(res.merged), res.previousQty, res.undo);
       }
     },
   );
 }
 
-function showUndoToast(title: string, itemId: string, merged = false, previousQty?: number): void {
+function showUndoToast(
+  title: string,
+  itemId: string,
+  merged = false,
+  previousQty?: number,
+  undo?: { mode?: string; variantLabel?: string; previousQty?: number },
+): void {
   const existing = document.getElementById('onebag-toast-host');
   if (existing) existing.remove();
 
@@ -152,7 +166,7 @@ function showUndoToast(title: string, itemId: string, merged = false, previousQt
   const undoBtn = document.createElement('button');
   undoBtn.textContent = 'Undo';
   undoBtn.addEventListener('click', () => {
-    chrome.runtime.sendMessage({ type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty });
+    chrome.runtime.sendMessage({ type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty, undo });
     host.remove();
   });
   toastEl.append(dot, label, undoBtn);

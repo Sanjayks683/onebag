@@ -11,6 +11,7 @@ import {
   formatMoney,
   getBestVerifiedSaving,
   getDepartmentForCategory,
+  getItemLineTotalMinor,
   type CartItemRecord,
   type CategoryId,
   type DepartmentId,
@@ -70,7 +71,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   const beautyItems = effectiveDept === 'all' || effectiveDept === 'beauty' ? byDepartment.beauty : [];
 
   const totalMinor = scopedItems.reduce(
-    (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+    (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
     0,
   );
   const totalUnits = scopedItems.reduce((s, i) => s + i.quantity, 0);
@@ -113,7 +114,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   const catSlices = useMemo(() => {
     const catMap = new Map<CategoryId, number>();
     for (const item of scopedItems) {
-      const val = convertMinor(item.priceMinor * item.quantity, item.currency, displayCurrency);
+      const val = convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency);
       catMap.set(item.category, (catMap.get(item.category) ?? 0) + val);
     }
     return Array.from(catMap.entries())
@@ -311,7 +312,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                           </button>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
                             <span className="ob-tabular">
-                              {formatMoney(convertMinor(item.priceMinor * item.quantity, item.currency, displayCurrency), displayCurrency)}
+                              {formatMoney(convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency), displayCurrency)}
                             </span>
                             <button type="button" className="ob-text-btn" onClick={() => onSaveForLater(item.id)}>
                               Save instead

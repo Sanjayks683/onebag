@@ -2,18 +2,22 @@ import Dexie, { type Table } from 'dexie';
 import {
   DEFAULT_SETTINGS,
   buildItemFingerprint,
+  buildProductGroupKey,
   categorizeProduct,
   createSampleData,
   detectActives,
   domainToDisplayName,
+  formatVariantSummary,
   makeId,
   parseFabric,
   parseUnitSize,
   pickMonogramColor,
   safeHttpUrl,
+  splitVariantTitleSuffix,
   type CaptureLogEntry,
   type CartItemRecord,
   type ExtractedProductCandidate,
+  type ItemVariantLine,
   type OneBagSettings,
   type PlatformKind,
   type StoreRecord,
@@ -62,13 +66,19 @@ export async function saveSettings(patch: Partial<OneBagSettings>): Promise<OneB
   return next;
 }
 
+export interface CaptureUndoInfo {
+  mode: 'delete' | 'decrement-variant' | 'remove-variant';
+  variantLabel?: string;
+  previousQty?: number;
+}
+
 export async function upsertCapturedProduct(payload: {
   candidate: ExtractedProductCandidate;
   storeName?: string | null;
   logoDataUrl?: string | null;
   platform?: PlatformKind;
   cartUrl?: string | null;
-}): Promise<{ item: CartItemRecord; merged: boolean; previousQty: number }> {
+}): Promise<{ item: CartItemRecord; merged: boolean; previousQty: number; undo: CaptureUndoInfo }> {
   const settings = await getSettings();
   const c = payload.candidate;
   const now = Date.now();
@@ -95,19 +105,80 @@ export async function upsertCapturedProduct(payload: {
   };
   await db.stores.put(storeRecord);
 
-  const fingerprint = buildItemFingerprint(origin, c.productUrl, c.variantLabel, c.sku);
-  const existing = await db.items.where('fingerprint').equals(fingerprint).first();
+  const safeProductUrl = safeHttpUrl(c.productUrl) ?? safeHttpUrl(origin) ?? 'https://onebag.local/';
+  const rawTitle = c.title?.trim() || 'Untitled item';
+  const { baseTitle, extractedVariant } = splitVariantTitleSuffix(rawTitle, c.variantLabel);
+  const resolvedTitle = baseTitle || rawTitle;
+  const variantText = extractedVariant || c.variantLabel?.trim() || 'Standard';
+  const groupKey = buildProductGroupKey(origin, safeProductUrl);
+  const fingerprint = buildItemFingerprint(origin, safeProductUrl, variantText, c.sku);
+  const addQty = Math.min(99, Math.max(1, Math.round(Number(c.quantity ?? 1) || 1)));
+  const clampedPriceMinor =
+    c.priceMinor && Number.isFinite(c.priceMinor) && c.priceMinor > 0 ? Math.round(c.priceMinor) : 0;
 
-  if (existing && !existing.deletedAt && existing.status === 'in_bag') {
+  // Find existing active product by exact fingerprint OR same productGroupKey OR same store + normalized base title
+  const activeSameOrigin = await db.items
+    .where('origin')
+    .equals(origin)
+    .filter((i) => !i.deletedAt && i.status === 'in_bag')
+    .toArray();
+  const normalizedBase = resolvedTitle.toLowerCase().replace(/\s+/g, ' ').trim();
+  const existing = activeSameOrigin.find((i) => {
+    if (i.fingerprint === fingerprint) return true;
+    const iKey = i.productGroupKey || buildProductGroupKey(i.origin, i.productUrl);
+    if (iKey === groupKey) return true;
+    const iBase = splitVariantTitleSuffix(i.title, i.variantLabel).baseTitle.toLowerCase().replace(/\s+/g, ' ').trim();
+    return Boolean(normalizedBase && iBase === normalizedBase && normalizedBase !== 'untitled item');
+  });
+
+  if (existing) {
     const previousQty = existing.quantity;
-    const addQty = Math.min(99, Math.max(1, Math.round(Number(c.quantity ?? 1) || 1)));
-    const nextQty = Math.min(99, existing.quantity + addQty);
-    const safePrice = c.priceMinor && Number.isFinite(c.priceMinor) && c.priceMinor > 0 ? Math.round(c.priceMinor) : existing.priceMinor;
+    const existingVariants: ItemVariantLine[] =
+      existing.variants && existing.variants.length > 0
+        ? existing.variants.map((v) => ({ ...v }))
+        : [
+            {
+              label: splitVariantTitleSuffix(existing.title, existing.variantLabel).extractedVariant || existing.variantLabel || 'Standard',
+              quantity: existing.quantity,
+              priceMinor: existing.priceMinor,
+            },
+          ];
+
+    const vKey = variantText.toLowerCase().replace(/\s+/g, ' ').trim();
+    const matchIdx = existingVariants.findIndex(
+      (v) => v.label.toLowerCase().replace(/\s+/g, ' ').trim() === vKey,
+    );
+
+    let undo: CaptureUndoInfo;
+    if (matchIdx >= 0) {
+      const prevVQty = existingVariants[matchIdx]!.quantity;
+      existingVariants[matchIdx] = {
+        ...existingVariants[matchIdx]!,
+        quantity: Math.min(99, prevVQty + addQty),
+        priceMinor: clampedPriceMinor > 0 ? clampedPriceMinor : existingVariants[matchIdx]!.priceMinor,
+      };
+      undo = { mode: 'decrement-variant', variantLabel: existingVariants[matchIdx]!.label, previousQty: prevVQty };
+    } else {
+      existingVariants.push({
+        label: variantText,
+        quantity: addQty,
+        priceMinor: clampedPriceMinor > 0 ? clampedPriceMinor : existing.priceMinor,
+        sku: c.sku ?? null,
+      });
+      undo = { mode: 'remove-variant', variantLabel: variantText };
+    }
+
+    const totalQty = Math.min(99, existingVariants.reduce((s, v) => s + v.quantity, 0));
+    const displayPrice = existingVariants[0]?.priceMinor ?? existing.priceMinor;
     const cleanImg = c.imageUrl && !/no[-_]?image|blank\.gif/i.test(c.imageUrl) ? c.imageUrl : null;
     const updated: CartItemRecord = {
       ...existing,
-      quantity: nextQty,
-      priceMinor: safePrice,
+      productGroupKey: groupKey,
+      title: existingVariants.length > 1 ? resolvedTitle : existing.title,
+      quantity: totalQty,
+      priceMinor: displayPrice,
+      variantLabel: formatVariantSummary(existingVariants),
+      variants: existingVariants,
       imageUrl: existing.imageUrl || safeHttpUrl(cleanImg) || (cleanImg?.startsWith('data:image/') ? cleanImg : null),
       updatedAt: now,
     };
@@ -116,43 +187,46 @@ export async function upsertCapturedProduct(payload: {
       origin,
       source: c.source,
       status: 'merged',
-      detail: `${updated.title} (qty → ${nextQty})`,
+      detail: `${updated.title} (${updated.variantLabel} · qty ${totalQty})`,
       confidence: c.confidence,
     });
     notifySync();
     await updateExtensionBadge();
-    return { item: updated, merged: true, previousQty };
+    return { item: updated, merged: true, previousQty, undo };
   }
 
-  const title = c.title?.trim() || 'Untitled item';
+  const title = resolvedTitle;
   const cat = categorizeProduct({
     title,
     schemaCategory: c.schemaCategory,
     breadcrumbs: c.breadcrumbs,
-    variantLabel: c.variantLabel,
-    productUrl: c.productUrl,
+    variantLabel: extractedVariant,
+    productUrl: safeProductUrl,
   });
-  const safeProductUrl = safeHttpUrl(c.productUrl) ?? safeHttpUrl(origin) ?? 'https://onebag.local/';
   const cleanCandidateImg = c.imageUrl && !/no[-_]?image|blank\.gif/i.test(c.imageUrl) ? c.imageUrl : null;
   const safeImageUrl = cleanCandidateImg?.startsWith('data:image/') ? cleanCandidateImg : safeHttpUrl(cleanCandidateImg);
-  const clampedPriceMinor =
-    c.priceMinor && Number.isFinite(c.priceMinor) && c.priceMinor > 0 ? Math.round(c.priceMinor) : 0;
-  const clampedQty = Math.min(99, Math.max(1, Math.round(Number(c.quantity ?? 1) || 1)));
-  const unitSize = parseUnitSize(`${title} ${c.variantLabel ?? ''}`);
+  const clampedQty = addQty;
+  const unitSize = parseUnitSize(`${title} ${extractedVariant ?? ''}`);
   const currency = (c.currency || settings.displayCurrency).toUpperCase();
   const fabric = parseFabric(c.specsText || c.description, title, clampedPriceMinor, currency);
   // Do NOT scan marketing description prose into detectActives — avoids false SPF tags on exfoliating acids!
   const actives = detectActives(`${title} ${c.ingredientsRaw ?? ''}`);
 
+  const initialVariants: ItemVariantLine[] | undefined = extractedVariant
+    ? [{ label: extractedVariant, quantity: clampedQty, priceMinor: clampedPriceMinor, sku: c.sku ?? null }]
+    : undefined;
+
   const record: CartItemRecord = {
     id: makeId(),
     fingerprint,
+    productGroupKey: groupKey,
     origin,
     productUrl: safeProductUrl,
     title,
     brand: c.brand || null,
     imageUrl: safeImageUrl,
-    variantLabel: c.variantLabel || null,
+    variantLabel: extractedVariant || null,
+    variants: initialVariants,
     priceMinor: clampedPriceMinor,
     mrpMinor: c.mrpMinor && Number.isFinite(c.mrpMinor) && c.mrpMinor > clampedPriceMinor ? Math.round(c.mrpMinor) : null,
     currency,
@@ -187,7 +261,94 @@ export async function upsertCapturedProduct(payload: {
   });
   notifySync();
   await updateExtensionBadge();
-  return { item: record, merged: false, previousQty: 0 };
+  return { item: record, merged: false, previousQty: 0, undo: { mode: 'delete' } };
+}
+
+/** Update or remove one specific size/variant inside a multi-size product card. */
+export async function updateItemVariantQty(itemId: string, variantLabel: string, nextQty: number): Promise<void> {
+  const item = await db.items.get(itemId);
+  if (!item) return;
+  const variants: ItemVariantLine[] =
+    item.variants && item.variants.length > 0
+      ? item.variants.map((v) => ({ ...v }))
+      : [{ label: item.variantLabel || 'Standard', quantity: item.quantity, priceMinor: item.priceMinor }];
+
+  const vKey = variantLabel.toLowerCase().replace(/\s+/g, ' ').trim();
+  const idx = variants.findIndex((v) => v.label.toLowerCase().replace(/\s+/g, ' ').trim() === vKey);
+  if (idx < 0) return;
+
+  if (nextQty <= 0) {
+    variants.splice(idx, 1);
+  } else {
+    variants[idx] = { ...variants[idx]!, quantity: Math.min(99, Math.round(nextQty)) };
+  }
+
+  if (variants.length === 0) {
+    await db.items.update(itemId, { deletedAt: Date.now(), updatedAt: Date.now() });
+  } else {
+    const totalQty = variants.reduce((s, v) => s + v.quantity, 0);
+    await db.items.update(itemId, {
+      variants: variants.length === 1 && variants[0]!.label === 'Standard' ? undefined : variants,
+      variantLabel: variants.length === 1 && variants[0]!.label === 'Standard' ? null : formatVariantSummary(variants),
+      quantity: totalQty,
+      priceMinor: variants[0]!.priceMinor,
+      updatedAt: Date.now(),
+    });
+  }
+  notifySync();
+  await updateExtensionBadge();
+}
+
+/** Collapse any previously captured separate-card duplicate sizes of the same product into one multi-size card. */
+export async function consolidateExistingBagVariants(): Promise<number> {
+  const active = await db.items.filter((i) => !i.deletedAt && i.status === 'in_bag').toArray();
+  const buckets = new Map<string, CartItemRecord[]>();
+  for (const item of active) {
+    const key = item.productGroupKey || buildProductGroupKey(item.origin, item.productUrl);
+    const list = buckets.get(key) ?? [];
+    list.push(item);
+    buckets.set(key, list);
+  }
+  let mergedCount = 0;
+  for (const [, group] of buckets) {
+    if (group.length < 2) continue;
+    const primary = [...group].sort((a, b) => a.createdAt - b.createdAt)[0]!;
+    const mergedVariants: ItemVariantLine[] = [];
+    for (const row of group) {
+      const lines: ItemVariantLine[] =
+        row.variants && row.variants.length > 0
+          ? row.variants
+          : [{ label: splitVariantTitleSuffix(row.title, row.variantLabel).extractedVariant || row.variantLabel || 'Standard', quantity: row.quantity, priceMinor: row.priceMinor }];
+      for (const line of lines) {
+        const lk = line.label.toLowerCase().replace(/\s+/g, ' ').trim();
+        const found = mergedVariants.find((v) => v.label.toLowerCase().replace(/\s+/g, ' ').trim() === lk);
+        if (found) found.quantity = Math.min(99, found.quantity + line.quantity);
+        else mergedVariants.push({ ...line });
+      }
+    }
+    const baseTitle = splitVariantTitleSuffix(primary.title, primary.variantLabel).baseTitle || primary.title;
+    const totalQty = mergedVariants.reduce((s, v) => s + v.quantity, 0);
+    await db.transaction('rw', db.items, async () => {
+      await db.items.put({
+        ...primary,
+        title: baseTitle,
+        productGroupKey: primary.productGroupKey || buildProductGroupKey(primary.origin, primary.productUrl),
+        variants: mergedVariants,
+        variantLabel: formatVariantSummary(mergedVariants),
+        quantity: totalQty,
+        priceMinor: mergedVariants[0]?.priceMinor ?? primary.priceMinor,
+        updatedAt: Date.now(),
+      });
+      const extraIds = group.slice(1).map((x) => x.id);
+      await db.items.bulkDelete(extraIds);
+    });
+    mergedCount += group.length - 1;
+  }
+  if (mergedCount > 0) {
+    notifySync();
+    await updateExtensionBadge();
+  }
+  return mergedCount;
 }
 
 export async function appendLog(entry: Omit<CaptureLogEntry, 'id' | 'timestamp'>): Promise<void> {

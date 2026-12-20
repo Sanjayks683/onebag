@@ -1,4 +1,4 @@
-import { db, getSettings, updateExtensionBadge, upsertCapturedProduct } from './db.ts';
+import { db, getSettings, updateExtensionBadge, updateItemVariantQty, upsertCapturedProduct } from './db.ts';
 import { buildDirectStoreIconCandidates, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -92,14 +92,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           fetchLogoAsDataUrl(urlList, payload.candidate.origin),
           settings.cacheThumbnails ? cacheProductImageAsDataUrl(payload.candidate.imageUrl) : Promise.resolve(payload.candidate.imageUrl ?? null),
         ]);
-        const { item, merged, previousQty } = await upsertCapturedProduct({
+        const { item, merged, previousQty, undo } = await upsertCapturedProduct({
           candidate: { ...payload.candidate, imageUrl: cachedImageUrl },
           storeName: payload.storeName,
           logoDataUrl,
           platform: payload.platform,
           cartUrl: payload.cartUrl,
         });
-        sendResponse({ ok: true, itemId: item.id, merged, previousQty, title: item.title, showToast: settings.showCaptureToast });
+        sendResponse({
+          ok: true,
+          itemId: item.id,
+          merged,
+          previousQty,
+          undo,
+          title: item.title,
+          variantLabel: item.variantLabel,
+          showToast: settings.showCaptureToast,
+        });
       } catch (err) {
         sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Capture failed' });
       }
@@ -120,7 +129,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg?.type === 'ONEBAG_UNDO_ITEM' && typeof msg.itemId === 'string') {
     (async () => {
-      if (msg.merged && typeof msg.previousQty === 'number' && msg.previousQty >= 1) {
+      const undo = msg.undo as { mode?: string; variantLabel?: string; previousQty?: number } | undefined;
+      if (undo?.mode === 'remove-variant' && undo.variantLabel) {
+        await updateItemVariantQty(msg.itemId, undo.variantLabel, 0);
+      } else if (undo?.mode === 'decrement-variant' && undo.variantLabel && typeof undo.previousQty === 'number') {
+        await updateItemVariantQty(msg.itemId, undo.variantLabel, undo.previousQty);
+      } else if (msg.merged && typeof msg.previousQty === 'number' && msg.previousQty >= 1) {
         await db.items.update(msg.itemId, { quantity: msg.previousQty, updatedAt: Date.now() });
       } else {
         await db.items.delete(msg.itemId);

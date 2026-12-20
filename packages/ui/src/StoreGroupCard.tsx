@@ -3,6 +3,7 @@ import {
   convertMinor,
   domainToDisplayName,
   formatMoney,
+  getItemLineTotalMinor,
   getStoreSignature,
   pickMonogramColor,
   safeHttpUrl,
@@ -24,6 +25,7 @@ interface StoreGroupCardProps {
   index?: number;
   conflictItemIds: Set<string>;
   onQtyChange: (id: string, nextQty: number) => void;
+  onVariantQtyChange?: (id: string, variantLabel: string, nextQty: number) => void;
   onOpenInsights: (item: CartItemRecord) => void;
   onSaveToggle: (id: string) => void;
   onMarkStoreBought: (origin: string) => void;
@@ -41,6 +43,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
   index = 0,
   conflictItemIds,
   onQtyChange,
+  onVariantQtyChange,
   onOpenInsights,
   onSaveToggle,
   onMarkStoreBought,
@@ -69,7 +72,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
 
   const totalUnits = items.reduce((s, i) => s + i.quantity, 0);
   const subtotalMinor = items.reduce(
-    (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+    (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
     0,
   );
 
@@ -194,6 +197,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
             compact={compact}
             hasConflict={conflictItemIds.has(item.id)}
             onQtyChange={onQtyChange}
+            onVariantQtyChange={onVariantQtyChange}
             onOpenInsights={onOpenInsights}
             onSaveToggle={onSaveToggle}
           />

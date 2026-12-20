@@ -5,7 +5,7 @@ import type {
   OneBagSettings,
   OverlapGroup,
 } from '../schema.ts';
-import { stableHash } from '../schema.ts';
+import { getItemLineTotalMinor, stableHash } from '../schema.ts';
 import { minorMultiplier } from '../extractors/price.ts';
 import { getBestVerifiedSaving } from '../priceMatch/index.ts';
 
@@ -25,6 +25,20 @@ const STRIP_PARAMS = new Set([
   'igshid',
 ]);
 
+const VARIANT_PARAMS = new Set([
+  'variant',
+  'variant_id',
+  'variantid',
+  'size',
+  'color',
+  'colour',
+  'shade',
+  'sku',
+  'option',
+  'selected_variant',
+  'selectedvariant',
+]);
+
 export function canonicalizeProductUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
@@ -39,6 +53,48 @@ export function canonicalizeProductUrl(rawUrl: string): string {
   } catch {
     return rawUrl.trim();
   }
+}
+
+/** Group key ignoring size/variant/color query params so multiple sizes merge into ONE card. */
+export function buildProductGroupKey(origin: string, productUrl: string): string {
+  try {
+    const u = new URL(productUrl);
+    u.hash = '';
+    for (const key of Array.from(u.searchParams.keys())) {
+      const lower = key.toLowerCase();
+      if (STRIP_PARAMS.has(lower) || lower.startsWith('utm_') || VARIANT_PARAMS.has(lower)) {
+        u.searchParams.delete(key);
+      }
+    }
+    const cleanPath = u.pathname.replace(/\/+$/, '') || '/';
+    return stableHash(`${origin.toLowerCase()}|${u.origin.toLowerCase()}${cleanPath.toLowerCase()}`);
+  } catch {
+    return stableHash(`${origin.toLowerCase()}|${productUrl.trim().toLowerCase()}`);
+  }
+}
+
+/** Strip trailing Shopify/D2C variant suffix from title (e.g. "Hoodie - UK 6" -> { baseTitle: "Hoodie", extractedVariant: "UK 6" }). */
+export function splitVariantTitleSuffix(
+  rawTitle: string,
+  knownVariant?: string | null,
+): { baseTitle: string; extractedVariant: string | null } {
+  const title = rawTitle.trim();
+  if (!title) return { baseTitle: '', extractedVariant: knownVariant ?? null };
+
+  if (knownVariant && knownVariant.trim()) {
+    const vClean = knownVariant.trim();
+    const esc = vClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stripped = title.replace(new RegExp(`\\s[-–—/:]\\s*${esc}$`, 'i'), '').trim();
+    if (stripped.length >= 3) return { baseTitle: stripped, extractedVariant: vClean };
+  }
+
+  // Match trailing size tokens like "- S", "- M", "- UK 6", "- XXXS", "- S / Black", "- 30 ml"
+  const m = title.match(/^(.{4,}?)\s+[-–—]\s+((?:(?:size|uk|us|eu)\s+)?(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|\d+(?:\.\d+)?(?:\s*(?:ml|g|gm|oz))?)(?:\s*\/\s*[a-z0-9\s]+)?)$/i);
+  if (m) {
+    return { baseTitle: m[1]!.trim(), extractedVariant: knownVariant?.trim() || m[2]!.trim() };
+  }
+
+  return { baseTitle: title, extractedVariant: knownVariant?.trim() || null };
 }
 
 export function buildItemFingerprint(origin: string, productUrl: string, variantLabel?: string | null, sku?: string | null): string {
@@ -106,7 +162,7 @@ export function detectOverlaps(
   for (const [key, bucket] of buckets) {
     if (bucket.items.length < 2) continue;
     const totalMinor = bucket.items.reduce(
-      (sum, item) => sum + convertMinor(item.priceMinor * item.quantity, item.currency, displayCurrency, rates),
+      (sum, item) => sum + convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency, rates),
       0,
     );
     groups.push({
@@ -142,7 +198,7 @@ export function computeBudgetTrimPlan(
 ): { overByMinor: number; suggestions: TrimSuggestion[]; projectedTotalMinor: number } {
   const active = items.filter((i) => i.status === 'in_bag' && !i.deletedAt);
   const currentTotal = active.reduce(
-    (sum, i) => sum + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency, rates),
+    (sum, i) => sum + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency, rates),
     0,
   );
   if (!budgetMinor || budgetMinor <= 0 || currentTotal <= budgetMinor) {
@@ -189,7 +245,7 @@ export function computeBudgetTrimPlan(
           suggestions.splice(prevSwitchIdx, 1);
           remaining += switchCredit;
         }
-        const val = convertMinor(candidate.priceMinor * candidate.quantity, candidate.currency, displayCurrency, rates);
+        const val = convertMinor(getItemLineTotalMinor(candidate), candidate.currency, displayCurrency, rates);
         dropped.add(candidate.id);
         suggestions.push({
           kind: 'drop-duplicate',
@@ -207,7 +263,7 @@ export function computeBudgetTrimPlan(
   if (remaining > 0) {
     const byPrice = [...active]
       .filter((i) => !dropped.has(i.id))
-      .sort((a, b) => convertMinor(b.priceMinor * b.quantity, b.currency, displayCurrency, rates) - convertMinor(a.priceMinor * a.quantity, a.currency, displayCurrency, rates));
+      .sort((a, b) => convertMinor(getItemLineTotalMinor(b), b.currency, displayCurrency, rates) - convertMinor(getItemLineTotalMinor(a), a.currency, displayCurrency, rates));
     for (const item of byPrice) {
       if (remaining <= 0) break;
       const prevSwitchIdx = suggestions.findIndex((s) => s.kind === 'switch-store' && s.itemId === item.id);
@@ -215,7 +271,7 @@ export function computeBudgetTrimPlan(
         remaining += suggestions[prevSwitchIdx]!.savingsMinor;
         suggestions.splice(prevSwitchIdx, 1);
       }
-      const val = convertMinor(item.priceMinor * item.quantity, item.currency, displayCurrency, rates);
+      const val = convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency, rates);
       suggestions.push({
         kind: 'drop-highest',
         itemId: item.id,

@@ -6,6 +6,7 @@ import {
   formatMoney,
   formatUnitPrice,
   getBestVerifiedSaving,
+  getItemLineTotalMinor,
   type CartItemRecord,
   type CurrencyCode,
 } from '@onebag/core';
@@ -21,6 +22,7 @@ interface CartItemRowProps {
   storeLogoDataUrl?: string | null;
   storeOrigin?: string;
   onQtyChange: (id: string, nextQty: number) => void;
+  onVariantQtyChange?: (id: string, variantLabel: string, nextQty: number) => void;
   onOpenInsights: (item: CartItemRecord) => void;
   onSaveToggle?: (id: string) => void;
   onRemove?: (id: string) => void;
@@ -35,6 +37,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
   storeLogoDataUrl,
   storeOrigin,
   onQtyChange,
+  onVariantQtyChange,
   onOpenInsights,
   onSaveToggle,
   onRemove,
@@ -42,17 +45,21 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
 
-  const lineMinor = convertMinor(item.priceMinor * item.quantity, item.currency, displayCurrency);
+  const hasMultiVariants = Boolean(item.variants && item.variants.length > 1);
+  const lineMinor = convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency);
   const mrpLineMinor =
-    item.mrpMinor && item.mrpMinor > item.priceMinor
+    !hasMultiVariants && item.mrpMinor && item.mrpMinor > item.priceMinor
       ? convertMinor(item.mrpMinor * item.quantity, item.currency, displayCurrency)
       : null;
 
-  const unitLabel = formatUnitPrice(item.priceMinor, item.currency, item.unitSize);
-  const metaParts = [
-    item.variantLabel,
-    unitLabel,
-  ].filter(Boolean);
+  const allSizes = hasMultiVariants
+    ? item.variants!.every((v) =>
+        /^(?:size\s+|uk\s+|us\s+|eu\s+)?(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|\d+(?:\.\d+)?)$/i.test(v.label.trim()),
+      )
+    : false;
+
+  const unitLabel = !hasMultiVariants ? formatUnitPrice(item.priceMinor, item.currency, item.unitSize) : null;
+  const metaParts = !hasMultiVariants ? [item.variantLabel, unitLabel].filter(Boolean) : [];
 
   const eyebrowText = [item.brand || storeBadgeName, CATEGORY_META[item.category].shortLabel]
     .filter(Boolean)
@@ -133,8 +140,33 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
               {item.title}
             </button>
           </div>
-          {metaParts.length > 0 && (
-            <div className="ob-item-meta">{metaParts.join(' · ')}</div>
+          {hasMultiVariants ? (
+            <div className="ob-variant-list" role="list" aria-label="Selected sizes and variants">
+              <div className="ob-variant-badge-row">
+                <span className="ob-variant-badge">
+                  {item.variants!.length} {allSizes ? 'sizes' : 'variants'}
+                </span>
+              </div>
+              {item.variants!.map((v) => (
+                <div key={v.label} className="ob-variant-row" role="listitem">
+                  <div className="ob-variant-info">
+                    <span className="ob-variant-label">{v.label}</span>
+                    <span className="ob-variant-price ob-tabular">
+                      {formatMoney(convertMinor(v.priceMinor, item.currency, displayCurrency), displayCurrency)}
+                    </span>
+                  </div>
+                  {item.status === 'in_bag' && onVariantQtyChange && (
+                    <QtyStepper
+                      quantity={v.quantity}
+                      itemTitle={`${item.title} (${v.label})`}
+                      onChange={(next) => onVariantQtyChange(item.id, v.label, next)}
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            metaParts.length > 0 && <div className="ob-item-meta">{metaParts.join(' · ')}</div>
           )}
         </div>
 
@@ -166,7 +198,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
                 Remove
               </button>
             )}
-            {item.status === 'in_bag' && (
+            {item.status === 'in_bag' && !hasMultiVariants && (
               <QtyStepper
                 quantity={item.quantity}
                 itemTitle={item.title}
