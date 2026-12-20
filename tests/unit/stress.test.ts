@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   analyzeSkincareBag,
   buildItemFingerprint,
+  buildOfferSwitchPatch,
   buildProductGroupKey,
   buildRoutinePlan,
   categorizeProduct,
@@ -10,6 +11,7 @@ import {
   decodeHtmlEntities,
   detectActives,
   detectOverlaps,
+  doesVariantLabelMatch,
   extractCartRowHints,
   extractFromJsonLd,
   extractInlineHeaderLogoSvg,
@@ -17,6 +19,7 @@ import {
   formatMoney,
   formatVariantSummary,
   getItemLineTotalMinor,
+  isAuthoritativeFullSnapshot,
   isCartDecrementButton,
   isCartPagePath,
   isExplicitEmptyCartPage,
@@ -596,5 +599,75 @@ describe('security, XSS hardening, malformed inputs, and stress tests', () => {
       removeAll: false,
     });
     expect(extractCartRowHints(document.getElementById('clear')!, 'https://shop.example/cart').removeAll).toBe(true);
+  });
+
+  it('prevents variant collisions, guards partial snapshots, and syncs variant prices on offer switch', () => {
+    // 1. Strict variant matching (no substring collisions!)
+    expect(doesVariantLabelMatch('S', 'XS')).toBe(false);
+    expect(doesVariantLabelMatch('S', 'XL')).toBe(false);
+    expect(doesVariantLabelMatch('S', 'Small')).toBe(false);
+    expect(doesVariantLabelMatch('M', 'Medium')).toBe(false);
+    expect(doesVariantLabelMatch('Rose', 'Rosewater')).toBe(false);
+    expect(doesVariantLabelMatch('Size M', 'M')).toBe(true);
+    expect(doesVariantLabelMatch('M', 'Black / M')).toBe(true);
+    expect(doesVariantLabelMatch('Size XL', 'xl')).toBe(true);
+
+    // 2. Partial/paginated snapshot guard
+    expect(isAuthoritativeFullSnapshot([{ quantity: 1 }, { quantity: 1 }], 5)).toBe(false);
+    expect(isAuthoritativeFullSnapshot([{ quantity: 2 }, { quantity: 1 }], 3)).toBe(true);
+    expect(isAuthoritativeFullSnapshot([], 0)).toBe(true);
+    expect(isAuthoritativeFullSnapshot([], 2)).toBe(false);
+    expect(isAuthoritativeFullSnapshot([{ quantity: 1 }], -1)).toBe(false);
+    expect(isAuthoritativeFullSnapshot([{ quantity: 1 }], undefined)).toBe(true);
+
+    // 3. Multi-size offer switch updates variants[], productGroupKey, fingerprint, and line totals
+    const multiItem = {
+      ...makeStressItem(0),
+      origin: 'https://www.bonkerscorner.com',
+      productUrl: 'https://www.bonkerscorner.com/products/hoodie',
+      productGroupKey: buildProductGroupKey('https://www.bonkerscorner.com', 'https://www.bonkerscorner.com/products/hoodie'),
+      priceMinor: 199900,
+      mrpMinor: 249900,
+      currency: 'INR',
+      quantity: 2,
+      variantLabel: '2 sizes · S, M',
+      variants: [
+        { label: 'S', quantity: 1, priceMinor: 199900, sku: 'OLD-S' },
+        { label: 'M', quantity: 1, priceMinor: 199900, sku: 'OLD-M' },
+      ],
+      alternateOffers: [
+        {
+          merchant: 'Myntra',
+          title: 'Hoodie',
+          url: 'https://www.myntra.com/hoodie/1234',
+          priceMinor: 149900,
+          currency: 'INR',
+          matchStatus: 'exact_match' as const,
+          unitSize: null,
+          unitPriceMinor: null,
+          savingsMinor: 50000,
+          source: 'serper' as const,
+          fetchedAt: 1000,
+        },
+      ],
+    };
+    const patch = buildOfferSwitchPatch(multiItem, multiItem.alternateOffers[0]!, 'https://www.myntra.com', 'https://www.myntra.com/hoodie/1234', 2000);
+    const updated = { ...multiItem, ...patch };
+    expect(updated.origin).toBe('https://www.myntra.com');
+    expect(updated.productGroupKey).toBe(buildProductGroupKey('https://www.myntra.com', 'https://www.myntra.com/hoodie/1234'));
+    expect(updated.variants?.map((v) => v.sku)).toEqual([null, null]);
+    expect(getItemLineTotalMinor(updated)).toBe(299800);
+    expect(updated.mrpMinor).toBe(249900);
+    expect(updated.alternateOffers).toEqual([]);
+
+    // Currency change clears incompatible MRP
+    const usdPatch = buildOfferSwitchPatch(
+      multiItem,
+      { ...multiItem.alternateOffers[0]!, currency: 'USD', priceMinor: 1800, savingsMinor: null },
+      'https://example.com',
+      'https://example.com/hoodie',
+      2000,
+    );
+    expect(usdPatch.mrpMinor).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import type { AlternateOffer, CartItemRecord, MatchStatus, OneBagSettings } from '../schema.ts';
-import { buildItemFingerprint, safeHttpUrl } from '../schema.ts';
-import { buildProductGroupKey } from '../insights/index.ts';
+import { safeHttpUrl } from '../schema.ts';
+import { buildItemFingerprint, buildProductGroupKey } from '../insights/index.ts';
 import { computeUnitPriceMinor, formatUnitSize, parseUnitSize, sizesMatch, totalUnits } from '../extractors/unitSize.ts';
 import { parsePrice } from '../extractors/price.ts';
 
