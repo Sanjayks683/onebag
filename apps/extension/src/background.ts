@@ -45,6 +45,31 @@ async function fetchLogoAsDataUrl(urls: string[], pageOrigin: string): Promise<s
   return null;
 }
 
+/**
+ * Fetch the exact product image from the brand's CDN at capture time and cache it locally
+ * so hotlink checks or expiring signed CDN URLs never break thumbnails inside OneBag.
+ */
+async function cacheProductImageAsDataUrl(imageUrl: string | null | undefined): Promise<string | null> {
+  if (!imageUrl) return null;
+  if (imageUrl.startsWith('data:image/')) return imageUrl;
+  try {
+    const res = await fetch(imageUrl, { credentials: 'omit' });
+    if (!res.ok) return imageUrl;
+    const blob = await res.blob();
+    if (!blob.type.startsWith('image/') || blob.size < 200 || blob.size > 1500 * 1024) {
+      return imageUrl;
+    }
+    return await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : imageUrl);
+      reader.onerror = () => resolve(imageUrl);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return imageUrl;
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'ONEBAG_CAPTURE_ITEM') {
     const payload = msg.payload as {
@@ -57,22 +82,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     };
     (async () => {
       try {
+        const settings = await getSettings();
         const urlList = Array.isArray(payload.logoUrls)
           ? payload.logoUrls
           : payload.logoUrl
             ? [payload.logoUrl]
             : [];
-        const logoDataUrl = await fetchLogoAsDataUrl(urlList, payload.candidate.origin);
-        const [{ item }, settings] = await Promise.all([
-          upsertCapturedProduct({
-            candidate: payload.candidate,
-            storeName: payload.storeName,
-            logoDataUrl,
-            platform: payload.platform,
-            cartUrl: payload.cartUrl,
-          }),
-          getSettings(),
+        const [logoDataUrl, cachedImageUrl] = await Promise.all([
+          fetchLogoAsDataUrl(urlList, payload.candidate.origin),
+          settings.cacheThumbnails ? cacheProductImageAsDataUrl(payload.candidate.imageUrl) : Promise.resolve(payload.candidate.imageUrl ?? null),
         ]);
+        const { item } = await upsertCapturedProduct({
+          candidate: { ...payload.candidate, imageUrl: cachedImageUrl },
+          storeName: payload.storeName,
+          logoDataUrl,
+          platform: payload.platform,
+          cartUrl: payload.cartUrl,
+        });
         sendResponse({ ok: true, itemId: item.id, title: item.title, showToast: settings.showCaptureToast });
       } catch (err) {
         sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Capture failed' });

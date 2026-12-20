@@ -8,6 +8,7 @@ import {
   mergeCandidates,
   parseNetworkCartEvent,
   passesProximityGuard,
+  pickLargestFromSrcset,
 } from '@onebag/core';
 
 describe('multi-tier extractors and adapters', () => {
@@ -118,5 +119,30 @@ describe('multi-tier extractors and adapters', () => {
     const og = extractFromOpenGraph(document, 'https://store.example/p/linen-shirt');
     const merged = mergeCandidates([dom, ...(og ? [og] : [])]);
     expect(merged?.priceMinor).toBe(199000);
+  });
+
+  it('picks the highest-resolution real product photo from srcset and zoom attributes', () => {
+    expect(
+      pickLargestFromSrcset('https://cdn.example/s-200.jpg 200w, https://cdn.example/s-1200.jpg 1200w, https://cdn.example/s-600.jpg 600w'),
+    ).toEqual({ url: 'https://cdn.example/s-1200.jpg', width: 1200 });
+
+    document.body.innerHTML = `
+      <main>
+        <img src="https://cdn.example/logo.png" width="120" height="40" alt="Store logo" />
+        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="placeholder" />
+        <div class="product-gallery">
+          <img
+            src="https://cdn.example/thumb-100.jpg"
+            srcset="https://cdn.example/small-300.jpg 300w, https://cdn.example/hero-1080.jpg 1080w"
+            data-zoom-image="https://cdn.example/exact-zoom-1600.jpg"
+            alt="Heavyweight Cotton Jacket"
+          />
+        </div>
+        <h1>Heavyweight Cotton Jacket</h1>
+        <span class="price">₹4,990</span>
+      </main>
+    `;
+    const dom = extractFromDom(document, 'https://store.example/p/jacket');
+    expect(dom.imageUrl).toBe('https://cdn.example/exact-zoom-1600.jpg');
   });
 });

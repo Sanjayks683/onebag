@@ -173,26 +173,54 @@ export function extractFromDom(
     }
   }
 
-  // Image
-  const imgs = Array.from(scope.querySelectorAll('img'));
-  let bestImg: string | null = null;
-  let bestScore = 0;
-  for (const img of imgs.slice(0, 25)) {
-    const src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
-    if (!src || src.startsWith('data:image/svg')) continue;
-    const w = img.naturalWidth || Number(img.getAttribute('width')) || 0;
-    const h = img.naturalHeight || Number(img.getAttribute('height')) || 0;
-    const alt = img.getAttribute('alt') ?? '';
-    let score = 0;
-    if (w >= 200 || h >= 200) score += 40;
-    if (w > 0 && h >= w * 0.9) score += 15; // Portrait fashion photo bonus
-    if (title && alt && alt.toLowerCase().includes(title.toLowerCase().slice(0, 12))) score += 30;
-    if (/logo|icon|badge|sprite|payment|banner/i.test(`${src} ${alt}`)) score -= 60;
-    if (score > bestScore) {
-      bestScore = score;
-      bestImg = resolveUrl(src, origin);
+  // Image — pick highest-res real product photo (supports srcset, picture>source, data-zoom-image, lazy attrs)
+  const imgCandidates: Array<{ url: string; score: number }> = [];
+  const pictureSources = Array.from(scope.querySelectorAll('picture source[srcset]'));
+  for (const source of pictureSources.slice(0, 12)) {
+    const best = pickLargestFromSrcset(source.getAttribute('srcset'));
+    const resolved = best ? resolveUrl(best.url, origin) : null;
+    if (resolved && !/logo|icon|badge|sprite|payment|avatar|placeholder|lqip/i.test(resolved)) {
+      imgCandidates.push({ url: resolved, score: 42 + Math.min(best?.width ?? 0, 1200) / 30 });
     }
   }
+
+  const imgs = Array.from(scope.querySelectorAll('img'));
+  for (const img of imgs.slice(0, 30)) {
+    const srcsetBest = pickLargestFromSrcset(img.getAttribute('srcset') || img.getAttribute('data-srcset'));
+    const rawSrc =
+      img.getAttribute('data-zoom-image') ||
+      img.getAttribute('data-large_image') ||
+      img.getAttribute('data-original') ||
+      srcsetBest?.url ||
+      img.currentSrc ||
+      img.getAttribute('src') ||
+      img.getAttribute('data-src') ||
+      '';
+    if (!rawSrc || rawSrc.startsWith('data:image/svg') || /^data:image\/gif/i.test(rawSrc)) continue;
+    const alt = img.getAttribute('alt') ?? '';
+    if (/logo|icon|badge|sprite|payment|avatar|banner|trust|seal|star|placeholder|lqip/i.test(`${rawSrc} ${alt}`)) {
+      continue;
+    }
+    const w = srcsetBest?.width || img.naturalWidth || Number(img.getAttribute('width')) || 0;
+    const h = img.naturalHeight || Number(img.getAttribute('height')) || 0;
+    if (w > 0 && w < 80 && h > 0 && h < 80) continue;
+
+    let score = 0;
+    if (w >= 400 || h >= 400) score += 55;
+    else if (w >= 180 || h >= 180) score += 38;
+    else score += 15;
+    if (w > 0 && h >= w * 0.85) score += 15; // Portrait / square fashion product photo
+    if (title && alt && alt.toLowerCase().includes(title.toLowerCase().slice(0, 12))) score += 35;
+    if (img.getAttribute('data-zoom-image') || img.getAttribute('data-large_image')) score += 25;
+    if (img.closest('[class*="gallery" i], [class*="carousel" i], [class*="product-media" i], [class*="product-image" i]')) {
+      score += 20;
+    }
+    const resolved = resolveUrl(rawSrc, origin);
+    if (resolved) imgCandidates.push({ url: resolved, score });
+  }
+
+  imgCandidates.sort((a, b) => b.score - a.score);
+  const bestImg = imgCandidates[0]?.url ?? null;
 
   const quantityInput = scope.querySelector('input[name*="qty" i], input[name*="quantity" i]') as HTMLInputElement | null;
   const qtyVal = quantityInput ? parseInt(quantityInput.value, 10) : 1;
@@ -216,6 +244,24 @@ export function extractFromDom(
     source: 'dom',
     confidence: priceMinor && title ? 0.68 : 0.45,
   };
+}
+
+export function pickLargestFromSrcset(srcset: string | null | undefined): { url: string; width: number } | null {
+  if (!srcset) return null;
+  let best: { url: string; width: number } | null = null;
+  for (const part of srcset.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const pieces = trimmed.split(/\s+/);
+    const url = pieces[0];
+    if (!url || url.startsWith('data:')) continue;
+    const desc = pieces[1] ?? '';
+    const wMatch = desc.match(/^(\d+)w$/i);
+    const xMatch = desc.match(/^(\d+(?:\.\d+)?)x$/i);
+    const width = wMatch ? Number(wMatch[1]) : xMatch ? Number(xMatch[1]) * 400 : 100;
+    if (!best || width > best.width) best = { url, width };
+  }
+  return best;
 }
 
 export function extractSpecsAndInci(doc: Document): { specsText: string | null; ingredientsRaw: string | null } {
