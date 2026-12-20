@@ -324,6 +324,14 @@ describe('security, XSS hardening, malformed inputs, and stress tests', () => {
       }).category,
     ).toBe('accessories');
 
+    // Footwear / sneaker-drop silhouettes caught in the 22-site shoe stress test
+    expect(categorizeProduct({ title: 'Chuck Taylor All Star Throwback Distressed Studs', productUrl: 'https://converse.in/products/chuck' }).category).toBe('footwear');
+    expect(categorizeProduct({ title: 'JORDAN | AIR JORDAN 4 RETRO { BLACK/WHITE }', productUrl: 'https://www.superkicks.in/products/aj4' }).category).toBe('footwear');
+    expect(categorizeProduct({ title: 'Arizona BS Mixed Synthetics Indigo Blue', productUrl: 'https://www.birkenstock.in/products/arizona' }).category).toBe('footwear');
+    expect(categorizeProduct({ title: "Men's Dasher NZ - Blizzard", productUrl: 'https://www.allbirds.com/products/dasher' }).category).toBe('footwear');
+    expect(categorizeProduct({ title: 'Tech Tabi Sky', productUrl: 'https://thaely.com/products/tech-tabi-sky' }).category).toBe('footwear');
+    expect(detectActives('8% AHA + 2% BHA Toner. Ingredients: Aqua, Glycolic Acid, Salicylic Acid. Always follow with sunscreen SPF 30+ in the morning.')).not.toContain('spf');
+
     // 4. mergeCandidates preserves JSON-LD USD over currency-less Shopify network payload & rejects bad MRP
     const merged = mergeCandidates([
       {

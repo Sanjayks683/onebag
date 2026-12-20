@@ -96,7 +96,7 @@ export function scoreLifestyleStore(signals: SiteSignals): SiteClassification {
 const CATEGORY_RULES: Array<{ category: CategoryId; re: RegExp }> = [
   {
     category: 'footwear',
-    re: /\b(sneakers?|running\s+shoes?|shoes?|boots?|loafers?|heels?|sandals?|slides?|mules?|flats?|oxford\s+(?:shoes?|brogues?|flats?|boots?)|derby\s+shoes?|brogues?|trainers?|juttis?|slippers?|chappals?|kolhapuris?|mojris?|clogs?|espadrilles?|wedges?|stilettos?|pumps?|flip[- ]?flops?|footwear)\b/i,
+    re: /\b(sneakers?|running\s+shoes?|shoes?|boots?|loafers?|heels?|sandals?|slides?|mules?|flats?|slingbacks?|oxford\s+(?:shoes?|brogues?|flats?|boots?)|derby\s+shoes?|brogues?|trainers?|juttis?|slippers?|chappals?|kolhapuris?|mojris?|clogs?|espadrilles?|wedges?|stilettos?|pumps?|flip[- ]?flops?|air\s+jordan|jordan\s+\d+|air\s+max|air\s+force|dunks?|yeezy|chuck\s+taylor|all\s+star|tabi|samba|gazelle|stan\s+smith|superstar|ultraboost|old\s+skool|sk8[- ]?hi|slip[- ]?ons?|footwear)\b/i,
   },
   {
     category: 'makeup',
@@ -152,6 +152,9 @@ const SUBCATEGORY_PATTERNS: Array<{ sub: string; re: RegExp; step?: ItemAttribut
   { sub: 'Eau de Parfum', re: /\b(edp|eau\s+de\s+parfum|perfume)\b/i },
 ];
 
+const FOOTWEAR_ONLY_HOST_RE =
+  /(?:^|\.)(?:birkenstock|allbirds|thaely|wearcomet|gullylabs|neemans|seventen|solethreads|campusshoes|redtape|bata|metroshoes|mochishoes|crocs|veja-store|drmartens|converse|superkicks|vegnonveg|woodlandworldwide|flatheads|hoka|on\.com|newbalance|asics|skechers|clarks|timberland|salomon)\b/i;
+
 export function categorizeProduct(input: {
   title: string;
   schemaCategory?: string | null;
@@ -173,9 +176,19 @@ export function categorizeProduct(input: {
     return null;
   };
 
-  // Prioritize title -> URL slug -> schemaCategory/breadcrumbs (avoids noisy site breadcrumbs like Nobero!)
+  let hostMatch = false;
+  try {
+    if (input.productUrl) hostMatch = FOOTWEAR_ONLY_HOST_RE.test(new URL(input.productUrl).hostname);
+  } catch {
+    hostMatch = false;
+  }
+
+  // Prioritize title -> URL slug -> schemaCategory/breadcrumbs -> footwear-brand host fallback
   const category: CategoryId =
-    matchCategory(input.title) ?? matchCategory(slugText) ?? matchCategory(fallbackContext) ?? 'other';
+    matchCategory(input.title) ??
+    matchCategory(slugText) ??
+    matchCategory(fallbackContext) ??
+    (hostMatch && !/gift[-_ ]?card|sock|lace|cleaner|bag|cap|tee|hoodie|shirt/i.test(input.title) ? 'footwear' : 'other');
 
   let subCategory: string | null = null;
   let routineStep: ItemAttributes['routineStep'];

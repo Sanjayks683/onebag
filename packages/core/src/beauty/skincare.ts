@@ -38,10 +38,20 @@ const ACTIVE_PATTERNS: Array<{ key: ActiveKey; re: RegExp }> = [
   { key: 'spf', re: /\b(spf\s*\d+|sunscreen|uv\s*defender|zinc\s*oxide|avobenzone)\b/i },
 ];
 
+const UV_FILTER_INCI_RE =
+  /\b(zinc\s*oxide|titanium\s*dioxide|avobenzone|octinoxate|octisalate|octocrylene|homosalate|ethylhexyl\s*methoxycinnamate|tinosorb|uvinul|bemotrizinol|bisoctrizole)\b/i;
+
 export function detectActives(text: string | null | undefined): ActiveKey[] {
   if (!text) return [];
   const found: ActiveKey[] = [];
   for (const p of ACTIVE_PATTERNS) {
+    if (p.key === 'spf') {
+      // Only tag SPF from explicit UV-filter ingredient names or short title-level SPF/Sunscreen claims
+      if (UV_FILTER_INCI_RE.test(text) || (text.length <= 120 && p.re.test(text))) {
+        found.push(p.key);
+      }
+      continue;
+    }
     if (p.re.test(text)) found.push(p.key);
   }
   return found;
