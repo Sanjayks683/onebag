@@ -692,5 +692,9 @@ describe('security, XSS hardening, malformed inputs, and stress tests', () => {
     expect(extracted.brand).toBe('Minimalist');
     expect(extracted.variantLabel).toBe('30 ml');
     expect(extractSelectedVariant(document)).toBe('30 ml');
+
+    // Also strip colon-less whitespace-separated "Brand        Minimalist" prefix
+    document.body.innerHTML = `<span id="productTitle">Minimalist Serum</span><span class="brand">Brand        Minimalist</span><span>₹445</span>`;
+    expect(extractFromDom(document, 'https://www.amazon.in/dp/B08F9MF314').brand).toBe('Minimalist');
   });
 });

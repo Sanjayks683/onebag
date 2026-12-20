@@ -301,7 +301,13 @@ export function extractFromDom(
   const { specsText, ingredientsRaw } = card ? { specsText: null, ingredientsRaw: null } : extractSpecsAndInci(doc);
 
   const rawBrand = scope.querySelector('[class*="brand" i], [itemprop="brand"]')?.textContent?.trim() ?? null;
-  const cleanBrand = rawBrand ? rawBrand.replace(/^(?:brand\s*:\s*|visit\s+the\s+)/i, '').replace(/\s+store$/i, '').trim() || null : null;
+  const cleanBrand = rawBrand
+    ? rawBrand
+        .replace(/\s+/g, ' ')
+        .replace(/^(?:brand\s*:?\s+|visit\s+the\s+)/i, '')
+        .replace(/\s+store$/i, '')
+        .trim() || null
+    : null;
 
   return {
     origin,
