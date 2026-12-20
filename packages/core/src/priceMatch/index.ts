@@ -1,5 +1,6 @@
 import type { AlternateOffer, CartItemRecord, MatchStatus, OneBagSettings } from '../schema.ts';
-import { safeHttpUrl } from '../schema.ts';
+import { buildItemFingerprint, safeHttpUrl } from '../schema.ts';
+import { buildProductGroupKey } from '../insights/index.ts';
 import { computeUnitPriceMinor, formatUnitSize, parseUnitSize, sizesMatch, totalUnits } from '../extractors/unitSize.ts';
 import { parsePrice } from '../extractors/price.ts';
 
@@ -273,6 +274,44 @@ export async function runPriceMatch(
       }));
   }
   return [];
+}
+
+/**
+ * Compute a consistent item update when switching a product (including multi-size lines)
+ * to a verified cheaper offer on another store.
+ */
+export function buildOfferSwitchPatch(
+  item: CartItemRecord,
+  offer: AlternateOffer,
+  nextOrigin: string,
+  safeOfferUrl: string,
+  now = Date.now(),
+): Partial<CartItemRecord> {
+  const nextPrice = Math.max(0, Math.round(offer.priceMinor));
+  const nextCurrency = offer.currency.toUpperCase();
+  const nextGroupKey = buildProductGroupKey(nextOrigin, safeOfferUrl);
+  const nextFingerprint = buildItemFingerprint(nextOrigin, safeOfferUrl, item.variantLabel, null);
+  const nextVariants =
+    item.variants && item.variants.length > 0
+      ? item.variants.map((v) => ({
+          ...v,
+          priceMinor: nextPrice,
+          sku: null,
+        }))
+      : undefined;
+
+  return {
+    origin: nextOrigin,
+    productUrl: safeOfferUrl,
+    productGroupKey: nextGroupKey,
+    fingerprint: nextFingerprint,
+    priceMinor: nextPrice,
+    mrpMinor: item.mrpMinor && item.currency.toUpperCase() === nextCurrency && item.mrpMinor > nextPrice ? item.mrpMinor : null,
+    currency: nextCurrency,
+    variants: nextVariants,
+    alternateOffers: item.alternateOffers.filter((o) => o.url !== offer.url),
+    updatedAt: now,
+  };
 }
 
 function safeHost(url: string): string {

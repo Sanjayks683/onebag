@@ -4,10 +4,11 @@ import {
   markStorePurchasedOnThankYou,
   reconcileStoreCartSnapshot,
   removeFromStoreCart,
+  undoCapturedItem,
   updateExtensionBadge,
-  updateItemVariantQty,
   updateStoreCartItemQty,
   upsertCapturedProduct,
+  type CaptureUndoInfo,
 } from './db.ts';
 import { buildDirectStoreIconCandidates, type CartItemRecord, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
 
@@ -137,19 +138,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  if (msg?.type === 'ONEBAG_CACHE_IMAGE' && typeof msg.imageUrl === 'string') {
+    (async () => {
+      const settings = await getSettings();
+      const cachedUrl = settings.cacheThumbnails ? await cacheProductImageAsDataUrl(msg.imageUrl) : msg.imageUrl;
+      sendResponse({ ok: true, imageUrl: cachedUrl });
+    })();
+    return true;
+  }
+
   if (msg?.type === 'ONEBAG_UNDO_ITEM' && typeof msg.itemId === 'string') {
     (async () => {
-      const undo = msg.undo as { mode?: string; variantLabel?: string; previousQty?: number } | undefined;
-      if (undo?.mode === 'remove-variant' && undo.variantLabel) {
-        await updateItemVariantQty(msg.itemId, undo.variantLabel, 0);
-      } else if (undo?.mode === 'decrement-variant' && undo.variantLabel && typeof undo.previousQty === 'number') {
-        await updateItemVariantQty(msg.itemId, undo.variantLabel, undo.previousQty);
-      } else if (msg.merged && typeof msg.previousQty === 'number' && msg.previousQty >= 1) {
-        await db.items.update(msg.itemId, { quantity: msg.previousQty, updatedAt: Date.now() });
-      } else {
-        await db.items.delete(msg.itemId);
-      }
-      await updateExtensionBadge();
+      await undoCapturedItem(
+        msg.itemId,
+        msg.undo as CaptureUndoInfo | undefined,
+        Boolean(msg.merged),
+        typeof msg.previousQty === 'number' ? msg.previousQty : undefined,
+      );
       sendResponse({ ok: true });
     })();
     return true;

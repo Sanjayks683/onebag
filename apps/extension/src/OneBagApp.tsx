@@ -5,6 +5,7 @@ import {
   DEPARTMENT_META,
   DEPARTMENT_ORDER,
   analyzeSkincareBag,
+  buildOfferSwitchPatch,
   convertMinor,
   detectActives,
   detectOverlaps,
@@ -54,6 +55,7 @@ import {
   loadSampleBag,
   notifySync,
   saveSettings,
+  undoCapturedItem,
   updateExtensionBadge,
   updateItemVariantQty,
   upsertCapturedProduct,
@@ -500,9 +502,24 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         setAddOpen(true);
         return;
       }
+      const rawCandidate = res.candidate as Parameters<typeof upsertCapturedProduct>[0]['candidate'];
+      let cachedImageUrl = rawCandidate.imageUrl ?? null;
+      if (cachedImageUrl && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        try {
+          const imgRes = await new Promise<{ imageUrl?: string | null } | undefined>((resolve) => {
+            chrome.runtime.sendMessage({ type: 'ONEBAG_CACHE_IMAGE', imageUrl: cachedImageUrl }, (r) => {
+              if (chrome.runtime.lastError) resolve(undefined);
+              else resolve(r);
+            });
+          });
+          if (imgRes?.imageUrl) cachedImageUrl = imgRes.imageUrl;
+        } catch {
+          // Keep original URL if caching fails
+        }
+      }
       const logoDataUrl = await resolveLiveLogoForOrigin(res.candidate.origin, res.logoUrls);
-      await upsertCapturedProduct({
-        candidate: res.candidate as Parameters<typeof upsertCapturedProduct>[0]['candidate'],
+      const captured = await upsertCapturedProduct({
+        candidate: { ...rawCandidate, imageUrl: cachedImageUrl },
         storeName: res.storeName,
         logoDataUrl,
         platform: res.platform,
@@ -510,7 +527,15 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       });
       setToast({
         message: `Added ${res.candidate.title.slice(0, 28)}`,
-        restore: async () => {},
+        restore: async () => {
+          if (captured.previousItemSnapshot) {
+            await db.items.put(captured.previousItemSnapshot);
+            notifySync();
+            await updateExtensionBadge();
+          } else {
+            await undoCapturedItem(captured.item.id, captured.undo, captured.merged, captured.previousQty);
+          }
+        },
       });
     } catch {
       setAddOpen(true);
@@ -528,6 +553,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const handleApplyOffer = async (itemId: string, offer: AlternateOffer) => {
+    if (!Number.isFinite(offer.priceMinor) || offer.priceMinor <= 0) return;
     const snapshot = await db.items.get(itemId);
     if (!snapshot) return;
     const safeOfferUrl = safeHttpUrl(offer.url);
@@ -538,26 +564,23 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     } catch {
       return;
     }
-    const storeName = offer.merchant || domainToDisplayName(nextOrigin);
-    const liveLogo = await resolveLiveLogoForOrigin(nextOrigin);
+    const existingStore = await db.stores.get(nextOrigin);
+    const storeName = offer.merchant || existingStore?.displayName || domainToDisplayName(nextOrigin);
+    const liveLogo = existingStore?.logoDataUrl || (await resolveLiveLogoForOrigin(nextOrigin));
     await db.stores.put({
       origin: nextOrigin,
       displayName: storeName,
       logoDataUrl: liveLogo,
-      monogramColor: pickMonogramColor(nextOrigin),
-      platform: 'custom',
-      syncMode: 'capture-only',
-      cartUrl: nextOrigin,
+      monogramColor: existingStore?.monogramColor || pickMonogramColor(nextOrigin),
+      platform: existingStore?.platform || 'custom',
+      syncMode: existingStore?.syncMode || 'capture-only',
+      cartUrl: existingStore?.cartUrl || safeHttpUrl(`${nextOrigin}/cart`) || nextOrigin,
+      allowlisted: existingStore?.allowlisted,
+      ignored: existingStore?.ignored,
       updatedAt: Date.now(),
     });
-    await db.items.update(itemId, {
-      origin: nextOrigin,
-      productUrl: safeOfferUrl,
-      priceMinor: offer.priceMinor,
-      currency: offer.currency,
-      alternateOffers: snapshot.alternateOffers.filter((o) => o.url !== offer.url),
-      updatedAt: Date.now(),
-    });
+    const patch = buildOfferSwitchPatch(snapshot, offer, nextOrigin, safeOfferUrl);
+    await db.items.update(itemId, patch);
     notifySync();
     await updateExtensionBadge();
     setToast({

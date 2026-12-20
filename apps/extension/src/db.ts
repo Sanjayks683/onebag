@@ -70,6 +70,7 @@ export interface CaptureUndoInfo {
   mode: 'delete' | 'decrement-variant' | 'remove-variant';
   variantLabel?: string;
   previousQty?: number;
+  previousPriceMinor?: number;
 }
 
 export async function upsertCapturedProduct(payload: {
@@ -78,7 +79,13 @@ export async function upsertCapturedProduct(payload: {
   logoDataUrl?: string | null;
   platform?: PlatformKind;
   cartUrl?: string | null;
-}): Promise<{ item: CartItemRecord; merged: boolean; previousQty: number; undo: CaptureUndoInfo }> {
+}): Promise<{
+  item: CartItemRecord;
+  merged: boolean;
+  previousQty: number;
+  undo: CaptureUndoInfo;
+  previousItemSnapshot?: CartItemRecord;
+}> {
   const settings = await getSettings();
   const c = payload.candidate;
   const now = Date.now();
@@ -132,6 +139,7 @@ export async function upsertCapturedProduct(payload: {
   });
 
   if (existing) {
+    const previousItemSnapshot = structuredClone(existing);
     const previousQty = existing.quantity;
     const existingVariants: ItemVariantLine[] =
       existing.variants && existing.variants.length > 0
@@ -152,12 +160,18 @@ export async function upsertCapturedProduct(payload: {
     let undo: CaptureUndoInfo;
     if (matchIdx >= 0) {
       const prevVQty = existingVariants[matchIdx]!.quantity;
+      const prevVPrice = existingVariants[matchIdx]!.priceMinor;
       existingVariants[matchIdx] = {
         ...existingVariants[matchIdx]!,
         quantity: Math.min(99, prevVQty + addQty),
-        priceMinor: clampedPriceMinor > 0 ? clampedPriceMinor : existingVariants[matchIdx]!.priceMinor,
+        priceMinor: clampedPriceMinor > 0 ? clampedPriceMinor : prevVPrice,
       };
-      undo = { mode: 'decrement-variant', variantLabel: existingVariants[matchIdx]!.label, previousQty: prevVQty };
+      undo = {
+        mode: 'decrement-variant',
+        variantLabel: existingVariants[matchIdx]!.label,
+        previousQty: prevVQty,
+        previousPriceMinor: prevVPrice,
+      };
     } else {
       existingVariants.push({
         label: variantText,
@@ -192,7 +206,7 @@ export async function upsertCapturedProduct(payload: {
     });
     notifySync();
     await updateExtensionBadge();
-    return { item: updated, merged: true, previousQty, undo };
+    return { item: updated, merged: true, previousQty, undo, previousItemSnapshot };
   }
 
   const title = resolvedTitle;
@@ -262,6 +276,51 @@ export async function upsertCapturedProduct(payload: {
   notifySync();
   await updateExtensionBadge();
   return { item: record, merged: false, previousQty: 0, undo: { mode: 'delete' } };
+}
+
+/** Revert a single capture toast action using soft-delete tombstones and prior variant price/qty. */
+export async function undoCapturedItem(
+  itemId: string,
+  undo?: CaptureUndoInfo,
+  merged = false,
+  previousQty?: number,
+): Promise<void> {
+  const now = Date.now();
+  if (undo?.mode === 'remove-variant' && undo.variantLabel) {
+    await updateItemVariantQty(itemId, undo.variantLabel, 0);
+  } else if (undo?.mode === 'decrement-variant' && undo.variantLabel && typeof undo.previousQty === 'number') {
+    const item = await db.items.get(itemId);
+    if (item && item.variants && item.variants.length > 0) {
+      const vKey = undo.variantLabel.toLowerCase().replace(/\s+/g, ' ').trim();
+      const nextVariants = item.variants.map((v) =>
+        v.label.toLowerCase().replace(/\s+/g, ' ').trim() === vKey
+          ? {
+              ...v,
+              quantity: Math.min(99, Math.max(1, Math.round(undo.previousQty!))),
+              priceMinor:
+                typeof undo.previousPriceMinor === 'number' && undo.previousPriceMinor > 0
+                  ? Math.round(undo.previousPriceMinor)
+                  : v.priceMinor,
+            }
+          : { ...v },
+      );
+      await db.items.update(itemId, {
+        variants: nextVariants,
+        variantLabel: formatVariantSummary(nextVariants),
+        quantity: nextVariants.reduce((s, v) => s + v.quantity, 0),
+        priceMinor: nextVariants[0]!.priceMinor,
+        updatedAt: now,
+      });
+    } else {
+      await updateItemVariantQty(itemId, undo.variantLabel, undo.previousQty);
+    }
+  } else if (merged && typeof previousQty === 'number' && previousQty >= 1) {
+    await db.items.update(itemId, { quantity: Math.min(99, Math.round(previousQty)), updatedAt: now });
+  } else {
+    await db.items.update(itemId, { deletedAt: now, updatedAt: now });
+  }
+  notifySync();
+  await updateExtensionBadge();
 }
 
 /** Update or remove one specific size/variant inside a multi-size product card. */
