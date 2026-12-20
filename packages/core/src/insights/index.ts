@@ -83,9 +83,15 @@ export function splitVariantTitleSuffix(
 
   if (knownVariant && knownVariant.trim()) {
     const vClean = knownVariant.trim();
-    const esc = vClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const stripped = title.replace(new RegExp(`\\s[-–—/:]\\s*${esc}$`, 'i'), '').trim();
-    if (stripped.length >= 3) return { baseTitle: stripped, extractedVariant: vClean };
+    const vShort = vClean.replace(/^(?:size|colour|color|shade)\s+/i, '').trim();
+    for (const candidate of [vClean, vShort]) {
+      if (!candidate) continue;
+      const esc = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const stripped = title.replace(new RegExp(`\\s[-–—/:]\\s*${esc}$`, 'i'), '').trim();
+      if (stripped.length >= 3 && stripped !== title) {
+        return { baseTitle: stripped, extractedVariant: vClean };
+      }
+    }
   }
 
   // Match trailing size tokens like "- S", "- M", "- UK 6", "- XXXS", "- S / Black", "- 30 ml"

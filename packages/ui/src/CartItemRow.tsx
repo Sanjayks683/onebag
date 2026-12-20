@@ -98,7 +98,6 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
           <img
             src={item.imageUrl}
             alt={item.title}
-            loading="lazy"
             onError={() => setImgFailed(true)}
           />
         ) : (

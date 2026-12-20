@@ -430,10 +430,14 @@ describe('security, XSS hardening, malformed inputs, and stress tests', () => {
     const k2 = buildProductGroupKey('https://www.wearcomet.com', 'https://www.wearcomet.com/products/x-lows-sesame?variant=222&size=UK9');
     expect(k1).toBe(k2);
 
-    // Shopify trailing size suffixes split cleanly
+    // Shopify trailing size suffixes split cleanly (even when knownVariant carries "Size " prefix)
     expect(splitVariantTitleSuffix('Can Cubs Hoodie (Flock) - S')).toEqual({
       baseTitle: 'Can Cubs Hoodie (Flock)',
       extractedVariant: 'S',
+    });
+    expect(splitVariantTitleSuffix('Sweat Pullover Hoodie - XL', 'Size XL')).toEqual({
+      baseTitle: 'Sweat Pullover Hoodie',
+      extractedVariant: 'Size XL',
     });
     expect(splitVariantTitleSuffix('Gully Number 001 - Baaz Faris Black - UK 6')).toEqual({
       baseTitle: 'Gully Number 001 - Baaz Faris Black',

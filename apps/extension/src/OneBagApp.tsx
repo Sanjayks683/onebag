@@ -481,24 +481,36 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         setAddOpen(true);
         return;
       }
-      chrome.tabs.sendMessage(activeTab.id, { type: 'ONEBAG_EXTRACT_CURRENT_PAGE' }, async (res) => {
-        if (chrome.runtime.lastError || !res?.candidate?.title) {
-          setManualBanner('Opened manual entry — this tab blocked auto-read.');
-          setAddOpen(true);
-          return;
-        }
-        const logoDataUrl = await resolveLiveLogoForOrigin(res.candidate.origin, res.logoUrls);
-        await upsertCapturedProduct({
-          candidate: res.candidate,
-          storeName: res.storeName,
-          logoDataUrl,
-          platform: res.platform,
-          cartUrl: res.cartUrl,
+      const readActiveTab = (): Promise<{ candidate?: { origin: string; title?: string }; logoUrls?: string[]; storeName?: string; platform?: 'shopify' | 'woocommerce' | 'bigcommerce' | 'magento' | 'sfcc' | 'custom'; cartUrl?: string } | null> =>
+        new Promise((resolve) => {
+          chrome.tabs.sendMessage(activeTab.id!, { type: 'ONEBAG_EXTRACT_CURRENT_PAGE' }, (r) => {
+            if (chrome.runtime.lastError || !r) resolve(null);
+            else resolve(r);
+          });
         });
-        setToast({
-          message: `Added ${res.candidate.title.slice(0, 28)}`,
-          restore: async () => {},
-        });
+
+      let res = await readActiveTab();
+      // Heavy D2C sites may still be finishing document_idle injection on first click; retry once cleanly
+      if (!res) {
+        await new Promise((r) => window.setTimeout(r, 600));
+        res = await readActiveTab();
+      }
+      if (!res?.candidate?.title) {
+        setManualBanner('Opened manual entry — this tab blocked auto-read.');
+        setAddOpen(true);
+        return;
+      }
+      const logoDataUrl = await resolveLiveLogoForOrigin(res.candidate.origin, res.logoUrls);
+      await upsertCapturedProduct({
+        candidate: res.candidate as Parameters<typeof upsertCapturedProduct>[0]['candidate'],
+        storeName: res.storeName,
+        logoDataUrl,
+        platform: res.platform,
+        cartUrl: res.cartUrl,
+      });
+      setToast({
+        message: `Added ${res.candidate.title.slice(0, 28)}`,
+        restore: async () => {},
       });
     } catch {
       setAddOpen(true);

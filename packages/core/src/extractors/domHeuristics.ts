@@ -99,22 +99,42 @@ export function findCardScope(button: Element): Element | null {
   return null;
 }
 
+const VARIANT_NOISE_RE =
+  /^(go\s+to|slide|item\s+\d|image\s+\d|\d+\s*(?:of|\/)\s*\d+|pairs?\s+well|you\s+may\s+also|details?|description|reviews?|shipping|returns?|faq|ingredients?|how\s+to\s+use|benefits?|overview|features?|tabs?|menu|home|bag|cart|search|account|wishlist|close|next|prev|previous|play|pause)$/i;
+
 export function extractSelectedVariant(root: Element | Document): string | null {
   const parts: string[] = [];
   const activeSelectors = [
-    '[aria-pressed="true"]',
-    '[aria-checked="true"]',
-    '[aria-selected="true"]',
     'input[type="radio"]:checked + label',
-    '[data-selected="true"]',
     '.size-btn.selected, .swatch.selected, .variant.active, .is-selected',
+    '[aria-checked="true"]',
+    '[aria-pressed="true"]',
+    '[aria-selected="true"]',
+    '[data-selected="true"]',
   ];
   for (const sel of activeSelectors) {
     const nodes = Array.from(root.querySelectorAll(sel));
-    for (const node of nodes.slice(0, 4)) {
-      const txt = (node.getAttribute('aria-label') || node.textContent || '').trim().replace(/\s+/g, ' ');
-      if (txt && txt.length <= 28 && !parts.includes(txt) && !/tab|menu|home|bag|cart/i.test(txt)) {
-        parts.push(txt);
+    for (const node of nodes.slice(0, 6)) {
+      if (
+        node.closest(
+          'header, nav, footer, [role="tablist"], [class*="carousel" i], [class*="slider" i], [class*="dots" i], [class*="pagination" i], [class*="recommend" i], [class*="upsell" i], [class*="accordion" i]',
+        )
+      ) {
+        continue;
+      }
+      const rawTxt = (node.getAttribute('aria-label') || node.textContent || '').trim().replace(/\s+/g, ' ');
+      const cleaned = rawTxt
+        .replace(/^(?:select|choose|pick)\s+/i, '')
+        .replace(/\s+(?:color|colour|shade|size)\s*$/i, '')
+        .trim();
+      if (
+        cleaned &&
+        cleaned.length <= 28 &&
+        !VARIANT_NOISE_RE.test(cleaned) &&
+        !/^(?:go\s+to\s+item|slide\s+\d|\d+\s+of\s+\d+)/i.test(cleaned) &&
+        !parts.some((p) => p.toLowerCase() === cleaned.toLowerCase())
+      ) {
+        parts.push(cleaned);
       }
     }
     if (parts.length >= 2) break;
