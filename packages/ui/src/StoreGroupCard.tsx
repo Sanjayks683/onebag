@@ -16,6 +16,7 @@ import { CartItemRow } from './CartItemRow.tsx';
 
 interface StoreGroupCardProps {
   origin: string;
+  cardId?: string;
   store?: StoreRecord;
   items: CartItemRecord[];
   displayCurrency: CurrencyCode;
@@ -32,6 +33,7 @@ interface StoreGroupCardProps {
 
 export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
   origin,
+  cardId,
   store,
   items,
   displayCurrency,
@@ -73,7 +75,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
 
   return (
     <section
-      id={`store-card-${encodeURIComponent(origin)}`}
+      id={cardId ?? `store-card-${encodeURIComponent(origin)}`}
       className="ob-store-card ob-enter"
       aria-label={`${displayName} bag`}
       style={

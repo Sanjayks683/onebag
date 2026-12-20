@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  CATEGORY_COLORS,
   CATEGORY_META,
   convertMinor,
   formatMoney,
@@ -111,6 +112,16 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
                 size={18}
               />
             )}
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 999,
+                background: CATEGORY_COLORS[item.category],
+                flexShrink: 0,
+              }}
+              aria-hidden="true"
+            />
             <span className="ob-item-brand">{eyebrowText}</span>
           </div>
           <div className="ob-item-top">

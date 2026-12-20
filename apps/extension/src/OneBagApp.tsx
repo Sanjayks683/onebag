@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   DEFAULT_SETTINGS,
+  DEPARTMENT_META,
+  DEPARTMENT_ORDER,
   analyzeSkincareBag,
   convertMinor,
   detectActives,
@@ -10,6 +12,7 @@ import {
   fetchOpenBeautyFactsInci,
   formatMoney,
   getBestVerifiedSaving,
+  getDepartmentForCategory,
   pickMonogramColor,
   runPriceMatch,
   safeHttpUrl,
@@ -17,6 +20,7 @@ import {
   type CaptureLogEntry,
   type CartItemRecord,
   type CategoryId,
+  type DepartmentId,
   type OneBagSettings,
   type StoreRecord,
 } from '@onebag/core';
@@ -64,8 +68,42 @@ interface OneBagAppProps {
   mode: 'sidepanel' | 'dashboard';
 }
 
+const ALL_HERO_THEME = {
+  '--hero-accent': '#b4742c',
+  '--hero-deep': '#1f1b16',
+  '--hero-border': '#e3d5bf',
+  '--hero-bg': 'linear-gradient(135deg, #fbf0e3 0%, #eef5f1 56%, #fffdf9 100%)',
+} as React.CSSProperties;
+
+function getHeroTheme(dept: DepartmentId | 'all'): React.CSSProperties {
+  if (dept === 'all') return ALL_HERO_THEME;
+  const meta = DEPARTMENT_META[dept];
+  const gradMap: Record<DepartmentId, string> = {
+    wardrobe: 'linear-gradient(135deg, #fcede5 0%, #f8e3d6 52%, #fffaf6 100%)',
+    beauty: 'linear-gradient(135deg, #e5f6ee 0%, #edf6ee 52%, #fffdf8 100%)',
+    accessories: 'linear-gradient(135deg, #fdf2dc 0%, #f8e9ca 52%, #fffdf7 100%)',
+  };
+  return {
+    '--hero-accent': meta.accent,
+    '--hero-deep': meta.accentDeep,
+    '--hero-border': meta.border,
+    '--hero-bg': gradMap[dept],
+  } as React.CSSProperties;
+}
+
+function groupItemsByStore(items: CartItemRecord[]): Array<[string, CartItemRecord[]]> {
+  const map = new Map<string, CartItemRecord[]>();
+  for (const item of items) {
+    const list = map.get(item.origin) ?? [];
+    list.push(item);
+    map.set(item.origin, list);
+  }
+  return Array.from(map.entries());
+}
+
 export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const [tab, setTab] = useState<DashTab>('bag');
+  const [deptFilter, setDeptFilter] = useState<DepartmentId | 'all'>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryId | 'all'>('all');
   const [sortMode, setSortMode] = useState<SortMode>('store');
   const [search, setSearch] = useState('');
@@ -105,64 +143,100 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   }, [storesQuery]);
   const logs: CaptureLogEntry[] = logsQuery ?? [];
   const hasSampleItems = allItems.some((i) => i.isSample);
-
   const displayCurrency = localSettings.displayCurrency;
-  const overlaps = useMemo(() => detectOverlaps(inBagItems, displayCurrency), [inBagItems, displayCurrency]);
-  const conflicts = useMemo(() => analyzeSkincareBag(inBagItems), [inBagItems]);
+
+  // Partition in-bag items strictly by department (never mix Skincare with Clothes)
+  const inBagByDept = useMemo(() => {
+    const map: Record<DepartmentId, CartItemRecord[]> = {
+      wardrobe: [],
+      beauty: [],
+      accessories: [],
+    };
+    for (const i of inBagItems) map[getDepartmentForCategory(i.category)].push(i);
+    return map;
+  }, [inBagItems]);
+
+  const savedByDept = useMemo(() => {
+    const map: Record<DepartmentId, CartItemRecord[]> = {
+      wardrobe: [],
+      beauty: [],
+      accessories: [],
+    };
+    for (const i of savedItems) map[getDepartmentForCategory(i.category)].push(i);
+    return map;
+  }, [savedItems]);
+
+  const populatedDepts = useMemo(
+    () => DEPARTMENT_ORDER.filter((d) => inBagByDept[d].length > 0),
+    [inBagByDept],
+  );
+
+  const effectiveDept: DepartmentId | 'all' =
+    deptFilter !== 'all' && inBagByDept[deptFilter].length === 0 ? 'all' : deptFilter;
+
+  const deptItems = useMemo(
+    () => (effectiveDept === 'all' ? inBagItems : inBagByDept[effectiveDept]),
+    [effectiveDept, inBagItems, inBagByDept],
+  );
+
+  // Domain-scoped intelligence (Beauty alerts ONLY touch Beauty items; overlaps ONLY touch Wardrobe)
+  const beautyConflicts = useMemo(() => analyzeSkincareBag(inBagByDept.beauty), [inBagByDept.beauty]);
   const conflictItemIds = useMemo(() => {
     const set = new Set<string>();
-    for (const c of conflicts) {
+    for (const c of beautyConflicts) {
       if (c.severity === 'high' || c.severity === 'caution') {
         for (const id of c.itemIds) set.add(id);
       }
     }
     return set;
-  }, [conflicts]);
+  }, [beautyConflicts]);
+  const wardrobeOverlaps = useMemo(
+    () => detectOverlaps(inBagByDept.wardrobe, displayCurrency),
+    [inBagByDept.wardrobe, displayCurrency],
+  );
 
-  const categoryCounts = useMemo(() => {
+  const deptCategoryCounts = useMemo(() => {
     const counts: Partial<Record<CategoryId, number>> = {};
-    for (const i of inBagItems) counts[i.category] = (counts[i.category] ?? 0) + i.quantity;
+    for (const i of deptItems) counts[i.category] = (counts[i.category] ?? 0) + i.quantity;
     return counts;
-  }, [inBagItems]);
+  }, [deptItems]);
+
+  const sortItems = (list: CartItemRecord[]): CartItemRecord[] => {
+    if (sortMode === 'price-desc') {
+      return [...list].sort(
+        (a, b) =>
+          convertMinor(b.priceMinor * b.quantity, b.currency, displayCurrency) -
+          convertMinor(a.priceMinor * a.quantity, a.currency, displayCurrency),
+      );
+    }
+    if (sortMode === 'price-asc') {
+      return [...list].sort(
+        (a, b) =>
+          convertMinor(a.priceMinor * a.quantity, a.currency, displayCurrency) -
+          convertMinor(b.priceMinor * b.quantity, b.currency, displayCurrency),
+      );
+    }
+    if (sortMode === 'recent') {
+      return [...list].sort((a, b) => b.createdAt - a.createdAt);
+    }
+    return list;
+  };
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    let list = inBagItems.filter((i) => {
+    const list = deptItems.filter((i) => {
       if (categoryFilter !== 'all' && i.category !== categoryFilter) return false;
       if (q && !`${i.title} ${i.brand ?? ''} ${i.variantLabel ?? ''} ${i.origin}`.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-    if (sortMode === 'price-desc') {
-      list = [...list].sort(
-        (a, b) =>
-          convertMinor(b.priceMinor * b.quantity, b.currency, displayCurrency) -
-          convertMinor(a.priceMinor * a.quantity, a.currency, displayCurrency),
-      );
-    } else if (sortMode === 'price-asc') {
-      list = [...list].sort(
-        (a, b) =>
-          convertMinor(a.priceMinor * a.quantity, a.currency, displayCurrency) -
-          convertMinor(b.priceMinor * b.quantity, b.currency, displayCurrency),
-      );
-    } else if (sortMode === 'recent') {
-      list = [...list].sort((a, b) => b.createdAt - a.createdAt);
-    }
-    return list;
-  }, [inBagItems, categoryFilter, search, sortMode, displayCurrency]);
+    return sortItems(list);
+  }, [deptItems, categoryFilter, search, sortMode, displayCurrency]);
 
-  const groupedByStore = useMemo(() => {
-    const map = new Map<string, CartItemRecord[]>();
-    for (const item of filteredItems) {
-      const list = map.get(item.origin) ?? [];
-      list.push(item);
-      map.set(item.origin, list);
-    }
-    return Array.from(map.entries());
-  }, [filteredItems]);
+  const filteredGroupedByStore = useMemo(() => groupItemsByStore(filteredItems), [filteredItems]);
 
-  const totalMinor = useMemo(
+  const bagTotalMinor = useMemo(
     () =>
       inBagItems.reduce(
         (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
@@ -170,22 +244,37 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       ),
     [inBagItems, displayCurrency],
   );
-  const totalUnits = useMemo(() => inBagItems.reduce((s, i) => s + i.quantity, 0), [inBagItems]);
-  const storeCount = useMemo(() => new Set(inBagItems.map((i) => i.origin)).size, [inBagItems]);
-  const verifiedSavingsMinor = useMemo(
+  const bagTotalUnits = useMemo(() => inBagItems.reduce((s, i) => s + i.quantity, 0), [inBagItems]);
+
+  const deptTotalMinor = useMemo(
     () =>
-      inBagItems.reduce((s, i) => {
+      deptItems.reduce(
+        (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+        0,
+      ),
+    [deptItems, displayCurrency],
+  );
+  const deptTotalUnits = useMemo(() => deptItems.reduce((s, i) => s + i.quantity, 0), [deptItems]);
+  const deptStoreOrigins = useMemo(() => Array.from(new Set(deptItems.map((i) => i.origin))), [deptItems]);
+  const deptSavingsMinor = useMemo(
+    () =>
+      deptItems.reduce((s, i) => {
         const best = getBestVerifiedSaving(i);
         if (!best?.savingsMinor) return s;
         return s + convertMinor(best.savingsMinor * i.quantity, best.currency, displayCurrency);
       }, 0),
-    [inBagItems, displayCurrency],
+    [deptItems, displayCurrency],
   );
 
   const inspectedItem = useMemo(
     () => allItems.find((i) => i.id === inspectItemId) ?? null,
     [allItems, inspectItemId],
   );
+
+  const selectDepartment = (next: DepartmentId | 'all') => {
+    setDeptFilter(next);
+    setCategoryFilter('all');
+  };
 
   // Mutations with honest Undo toast
   const handleQtyChange = async (id: string, nextQty: number) => {
@@ -249,8 +338,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     });
   };
 
-  const handleMarkStoreBought = async (origin: string) => {
-    const targets = inBagItems.filter((i) => i.origin === origin);
+  const handleMarkStoreBought = async (origin: string, scopedDept?: DepartmentId) => {
+    const targets = inBagItems.filter(
+      (i) => i.origin === origin && (!scopedDept || getDepartmentForCategory(i.category) === scopedDept),
+    );
     if (targets.length === 0) return;
     const ids = targets.map((i) => i.id);
     const now = Date.now();
@@ -267,8 +358,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     });
   };
 
-  const handleClearStore = async (origin: string) => {
-    const targets = inBagItems.filter((i) => i.origin === origin);
+  const handleClearStore = async (origin: string, scopedDept?: DepartmentId) => {
+    const targets = inBagItems.filter(
+      (i) => i.origin === origin && (!scopedDept || getDepartmentForCategory(i.category) === scopedDept),
+    );
     if (targets.length === 0) return;
     const ids = targets.map((i) => i.id);
     const now = Date.now();
@@ -294,7 +387,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       monogramColor: store?.monogramColor || pickMonogramColor(origin),
       platform: store?.platform || 'custom',
       syncMode: store?.syncMode || 'capture-only',
-      cartUrl: store?.cartUrl || `${origin}/cart`,
+      cartUrl: safeHttpUrl(store?.cartUrl) ?? safeHttpUrl(`${origin}/cart`),
       ignored: !store?.ignored,
       updatedAt: Date.now(),
     });
@@ -490,6 +583,129 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     }
   };
 
+  const renderDepartmentTabs = () => {
+    if (populatedDepts.length <= 1) return null;
+    return (
+      <div className="ob-dept-tabs" role="tablist" aria-label="Department sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={effectiveDept === 'all'}
+          data-active={effectiveDept === 'all' ? 'true' : 'false'}
+          className="ob-dept-tab"
+          style={
+            {
+              '--dept-accent': '#1f1b16',
+              '--dept-deep': '#1f1b16',
+              '--dept-wash': '#f1ece2',
+            } as React.CSSProperties
+          }
+          onClick={() => selectDepartment('all')}
+        >
+          All
+          <span className="ob-dept-count">{bagTotalUnits}</span>
+        </button>
+        {populatedDepts.map((deptId) => {
+          const meta = DEPARTMENT_META[deptId];
+          const count = inBagByDept[deptId].reduce((s, i) => s + i.quantity, 0);
+          return (
+            <button
+              key={deptId}
+              type="button"
+              role="tab"
+              aria-selected={effectiveDept === deptId}
+              data-active={effectiveDept === deptId ? 'true' : 'false'}
+              className="ob-dept-tab"
+              style={
+                {
+                  '--dept-accent': meta.accent,
+                  '--dept-deep': meta.accentDeep,
+                  '--dept-wash': meta.wash,
+                } as React.CSSProperties
+              }
+              onClick={() => selectDepartment(deptId)}
+            >
+              <span className="ob-dept-dot" aria-hidden="true" />
+              {meta.shortLabel}
+              <span className="ob-dept-count">{count}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderDepartmentSection = (deptId: DepartmentId, items: CartItemRecord[], compactView: boolean) => {
+    const meta = DEPARTMENT_META[deptId];
+    const groups = groupItemsByStore(items);
+    const deptSub = items.reduce(
+      (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+      0,
+    );
+    const units = items.reduce((s, i) => s + i.quantity, 0);
+    return (
+      <section
+        key={deptId}
+        id={`dept-section-${deptId}`}
+        className="ob-dept-section"
+        aria-label={`${meta.label} items`}
+        style={
+          {
+            '--dept-accent': meta.accent,
+            '--dept-deep': meta.accentDeep,
+            '--dept-wash': meta.wash,
+            '--dept-border': meta.border,
+          } as React.CSSProperties
+        }
+      >
+        {effectiveDept === 'all' && populatedDepts.length > 1 && (
+          <div className="ob-dept-divider">
+            <div className="ob-dept-divider-left">
+              <span className="ob-dept-pill-dot" aria-hidden="true" />
+              <span className="ob-dept-divider-title">{meta.label}</span>
+              <span className="ob-dept-divider-meta">
+                {units} {units === 1 ? 'item' : 'items'}
+              </span>
+            </div>
+            <div className="ob-dept-divider-right">
+              <span className="ob-tabular" style={{ fontSize: 13.5, fontWeight: 600, color: meta.accentDeep }}>
+                {formatMoney(deptSub, displayCurrency)}
+              </span>
+              <button
+                type="button"
+                className="ob-text-btn"
+                style={{ color: meta.accent }}
+                onClick={() => selectDepartment(deptId)}
+              >
+                Open tab →
+              </button>
+            </div>
+          </div>
+        )}
+
+        {groups.map(([origin, storeItems], idx) => (
+          <StoreGroupCard
+            key={`${deptId}-${origin}`}
+            cardId={`store-card-${deptId}-${encodeURIComponent(origin)}`}
+            origin={origin}
+            index={idx}
+            store={storesMap.get(origin)}
+            items={storeItems}
+            displayCurrency={displayCurrency}
+            compact={compactView}
+            conflictItemIds={deptId === 'beauty' ? conflictItemIds : new Set()}
+            onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
+            onOpenInsights={(item) => setInspectItemId(item.id)}
+            onSaveToggle={(id) => void handleSaveToggle(id)}
+            onMarkStoreBought={(o) => void handleMarkStoreBought(o, deptId)}
+            onClearStore={(o) => void handleClearStore(o, deptId)}
+            onIgnoreStore={(o) => void handleIgnoreStore(o)}
+          />
+        ))}
+      </section>
+    );
+  };
+
   const isCompact = mode === 'sidepanel';
 
   // Sidepanel Mode (Chrome MV3 persistent panel)
@@ -543,52 +759,32 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             />
           ) : (
             <>
-              <CategoryBar
-                counts={categoryCounts}
-                totalCount={totalUnits}
-                selected={categoryFilter}
-                onSelect={setCategoryFilter}
-              />
+              {renderDepartmentTabs()}
 
               <BudgetMeter
-                totalMinor={totalMinor}
+                totalMinor={bagTotalMinor}
                 budgetMinor={localSettings.monthlyBudgetMinor}
                 currency={displayCurrency}
                 onTrimClick={openFullDashboard}
               />
 
-              {groupedByStore.map(([origin, storeItems], idx) => (
-                <StoreGroupCard
-                  key={origin}
-                  origin={origin}
-                  index={idx}
-                  store={storesMap.get(origin)}
-                  items={storeItems}
-                  displayCurrency={displayCurrency}
-                  compact
-                  conflictItemIds={conflictItemIds}
-                  onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
-                  onOpenInsights={(item) => setInspectItemId(item.id)}
-                  onSaveToggle={(id) => void handleSaveToggle(id)}
-                  onMarkStoreBought={(o) => void handleMarkStoreBought(o)}
-                  onClearStore={(o) => void handleClearStore(o)}
-                  onIgnoreStore={(o) => void handleIgnoreStore(o)}
-                />
-              ))}
+              {effectiveDept === 'all'
+                ? populatedDepts.map((d) => renderDepartmentSection(d, inBagByDept[d], true))
+                : renderDepartmentSection(effectiveDept, filteredItems, true)}
 
-              {conflicts.some((c) => c.severity === 'high') && (
+              {effectiveDept === 'beauty' && beautyConflicts.some((c) => c.severity === 'high') && (
                 <div className="ob-note-strip">
-                  <span>Routine note · {conflicts.find((c) => c.severity === 'high')?.title}</span>
+                  <span>{beautyConflicts.find((c) => c.severity === 'high')?.title}</span>
                   <button type="button" className="ob-text-btn" data-tone="accent" onClick={openFullDashboard}>
                     View
                   </button>
                 </div>
               )}
 
-              {overlaps.length > 0 && (
-                <div className="ob-note-strip" data-tone="success" style={{ background: 'var(--ob-surface)', borderColor: 'var(--ob-border-strong)', color: 'var(--ob-ink-soft)' }}>
-                  <span>{overlaps[0]!.itemIds.length} similar {overlaps[0]!.label.toLowerCase()} across stores</span>
-                  <button type="button" className="ob-text-btn" onClick={openFullDashboard}>
+              {effectiveDept === 'wardrobe' && wardrobeOverlaps.length > 0 && (
+                <div className="ob-note-strip" style={{ background: DEPARTMENT_META.wardrobe.wash, borderColor: DEPARTMENT_META.wardrobe.border, color: DEPARTMENT_META.wardrobe.accentDeep }}>
+                  <span>{wardrobeOverlaps[0]!.itemIds.length} similar {wardrobeOverlaps[0]!.label.toLowerCase()}</span>
+                  <button type="button" className="ob-text-btn" style={{ color: DEPARTMENT_META.wardrobe.accent }} onClick={openFullDashboard}>
                     Compare
                   </button>
                 </div>
@@ -601,10 +797,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           <footer className="ob-sidepanel-footer">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
               <span style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
-                {totalUnits} {totalUnits === 1 ? 'item' : 'items'} · {storeCount} {storeCount === 1 ? 'store' : 'stores'}
+                {deptTotalUnits} {deptTotalUnits === 1 ? 'item' : 'items'} · {deptStoreOrigins.length}{' '}
+                {deptStoreOrigins.length === 1 ? 'store' : 'stores'}
               </span>
-              <span key={`${totalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 16, fontWeight: 600 }}>
-                {formatMoney(totalMinor, displayCurrency)}
+              <span key={`${deptTotalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 16, fontWeight: 600 }}>
+                {formatMoney(deptTotalMinor, displayCurrency)}
               </span>
             </div>
             <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%' }} onClick={openFullDashboard}>
@@ -619,7 +816,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           storeName={inspectedItem ? storesMap.get(inspectedItem.origin)?.displayName || domainToDisplayName(inspectedItem.origin) : ''}
           displayCurrency={displayCurrency}
           settings={localSettings}
-          conflicts={conflicts}
+          conflicts={inspectedItem && getDepartmentForCategory(inspectedItem.category) === 'beauty' ? beautyConflicts : []}
           onClose={() => setInspectItemId(null)}
           onUpdateWears={(id, wears) => void handleUpdateWears(id, wears)}
           onSaveToggle={(id) => void handleSaveToggle(id)}
@@ -655,9 +852,15 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     );
   }
 
-  // Full Editorial Dashboard View
+  // Full Editorial Boutique Dashboard View
+  const heroTitle = effectiveDept === 'all' ? 'Your bag' : DEPARTMENT_META[effectiveDept].label;
+  const heroSubtitle =
+    effectiveDept === 'all'
+      ? `${deptTotalUnits} ${deptTotalUnits === 1 ? 'item' : 'items'} · ${deptStoreOrigins.length} ${deptStoreOrigins.length === 1 ? 'store' : 'stores'} · ${populatedDepts.length} ${populatedDepts.length === 1 ? 'department' : 'departments'}`
+      : `${DEPARTMENT_META[effectiveDept].subtitle} · ${deptTotalUnits} ${deptTotalUnits === 1 ? 'item' : 'items'} across ${deptStoreOrigins.length} ${deptStoreOrigins.length === 1 ? 'store' : 'stores'}`;
+
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--ob-bg)' }}>
+    <div style={{ minHeight: '100vh' }}>
       <header className="ob-topbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap', minWidth: 0, maxWidth: '100%' }}>
           <a href="#bag" className="ob-brand" onClick={(e) => { e.preventDefault(); setTab('bag'); }}>
@@ -666,7 +869,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           </a>
           <nav className="ob-nav" aria-label="Primary">
             {([
-              ['bag', `Bag${inBagItems.length ? ` (${totalUnits})` : ''}`],
+              ['bag', `Bag${inBagItems.length ? ` (${bagTotalUnits})` : ''}`],
               ['saved', `Saved${savedItems.length ? ` (${savedItems.length})` : ''}`],
               ['insights', 'Insights'],
               ['settings', 'Settings'],
@@ -705,55 +908,80 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             />
           ) : (
             <div className="ob-dash-grid">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
-                  <div>
-                    <h1 className="ob-serif" style={{ margin: 0, fontSize: 'clamp(28px, 3.6vw, 38px)', fontWeight: 500, letterSpacing: '-0.025em', lineHeight: 1.12 }}>
-                      Your bag
-                    </h1>
-                    <p style={{ margin: '5px 0 0', fontSize: 13.5, color: 'var(--ob-muted)' }}>
-                      {totalUnits} {totalUnits === 1 ? 'item' : 'items'} across {storeCount} {storeCount === 1 ? 'store' : 'stores'}
-                      {verifiedSavingsMinor > 0 ? ` · ${formatMoney(verifiedSavingsMinor, displayCurrency)} cheaper found elsewhere` : ''}
-                    </p>
-                  </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                {/* Prominent Department Tabs — Wardrobe, Beauty, Accessories strictly separated */}
+                {renderDepartmentTabs()}
 
-                  <select
-                    className="ob-select"
-                    aria-label="Sort items"
-                    style={{ width: 'auto', padding: '7px 12px', fontSize: 12.5, borderRadius: 999 }}
-                    value={sortMode}
-                    onChange={(e) => setSortMode(e.target.value as SortMode)}
-                  >
-                    <option value="store">By store</option>
-                    <option value="price-desc">Highest price</option>
-                    <option value="price-asc">Lowest price</option>
-                    <option value="recent">Recently added</option>
-                  </select>
+                {/* Editorial Department Hero Banner */}
+                <div className="ob-dept-hero" style={getHeroTheme(effectiveDept)}>
+                  <div className="ob-hero-left">
+                    <h1 className="ob-hero-title">{heroTitle}</h1>
+                    <p className="ob-hero-sub">{heroSubtitle}</p>
+                  </div>
+                  <div className="ob-hero-right">
+                    <div key={`${effectiveDept}-${deptTotalMinor}-${displayCurrency}`} className="ob-hero-total ob-price-tick">
+                      {formatMoney(deptTotalMinor, displayCurrency)}
+                    </div>
+                    {deptStoreOrigins.length > 0 && (
+                      <div className="ob-favicon-stack" aria-hidden="true">
+                        {deptStoreOrigins.slice(0, 5).map((origin) => {
+                          const store = storesMap.get(origin);
+                          return (
+                            <StoreLogoTile
+                              key={origin}
+                              name={store?.displayName || domainToDisplayName(origin)}
+                              origin={origin}
+                              logoDataUrl={store?.logoDataUrl ?? null}
+                              size={28}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
+                {/* Focused Toolbar */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                   <CategoryBar
-                    counts={categoryCounts}
-                    totalCount={totalUnits}
+                    counts={deptCategoryCounts}
+                    totalCount={deptTotalUnits}
                     selected={categoryFilter}
                     onSelect={setCategoryFilter}
+                    allowedCategories={effectiveDept === 'all' ? undefined : DEPARTMENT_META[effectiveDept].categories}
+                    accentColor={effectiveDept === 'all' ? undefined : DEPARTMENT_META[effectiveDept].accent}
                   />
-                  {inBagItems.length > 2 && (
-                    <div style={{ position: 'relative', minWidth: 200 }}>
-                      <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ob-faint)', display: 'flex' }}>
-                        <IconSearch size={13} />
-                      </span>
-                      <input
-                        className="ob-input"
-                        style={{ paddingLeft: 32, paddingTop: 7, paddingBottom: 7, borderRadius: 999, fontSize: 12.5 }}
-                        placeholder="Filter products…"
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                      />
-                    </div>
-                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
+                    {deptItems.length > 2 && (
+                      <div style={{ position: 'relative', minWidth: 180 }}>
+                        <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ob-faint)', display: 'flex' }}>
+                          <IconSearch size={13} />
+                        </span>
+                        <input
+                          className="ob-input"
+                          style={{ paddingLeft: 32, paddingTop: 7, paddingBottom: 7, borderRadius: 999, fontSize: 12.5 }}
+                          placeholder="Filter products…"
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
+                        />
+                      </div>
+                    )}
+                    <select
+                      className="ob-select"
+                      aria-label="Sort items"
+                      style={{ width: 'auto', padding: '7px 12px', fontSize: 12.5, borderRadius: 999 }}
+                      value={sortMode}
+                      onChange={(e) => setSortMode(e.target.value as SortMode)}
+                    >
+                      <option value="store">By store</option>
+                      <option value="price-desc">Highest price</option>
+                      <option value="price-asc">Lowest price</option>
+                      <option value="recent">Recently added</option>
+                    </select>
+                  </div>
                 </div>
 
+                {/* Item Sections — Strictly Separated by Department */}
                 {filteredItems.length === 0 ? (
                   <div className="ob-panel" style={{ textAlign: 'center', padding: 28, color: 'var(--ob-muted)' }}>
                     No items match that filter.{' '}
@@ -769,25 +997,17 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     </button>
                   </div>
                 ) : sortMode === 'store' ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                    {groupedByStore.map(([origin, storeItems], idx) => (
-                      <StoreGroupCard
-                        key={origin}
-                        origin={origin}
-                        index={idx}
-                        store={storesMap.get(origin)}
-                        items={storeItems}
-                        displayCurrency={displayCurrency}
-                        conflictItemIds={conflictItemIds}
-                        onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
-                        onOpenInsights={(item) => setInspectItemId(item.id)}
-                        onSaveToggle={(id) => void handleSaveToggle(id)}
-                        onMarkStoreBought={(o) => void handleMarkStoreBought(o)}
-                        onClearStore={(o) => void handleClearStore(o)}
-                        onIgnoreStore={(o) => void handleIgnoreStore(o)}
-                      />
-                    ))}
-                  </div>
+                  effectiveDept === 'all' ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+                      {populatedDepts.map((deptId) => {
+                        const deptFiltered = filteredItems.filter((i) => getDepartmentForCategory(i.category) === deptId);
+                        if (deptFiltered.length === 0) return null;
+                        return renderDepartmentSection(deptId, deptFiltered, false);
+                      })}
+                    </div>
+                  ) : (
+                    renderDepartmentSection(effectiveDept, filteredItems, false)
+                  )
                 ) : (
                   <section className="ob-store-card">
                     {filteredItems.map((item) => (
@@ -808,78 +1028,112 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 )}
               </div>
 
-              {/* Sticky Editorial Summary Column */}
+              {/* Calm Sticky Editorial Summary Column (no cluttered alert dump) */}
               <aside className="ob-sticky-col">
-                <div className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
-                    Summary
+                <div className="ob-summary-card" style={getHeroTheme(effectiveDept)}>
+                  <h2 className="ob-serif" style={{ margin: 0, fontSize: 21, fontWeight: 500 }}>
+                    {effectiveDept === 'all' ? 'Summary' : `${DEPARTMENT_META[effectiveDept].shortLabel} summary`}
                   </h2>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 7, fontSize: 13 }}>
-                    {groupedByStore.map(([origin, storeItems]) => {
-                      const sub = storeItems.reduce(
-                        (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
-                        0,
-                      );
-                      return (
-                        <button
-                          key={origin}
-                          type="button"
-                          onClick={() => {
-                            if (sortMode !== 'store') setSortMode('store');
-                            window.setTimeout(() => {
-                              const el = document.getElementById(`store-card-${encodeURIComponent(origin)}`);
-                              el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                              el?.animate(
-                                [{ transform: 'scale(1)' }, { transform: 'scale(1.015)' }, { transform: 'scale(1)' }],
-                                { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
-                              );
-                            }, 40);
-                          }}
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            border: 0,
-                            background: 'transparent',
-                            padding: '4px 6px',
-                            margin: '0 -6px',
-                            borderRadius: 8,
-                            color: 'var(--ob-ink-soft)',
-                            cursor: 'pointer',
-                            textAlign: 'left',
-                            transition: 'background-color 140ms ease',
-                          }}
-                        >
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                            <StoreLogoTile
-                              name={storesMap.get(origin)?.displayName || domainToDisplayName(origin)}
-                              origin={origin}
-                              logoDataUrl={storesMap.get(origin)?.logoDataUrl ?? null}
-                              size={18}
-                            />
-                            <span>{storesMap.get(origin)?.displayName || domainToDisplayName(origin)}</span>
-                          </span>
-                          <span className="ob-tabular">{formatMoney(sub, displayCurrency)}</span>
-                        </button>
-                      );
-                    })}
+                    {effectiveDept === 'all' && populatedDepts.length > 1
+                      ? populatedDepts.map((deptId) => {
+                          const meta = DEPARTMENT_META[deptId];
+                          const sub = inBagByDept[deptId].reduce(
+                            (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+                            0,
+                          );
+                          return (
+                            <button
+                              key={deptId}
+                              type="button"
+                              onClick={() => selectDepartment(deptId)}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                border: 0,
+                                background: 'transparent',
+                                padding: '5px 6px',
+                                margin: '0 -6px',
+                                borderRadius: 8,
+                                color: 'var(--ob-ink-soft)',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
+                                <span style={{ width: 8, height: 8, borderRadius: 999, background: meta.accent }} aria-hidden="true" />
+                                <span>{meta.label}</span>
+                              </span>
+                              <span className="ob-tabular">{formatMoney(sub, displayCurrency)}</span>
+                            </button>
+                          );
+                        })
+                      : filteredGroupedByStore.map(([origin, storeItems]) => {
+                          const sub = storeItems.reduce(
+                            (s, i) => s + convertMinor(i.priceMinor * i.quantity, i.currency, displayCurrency),
+                            0,
+                          );
+                          const targetDept = effectiveDept === 'all' ? getDepartmentForCategory(storeItems[0]!.category) : effectiveDept;
+                          return (
+                            <button
+                              key={origin}
+                              type="button"
+                              onClick={() => {
+                                if (sortMode !== 'store') setSortMode('store');
+                                window.setTimeout(() => {
+                                  const el = document.getElementById(`store-card-${targetDept}-${encodeURIComponent(origin)}`);
+                                  el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                  el?.animate(
+                                    [{ transform: 'scale(1)' }, { transform: 'scale(1.015)' }, { transform: 'scale(1)' }],
+                                    { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+                                  );
+                                }, 40);
+                              }}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                border: 0,
+                                background: 'transparent',
+                                padding: '4px 6px',
+                                margin: '0 -6px',
+                                borderRadius: 8,
+                                color: 'var(--ob-ink-soft)',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                                <StoreLogoTile
+                                  name={storesMap.get(origin)?.displayName || domainToDisplayName(origin)}
+                                  origin={origin}
+                                  logoDataUrl={storesMap.get(origin)?.logoDataUrl ?? null}
+                                  size={18}
+                                />
+                                <span>{storesMap.get(origin)?.displayName || domainToDisplayName(origin)}</span>
+                              </span>
+                              <span className="ob-tabular">{formatMoney(sub, displayCurrency)}</span>
+                            </button>
+                          );
+                        })}
                   </div>
 
                   <div style={{ borderTop: '1px solid var(--ob-border)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
                     <span style={{ fontSize: 13, fontWeight: 600 }}>Estimated subtotal</span>
-                    <span key={`${totalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 19, fontWeight: 600 }}>
-                      {formatMoney(totalMinor, displayCurrency)}
+                    <span key={`${deptTotalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 19, fontWeight: 600 }}>
+                      {formatMoney(deptTotalMinor, displayCurrency)}
                     </span>
                   </div>
 
-                  {verifiedSavingsMinor > 0 && (
+                  {deptSavingsMinor > 0 && (
                     <div
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
                         fontSize: 12.5,
-                        padding: '8px 10px',
+                        padding: '9px 11px',
                         borderRadius: 10,
                         background: 'var(--ob-success-soft)',
                         border: '1px solid var(--ob-success-line)',
@@ -887,12 +1141,12 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                       }}
                     >
                       <span>Verified cheaper matches</span>
-                      <strong className="ob-tabular">−{formatMoney(verifiedSavingsMinor, displayCurrency)}</strong>
+                      <strong className="ob-tabular">−{formatMoney(deptSavingsMinor, displayCurrency)}</strong>
                     </div>
                   )}
 
                   <BudgetMeter
-                    totalMinor={totalMinor}
+                    totalMinor={bagTotalMinor}
                     budgetMinor={localSettings.monthlyBudgetMinor}
                     currency={displayCurrency}
                     onTrimClick={() => setTab('insights')}
@@ -911,33 +1165,14 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     </div>
                   )}
                 </div>
-
-                {(overlaps.length > 0 || conflicts.some((c) => c.severity === 'high')) && (
-                  <div className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 14 }}>
-                    {conflicts.filter((c) => c.severity === 'high').map((c) => (
-                      <div key={c.id} style={{ fontSize: 12.5, lineHeight: 1.45 }}>
-                        <strong style={{ color: 'var(--ob-accent)' }}>{c.title}</strong>
-                        <div style={{ color: 'var(--ob-muted)', fontSize: 11.5, marginTop: 2 }}>{c.detail}</div>
-                      </div>
-                    ))}
-                    {overlaps.slice(0, 2).map((o) => (
-                      <div key={o.key} style={{ fontSize: 12.5, lineHeight: 1.45 }}>
-                        <strong>{o.itemIds.length}× {o.label}</strong>{' '}
-                        <span className="ob-tabular" style={{ color: 'var(--ob-muted)' }}>
-                          ({formatMoney(o.totalMinor, displayCurrency)})
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </aside>
             </div>
           )
         )}
 
         {tab === 'saved' && (
-          <div style={{ maxWidth: 780 }}>
-            <h1 className="ob-serif" style={{ margin: '0 0 14px', fontSize: 30, fontWeight: 500 }}>
+          <div style={{ maxWidth: 820, display: 'flex', flexDirection: 'column', gap: 18 }}>
+            <h1 className="ob-serif" style={{ margin: 0, fontSize: 32, fontWeight: 500 }}>
               Saved for later
             </h1>
             {savedItems.length === 0 ? (
@@ -945,34 +1180,60 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 Items you pause from your bag land here so you can rethink purchases without losing links.
               </div>
             ) : (
-              <section className="ob-store-card">
-                {savedItems.map((item) => (
-                  <CartItemRow
-                    key={item.id}
-                    item={item}
-                    displayCurrency={displayCurrency}
-                    storeBadgeName={storesMap.get(item.origin)?.displayName || domainToDisplayName(item.origin)}
-                    storeLogoDataUrl={storesMap.get(item.origin)?.logoDataUrl ?? null}
-                    storeOrigin={item.origin}
-                    onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
-                    onOpenInsights={(i) => setInspectItemId(i.id)}
-                    onSaveToggle={(id) => void handleSaveToggle(id)}
-                    onRemove={(id) => void handleRemove(id)}
-                  />
-                ))}
-              </section>
+              DEPARTMENT_ORDER.filter((d) => savedByDept[d].length > 0).map((d) => {
+                const meta = DEPARTMENT_META[d];
+                return (
+                  <section
+                    key={d}
+                    className="ob-dept-section"
+                    style={
+                      {
+                        '--dept-accent': meta.accent,
+                        '--dept-deep': meta.accentDeep,
+                        '--dept-wash': meta.wash,
+                        '--dept-border': meta.border,
+                      } as React.CSSProperties
+                    }
+                  >
+                    <div className="ob-dept-divider">
+                      <div className="ob-dept-divider-left">
+                        <span className="ob-dept-pill-dot" aria-hidden="true" />
+                        <span className="ob-dept-divider-title">{meta.label}</span>
+                        <span className="ob-dept-divider-meta">{savedByDept[d].length} saved</span>
+                      </div>
+                    </div>
+                    <div className="ob-store-card">
+                      {savedByDept[d].map((item) => (
+                        <CartItemRow
+                          key={item.id}
+                          item={item}
+                          displayCurrency={displayCurrency}
+                          storeBadgeName={storesMap.get(item.origin)?.displayName || domainToDisplayName(item.origin)}
+                          storeLogoDataUrl={storesMap.get(item.origin)?.logoDataUrl ?? null}
+                          storeOrigin={item.origin}
+                          onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
+                          onOpenInsights={(i) => setInspectItemId(i.id)}
+                          onSaveToggle={(id) => void handleSaveToggle(id)}
+                          onRemove={(id) => void handleRemove(id)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                );
+              })
             )}
           </div>
         )}
 
         {tab === 'insights' && (
           <div>
-            <h1 className="ob-serif" style={{ margin: '0 0 16px', fontSize: 30, fontWeight: 500 }}>
+            <h1 className="ob-serif" style={{ margin: '0 0 16px', fontSize: 32, fontWeight: 500 }}>
               Bag insights
             </h1>
             <InsightsView
               items={allItems}
               settings={localSettings}
+              initialDepartment={effectiveDept}
               onOpenInsights={(item) => setInspectItemId(item.id)}
               onSaveForLater={(id) => void handleSaveToggle(id)}
               onSwitchCheaper={(itemId) => {
@@ -986,7 +1247,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
         {tab === 'settings' && (
           <div>
-            <h1 className="ob-serif" style={{ margin: '0 0 16px', fontSize: 30, fontWeight: 500 }}>
+            <h1 className="ob-serif" style={{ margin: '0 0 16px', fontSize: 32, fontWeight: 500 }}>
               Settings
             </h1>
             <SettingsView
@@ -1011,7 +1272,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         storeName={inspectedItem ? storesMap.get(inspectedItem.origin)?.displayName || domainToDisplayName(inspectedItem.origin) : ''}
         displayCurrency={displayCurrency}
         settings={localSettings}
-        conflicts={conflicts}
+        conflicts={inspectedItem && getDepartmentForCategory(inspectedItem.category) === 'beauty' ? beautyConflicts : []}
         onClose={() => setInspectItemId(null)}
         onUpdateWears={(id, wears) => void handleUpdateWears(id, wears)}
         onSaveToggle={(id) => void handleSaveToggle(id)}
