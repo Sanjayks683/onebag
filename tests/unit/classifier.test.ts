@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { categorizeProduct, scoreLifestyleStore } from '@onebag/core';
+import { buildBrandLogoSvgDataUrl, categorizeProduct, getStoreSignature, scoreLifestyleStore } from '@onebag/core';
 
 describe('universal lifestyle store classifier', () => {
   it('auto-arms Shopify D2C beauty brand', () => {
@@ -54,5 +54,15 @@ describe('universal lifestyle store classifier', () => {
     expect(categorizeProduct({ title: 'Killshot 2 Low-Top Sneakers' }).category).toBe('footwear');
     expect(categorizeProduct({ title: 'Peptide Tinted Lip Oil' }).category).toBe('makeup');
     expect(categorizeProduct({ title: 'Santal 33 Eau de Parfum' }).category).toBe('fragrance');
+  });
+
+  it('returns bespoke brand logo SVGs and distinct store color signatures', () => {
+    const zaraLogo = buildBrandLogoSvgDataUrl('Zara', 'https://www.zara.com');
+    const nykaaLogo = buildBrandLogoSvgDataUrl('Nykaa', 'https://www.nykaa.com');
+    expect(zaraLogo).toContain('ZARA');
+    expect(nykaaLogo).toContain('NYKAA');
+    expect(getStoreSignature('https://www.uniqlo.com').accent).not.toBe(
+      getStoreSignature('https://www.beminimalist.co').accent,
+    );
   });
 });
