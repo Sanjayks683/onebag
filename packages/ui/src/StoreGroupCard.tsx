@@ -143,7 +143,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
                     onMarkStoreBought(origin);
                   }}
                 >
-                  <IconCheck size={13} /> Mark store bought
+                  <IconCheck size={13} /> Mark bought
                 </button>
                 <button
                   type="button"
@@ -155,7 +155,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
                     onClearStore(origin);
                   }}
                 >
-                  <IconTrash size={13} /> Clear {displayName} items
+                  <IconTrash size={13} /> Remove all items
                 </button>
                 {onIgnoreStore && (
                   <button
@@ -167,7 +167,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
                       onIgnoreStore(origin);
                     }}
                   >
-                    <IconPause size={13} /> Pause tracking site
+                    <IconPause size={13} /> Pause this site
                   </button>
                 )}
               </div>

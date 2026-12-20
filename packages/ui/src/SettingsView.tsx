@@ -6,13 +6,17 @@ import {
   type CurrencyCode,
   type OneBagSettings,
   type PriceMatchProviderKind,
+  type StoreRecord,
 } from '@onebag/core';
+import { StoreLogoTile } from './StoreLogoTile.tsx';
 
 interface SettingsViewProps {
   settings: OneBagSettings;
+  stores?: StoreRecord[];
   logs: CaptureLogEntry[];
   hasSampleItems: boolean;
   onUpdateSettings: (patch: Partial<OneBagSettings>) => void;
+  onToggleIgnoreStore?: (origin: string) => void;
   onExportJson: () => void;
   onImportJson: (raw: string) => Promise<void>;
   onLoadSample: () => void;
@@ -22,9 +26,11 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  stores = [],
   logs,
   hasSampleItems,
   onUpdateSettings,
+  onToggleIgnoreStore,
   onExportJson,
   onImportJson,
   onLoadSample,
@@ -36,14 +42,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     settings.monthlyBudgetMinor ? String(Math.round(settings.monthlyBudgetMinor / mult)) : '',
   );
   const [budgetSavedMsg, setBudgetSavedMsg] = useState<string | null>(null);
-  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [dataStatus, setDataStatus] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const saveBudget = () => {
     const clean = budgetDraft.replace(/[^\d.]/g, '');
     if (!clean) {
       onUpdateSettings({ monthlyBudgetMinor: null });
-      setBudgetSavedMsg('Budget cleared — meter hidden.');
+      setBudgetSavedMsg('Budget cleared.');
       return;
     }
     const num = Number(clean);
@@ -51,20 +57,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onUpdateSettings({ monthlyBudgetMinor: Math.round(num * mult) });
       setBudgetSavedMsg('Monthly budget saved.');
     } else {
-      setBudgetSavedMsg('Enter a valid positive number.');
+      setBudgetSavedMsg('Enter a valid amount.');
     }
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 680 }} className="ob-enter">
-      {/* Core Preferences */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 660 }} className="ob-enter">
+      {/* Everyday User Settings Only */}
       <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
           Preferences
         </h2>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
           <div className="ob-field">
-            <label className="ob-label" htmlFor="set-currency">Display currency</label>
+            <label className="ob-label" htmlFor="set-currency">Currency</label>
             <select
               id="set-currency"
               className="ob-select"
@@ -80,35 +86,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </select>
           </div>
           <div className="ob-field">
-            <label className="ob-label" htmlFor="set-region">Store compare region</label>
+            <label className="ob-label" htmlFor="set-region">Shopping region</label>
             <select
               id="set-region"
               className="ob-select"
               value={settings.region}
               onChange={(e) => onUpdateSettings({ region: e.target.value as OneBagSettings['region'] })}
             >
-              <option value="in">India (Myntra, Nykaa, Ajio, Tira)</option>
-              <option value="us">United States (Sephora, Ulta, Nordstrom)</option>
-              <option value="gb">United Kingdom (ASOS, Sephora UK)</option>
-              <option value="eu">Europe (ASOS, Google Shopping EU)</option>
+              <option value="in">India</option>
+              <option value="us">United States</option>
+              <option value="gb">United Kingdom</option>
+              <option value="eu">Europe</option>
             </select>
           </div>
         </div>
 
         <div className="ob-field">
           <label className="ob-label" htmlFor="set-budget">
-            Monthly lifestyle budget ({settings.displayCurrency}, leave blank to hide meter)
+            Monthly budget ({settings.displayCurrency})
           </label>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
               id="set-budget"
               className="ob-input ob-tabular"
-              placeholder="e.g. 20000"
+              placeholder="Leave blank to hide budget bar"
               value={budgetDraft}
-              onChange={(e) => setBudgetDraft(e.target.value)}
+              onChange={(e) => {
+                setBudgetDraft(e.target.value);
+                setBudgetSavedMsg(null);
+              }}
             />
             <button type="button" className="ob-btn ob-btn-secondary" onClick={saveBudget}>
-              Save Budget
+              Save
             </button>
           </div>
           {budgetSavedMsg && (
@@ -122,144 +131,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             checked={settings.showCaptureToast}
             onChange={(e) => onUpdateSettings({ showCaptureToast: e.target.checked })}
           />
-          Show subtle 3-second "Added to OneBag · Undo" confirmation on stores
+          Show a quick "Added to OneBag · Undo" popup when shopping
         </label>
       </section>
 
-      {/* Cross-Store Price Match */}
+      {/* Simple Data Actions */}
       <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
-          Cross-store price check
-        </h2>
-        <div className="ob-field">
-          <label className="ob-label" htmlFor="set-pm">Provider</label>
-          <select
-            id="set-pm"
-            className="ob-select"
-            value={settings.priceMatchProvider}
-            onChange={(e) => onUpdateSettings({ priceMatchProvider: e.target.value as PriceMatchProviderKind })}
-          >
-            <option value="smart-links">Smart compare links only (free, zero API key)</option>
-            <option value="serpapi">SerpApi Google Shopping (BYO key · 250 free/mo)</option>
-            <option value="serper">Serper.dev Shopping (BYO key · 2,500 free signup)</option>
-            <option value="searxng">Self-hosted SearXNG URL</option>
-          </select>
-        </div>
-
-        {settings.priceMatchProvider === 'serpapi' && (
-          <div className="ob-field">
-            <label className="ob-label" htmlFor="set-serpapi">SerpApi key (stored locally only)</label>
-            <input
-              id="set-serpapi"
-              type="password"
-              className="ob-input ob-tabular"
-              value={settings.serpApiKey}
-              onChange={(e) => onUpdateSettings({ serpApiKey: e.target.value })}
-            />
-          </div>
-        )}
-        {settings.priceMatchProvider === 'serper' && (
-          <div className="ob-field">
-            <label className="ob-label" htmlFor="set-serper">Serper.dev API key (stored locally only)</label>
-            <input
-              id="set-serper"
-              type="password"
-              className="ob-input ob-tabular"
-              value={settings.serperApiKey}
-              onChange={(e) => onUpdateSettings({ serperApiKey: e.target.value })}
-            />
-          </div>
-        )}
-        {settings.priceMatchProvider === 'searxng' && (
-          <div className="ob-field">
-            <label className="ob-label" htmlFor="set-searxng">SearXNG base URL</label>
-            <input
-              id="set-searxng"
-              className="ob-input"
-              placeholder="https://search.example.org"
-              value={settings.searxngUrl}
-              onChange={(e) => onUpdateSettings({ searxngUrl: e.target.value })}
-            />
-          </div>
-        )}
-      </section>
-
-      {/* Optional AI Stylist */}
-      <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
-          Optional bag advisor
-        </h2>
-        <div className="ob-field">
-          <label className="ob-label" htmlFor="set-ai">Endpoint</label>
-          <select
-            id="set-ai"
-            className="ob-select"
-            value={settings.aiProvider}
-            onChange={(e) => onUpdateSettings({ aiProvider: e.target.value as AiProviderKind })}
-          >
-            <option value="off">Off (100% deterministic offline)</option>
-            <option value="lmstudio">Local LM Studio (127.0.0.1:1234)</option>
-            <option value="gemini">Google Gemini (BYO key)</option>
-            <option value="openai">OpenAI (BYO key)</option>
-          </select>
-        </div>
-
-        {settings.aiProvider === 'lmstudio' && (
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div className="ob-field">
-              <label className="ob-label" htmlFor="set-lms-url">LM Studio URL</label>
-              <input
-                id="set-lms-url"
-                className="ob-input ob-tabular"
-                value={settings.lmStudioUrl}
-                onChange={(e) => onUpdateSettings({ lmStudioUrl: e.target.value })}
-              />
-            </div>
-            <div className="ob-field">
-              <label className="ob-label" htmlFor="set-lms-model">Model ID</label>
-              <input
-                id="set-lms-model"
-                className="ob-input ob-tabular"
-                value={settings.lmStudioModel}
-                onChange={(e) => onUpdateSettings({ lmStudioModel: e.target.value })}
-              />
-            </div>
-          </div>
-        )}
-        {settings.aiProvider === 'gemini' && (
-          <div className="ob-field">
-            <label className="ob-label" htmlFor="set-gemini">Gemini API key (stored locally only)</label>
-            <input
-              id="set-gemini"
-              type="password"
-              className="ob-input ob-tabular"
-              value={settings.geminiApiKey}
-              onChange={(e) => onUpdateSettings({ geminiApiKey: e.target.value })}
-            />
-          </div>
-        )}
-        {settings.aiProvider === 'openai' && (
-          <div className="ob-field">
-            <label className="ob-label" htmlFor="set-openai">OpenAI API key (stored locally only)</label>
-            <input
-              id="set-openai"
-              type="password"
-              className="ob-input ob-tabular"
-              value={settings.openaiApiKey}
-              onChange={(e) => onUpdateSettings({ openaiApiKey: e.target.value })}
-            />
-          </div>
-        )}
-      </section>
-
-      {/* Local Data & Backup */}
-      <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
-          Local data
+          Your data
         </h2>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <button type="button" className="ob-btn ob-btn-secondary" onClick={onExportJson}>
-            Export Backup (JSON)
+          {hasSampleItems ? (
+            <button
+              type="button"
+              className="ob-btn ob-btn-secondary"
+              onClick={() => {
+                onClearSample();
+                setDataStatus('Sample items removed.');
+              }}
+            >
+              Clear Sample Items
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ob-btn ob-btn-secondary"
+              onClick={() => {
+                onLoadSample();
+                setDataStatus('Sample bag loaded.');
+              }}
+            >
+              Load Sample Bag
+            </button>
+          )}
+          <button
+            type="button"
+            className="ob-btn ob-btn-secondary"
+            onClick={() => {
+              onExportJson();
+              setDataStatus('Backup downloaded.');
+            }}
+          >
+            Export Backup
           </button>
           <label className="ob-btn ob-btn-secondary" style={{ cursor: 'pointer' }}>
             Import Backup
@@ -272,31 +185,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 if (!file) return;
                 try {
                   await onImportJson(await file.text());
-                  setImportStatus('Backup imported cleanly.');
+                  setDataStatus('Backup restored.');
                 } catch (err) {
-                  setImportStatus(err instanceof Error ? err.message : 'Import failed.');
+                  setDataStatus(err instanceof Error ? err.message : 'Could not read backup file.');
                 }
                 e.target.value = '';
               }}
             />
           </label>
-          {hasSampleItems ? (
-            <button type="button" className="ob-btn ob-btn-secondary" onClick={onClearSample}>
-              Clear Sample Items
-            </button>
-          ) : (
-            <button type="button" className="ob-btn ob-btn-secondary" onClick={onLoadSample}>
-              Load Sample Bag
-            </button>
-          )}
         </div>
-        {importStatus && <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>{importStatus}</div>}
+        {dataStatus && <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>{dataStatus}</div>}
 
-        <div style={{ paddingTop: 6, borderTop: '1px solid var(--ob-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div style={{ paddingTop: 8, borderTop: '1px solid var(--ob-border)' }}>
           {confirmClearAll ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--ob-danger)', fontWeight: 500 }}>
-                Delete every local item and store?
+                Delete every saved item and store?
               </span>
               <button
                 type="button"
@@ -305,6 +209,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onClick={() => {
                   onDeleteAll();
                   setConfirmClearAll(false);
+                  setDataStatus('All local data cleared.');
                 }}
               >
                 Confirm Delete
@@ -315,42 +220,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           ) : (
             <button type="button" className="ob-text-btn" data-tone="danger" onClick={() => setConfirmClearAll(true)}>
-              Delete All Local Data
+              Delete all local data
             </button>
           )}
         </div>
       </section>
 
-      {/* Collapsed Detection Telemetry (per website.md) */}
+      {/* Power-User & Store Controls tucked neatly out of everyday shoppers' way */}
       <details className="ob-panel">
-        <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer', color: 'var(--ob-ink-soft)' }}>
-          Behind the scenes · Detection & API details ({logs.length})
+        <summary style={{ fontSize: 13.5, fontWeight: 600, cursor: 'pointer', color: 'var(--ob-ink-soft)' }}>
+          Advanced options
         </summary>
-        {logs.length === 0 ? (
-          <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--ob-muted)' }}>
-            No live capture events recorded in this browser yet.
-          </p>
-        ) : (
-          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto' }}>
-            {logs.slice(0, 30).map((entry) => (
-              <div
-                key={entry.id}
-                className="ob-tabular"
-                style={{
-                  fontSize: 11.5,
-                  padding: '6px 8px',
-                  borderRadius: 8,
-                  background: 'var(--ob-bg)',
-                  border: '1px solid var(--ob-border)',
-                  color: 'var(--ob-ink-soft)',
-                }}
-              >
-                [{entry.status}] {entry.source} · {entry.origin} — {entry.detail}
-                {entry.confidence !== undefined ? ` (${Math.round(entry.confidence * 100)}%)` : ''}
-              </div>
-            ))}
+        <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="ob-field">
+            <label className="ob-label" htmlFor="set-pm">Automatic price comparison</label>
+            <select
+              id="set-pm"
+              className="ob-select"
+              value={settings.priceMatchProvider}
+              onChange={(e) => onUpdateSettings({ priceMatchProvider: e.target.value as PriceMatchProviderKind })}
+            >
+              <option value="smart-links">One-click compare links (no setup needed)</option>
+              <option value="serpapi">SerpApi Google Shopping (API key)</option>
+              <option value="serper">Serper.dev Shopping (API key)</option>
+              <option value="searxng">Self-hosted SearXNG URL</option>
+            </select>
           </div>
-        )}
+          {settings.priceMatchProvider === 'serpapi' && (
+            <div className="ob-field">
+              <label className="ob-label" htmlFor="set-serpapi">SerpApi key</label>
+              <input id="set-serpapi" type="password" className="ob-input ob-tabular" value={settings.serpApiKey} onChange={(e) => onUpdateSettings({ serpApiKey: e.target.value })} />
+            </div>
+          )}
+          {settings.priceMatchProvider === 'serper' && (
+            <div className="ob-field">
+              <label className="ob-label" htmlFor="set-serper">Serper.dev API key</label>
+              <input id="set-serper" type="password" className="ob-input ob-tabular" value={settings.serperApiKey} onChange={(e) => onUpdateSettings({ serperApiKey: e.target.value })} />
+            </div>
+          )}
+          {settings.priceMatchProvider === 'searxng' && (
+            <div className="ob-field">
+              <label className="ob-label" htmlFor="set-searxng">SearXNG base URL</label>
+              <input id="set-searxng" className="ob-input" placeholder="https://search.example.org" value={settings.searxngUrl} onChange={(e) => onUpdateSettings({ searxngUrl: e.target.value })} />
+            </div>
+          )}
+
+          <div className="ob-field">
+            <label className="ob-label" htmlFor="set-ai">Optional bag assistant</label>
+            <select
+              id="set-ai"
+              className="ob-select"
+              value={settings.aiProvider}
+              onChange={(e) => onUpdateSettings({ aiProvider: e.target.value as AiProviderKind })}
+            >
+              <option value="off">Off</option>
+              <option value="lmstudio">Local LM Studio (127.0.0.1:1234)</option>
+              <option value="gemini">Google Gemini (API key)</option>
+              <option value="openai">OpenAI (API key)</option>
+            </select>
+          </div>
+          {settings.aiProvider === 'lmstudio' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <input className="ob-input ob-tabular" aria-label="LM Studio URL" value={settings.lmStudioUrl} onChange={(e) => onUpdateSettings({ lmStudioUrl: e.target.value })} />
+              <input className="ob-input ob-tabular" aria-label="LM Studio model" value={settings.lmStudioModel} onChange={(e) => onUpdateSettings({ lmStudioModel: e.target.value })} />
+            </div>
+          )}
+          {settings.aiProvider === 'gemini' && (
+            <input type="password" className="ob-input ob-tabular" aria-label="Gemini API key" placeholder="Gemini API key" value={settings.geminiApiKey} onChange={(e) => onUpdateSettings({ geminiApiKey: e.target.value })} />
+          )}
+          {settings.aiProvider === 'openai' && (
+            <input type="password" className="ob-input ob-tabular" aria-label="OpenAI API key" placeholder="OpenAI API key" value={settings.openaiApiKey} onChange={(e) => onUpdateSettings({ openaiApiKey: e.target.value })} />
+          )}
+
+          {stores.length > 0 && onToggleIgnoreStore && (
+            <div style={{ borderTop: '1px solid var(--ob-border)', paddingTop: 12 }}>
+              <div className="ob-label" style={{ marginBottom: 8 }}>Tracked sites</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {stores.map((s) => (
+                  <div key={s.origin} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 12.5 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <StoreLogoTile name={s.displayName} origin={s.origin} logoDataUrl={s.logoDataUrl} size={22} />
+                      <span>{s.displayName}</span>
+                    </span>
+                    <button type="button" className="ob-text-btn" onClick={() => onToggleIgnoreStore(s.origin)}>
+                      {s.ignored ? 'Resume' : 'Pause'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {logs.length > 0 && (
+            <div style={{ borderTop: '1px solid var(--ob-border)', paddingTop: 12 }}>
+              <div className="ob-label" style={{ marginBottom: 6 }}>Recent capture log ({logs.length})</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 160, overflowY: 'auto' }}>
+                {logs.slice(0, 20).map((entry) => (
+                  <div key={entry.id} className="ob-tabular" style={{ fontSize: 11, color: 'var(--ob-muted)' }}>
+                    [{entry.status}] {entry.source} · {entry.origin} — {entry.detail}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </details>
     </div>
   );

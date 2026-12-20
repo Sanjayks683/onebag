@@ -16,7 +16,6 @@ import {
   type CaptureLogEntry,
   type CartItemRecord,
   type CategoryId,
-  type CurrencyCode,
   type OneBagSettings,
   type StoreRecord,
 } from '@onebag/core';
@@ -33,7 +32,6 @@ import {
   InsightsView,
   ItemInsightsDrawer,
   ManualAddModal,
-  SegmentedControl,
   SettingsView,
   StoreGroupCard,
   StoreLogoTile,
@@ -53,7 +51,7 @@ import {
   upsertCapturedProduct,
 } from './db.ts';
 
-type DashTab = 'bag' | 'saved' | 'insights' | 'stores' | 'settings';
+type DashTab = 'bag' | 'saved' | 'insights' | 'settings';
 type SortMode = 'store' | 'price-desc' | 'price-asc' | 'recent';
 
 interface UndoToastState {
@@ -72,7 +70,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const [search, setSearch] = useState('');
   const [inspectItemId, setInspectItemId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
-  const [previewWidth, setPreviewWidth] = useState<'full' | 'sidepanel'>('full');
   const [toast, setToast] = useState<UndoToastState | null>(null);
   const [localSettings, setLocalSettings] = useState<OneBagSettings>(DEFAULT_SETTINGS);
   const [manualBanner, setManualBanner] = useState<string | null>(null);
@@ -474,28 +471,12 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     }
   };
 
-  const isCompact = mode === 'sidepanel' || previewWidth === 'sidepanel';
+  const isCompact = mode === 'sidepanel';
 
-  // Sidepanel Mode (and compact preview)
+  // Sidepanel Mode (Chrome MV3 persistent panel)
   if (isCompact) {
     return (
-      <div
-        className="ob-sidepanel-shell"
-        style={
-          mode === 'dashboard'
-            ? {
-                maxWidth: 410,
-                margin: '20px auto',
-                minHeight: 'calc(100vh - 40px)',
-                borderRadius: 18,
-                overflow: 'hidden',
-                border: '1px solid var(--ob-border-strong)',
-                boxShadow: '0 20px 60px rgba(31,27,22,0.12)',
-                position: 'relative',
-              }
-            : undefined
-        }
-      >
+      <div className="ob-sidepanel-shell">
         <header className="ob-topbar" style={{ padding: '12px 14px' }}>
           <div className="ob-brand" style={{ fontSize: 18 }}>
             <BrandMark size={20} />
@@ -505,15 +486,9 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             <button type="button" className="ob-icon-btn" aria-label="Add item" title="Add item" onClick={() => void handleAddActiveTab()}>
               <IconPlus size={15} />
             </button>
-            {mode === 'dashboard' ? (
-              <button type="button" className="ob-text-btn" style={{ marginLeft: 4 }} onClick={() => setPreviewWidth('full')}>
-                Full view
-              </button>
-            ) : (
-              <button type="button" className="ob-icon-btn" aria-label="Open full dashboard" title="Open full dashboard" onClick={openFullDashboard}>
-                <IconExpand size={14} />
-              </button>
-            )}
+            <button type="button" className="ob-icon-btn" aria-label="Open full dashboard" title="Open full dashboard" onClick={openFullDashboard}>
+              <IconExpand size={14} />
+            </button>
             <button
               type="button"
               className="ob-icon-btn"
@@ -526,13 +501,15 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           </div>
         </header>
 
-        <div className="ob-sidepanel-scroll" style={mode === 'dashboard' ? { paddingBottom: 24 } : undefined}>
+        <div className="ob-sidepanel-scroll">
           {tab === 'settings' ? (
             <SettingsView
               settings={localSettings}
+              stores={storesQuery ?? []}
               logs={logs}
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
+              onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}
               onExportJson={() => void handleExportJson()}
               onImportJson={importBackupJson}
               onLoadSample={() => void loadSampleBag()}
@@ -558,7 +535,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 totalMinor={totalMinor}
                 budgetMinor={localSettings.monthlyBudgetMinor}
                 currency={displayCurrency}
-                onTrimClick={mode === 'sidepanel' ? openFullDashboard : () => { setPreviewWidth('full'); setTab('insights'); }}
+                onTrimClick={openFullDashboard}
               />
 
               {groupedByStore.map(([origin, storeItems], idx) => (
@@ -583,12 +560,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               {conflicts.some((c) => c.severity === 'high') && (
                 <div className="ob-note-strip">
                   <span>Routine note · {conflicts.find((c) => c.severity === 'high')?.title}</span>
-                  <button
-                    type="button"
-                    className="ob-text-btn"
-                    data-tone="accent"
-                    onClick={mode === 'sidepanel' ? openFullDashboard : () => { setPreviewWidth('full'); setTab('insights'); }}
-                  >
+                  <button type="button" className="ob-text-btn" data-tone="accent" onClick={openFullDashboard}>
                     View
                   </button>
                 </div>
@@ -597,11 +569,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               {overlaps.length > 0 && (
                 <div className="ob-note-strip" data-tone="success" style={{ background: 'var(--ob-surface)', borderColor: 'var(--ob-border-strong)', color: 'var(--ob-ink-soft)' }}>
                   <span>{overlaps[0]!.itemIds.length} similar {overlaps[0]!.label.toLowerCase()} across stores</span>
-                  <button
-                    type="button"
-                    className="ob-text-btn"
-                    onClick={mode === 'sidepanel' ? openFullDashboard : () => { setPreviewWidth('full'); setTab('insights'); }}
-                  >
+                  <button type="button" className="ob-text-btn" onClick={openFullDashboard}>
                     Compare
                   </button>
                 </div>
@@ -611,7 +579,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         </div>
 
         {tab !== 'settings' && inBagItems.length > 0 && (
-          <footer className="ob-sidepanel-footer" style={mode === 'dashboard' ? { position: 'sticky' } : undefined}>
+          <footer className="ob-sidepanel-footer">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
               <span style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
                 {totalUnits} {totalUnits === 1 ? 'item' : 'items'} · {storeCount} {storeCount === 1 ? 'store' : 'stores'}
@@ -620,12 +588,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 {formatMoney(totalMinor, displayCurrency)}
               </span>
             </div>
-            <button
-              type="button"
-              className="ob-btn ob-btn-primary"
-              style={{ width: '100%' }}
-              onClick={mode === 'sidepanel' ? openFullDashboard : () => setPreviewWidth('full')}
-            >
+            <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%' }} onClick={openFullDashboard}>
               Open Full Dashboard
               <span className="ob-arrow">→</span>
             </button>
@@ -687,7 +650,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               ['bag', `Bag${inBagItems.length ? ` (${totalUnits})` : ''}`],
               ['saved', `Saved${savedItems.length ? ` (${savedItems.length})` : ''}`],
               ['insights', 'Insights'],
-              ['stores', 'Stores'],
               ['settings', 'Settings'],
             ] as Array<[DashTab, string]>).map(([key, label]) => (
               <button
@@ -703,19 +665,9 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           </nav>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button
-            type="button"
-            className="ob-text-btn"
-            onClick={() => setPreviewWidth('sidepanel')}
-            title="Preview how the Chrome side panel looks"
-          >
-            Side panel view
-          </button>
-          <button type="button" className="ob-btn ob-btn-secondary" onClick={() => setAddOpen(true)}>
-            <IconPlus size={13} /> Add Item
-          </button>
-        </div>
+        <button type="button" className="ob-btn ob-btn-secondary" onClick={() => setAddOpen(true)}>
+          <IconPlus size={13} /> Add Item
+        </button>
       </header>
 
       <main className="ob-dash-shell">
@@ -746,31 +698,18 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     </p>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <SegmentedControl<CurrencyCode>
-                      ariaLabel="Display currency"
-                      value={displayCurrency}
-                      options={[
-                        { value: 'INR', label: '₹' },
-                        { value: 'USD', label: '$' },
-                        { value: 'EUR', label: '€' },
-                        { value: 'GBP', label: '£' },
-                      ]}
-                      onChange={(c) => void handleUpdateSettings({ displayCurrency: c })}
-                    />
-                    <select
-                      className="ob-select"
-                      aria-label="Sort items"
-                      style={{ width: 'auto', padding: '7px 10px', fontSize: 12.5, borderRadius: 999 }}
-                      value={sortMode}
-                      onChange={(e) => setSortMode(e.target.value as SortMode)}
-                    >
-                      <option value="store">Group by store</option>
-                      <option value="price-desc">Highest price</option>
-                      <option value="price-asc">Lowest price</option>
-                      <option value="recent">Recently added</option>
-                    </select>
-                  </div>
+                  <select
+                    className="ob-select"
+                    aria-label="Sort items"
+                    style={{ width: 'auto', padding: '7px 12px', fontSize: 12.5, borderRadius: 999 }}
+                    value={sortMode}
+                    onChange={(e) => setSortMode(e.target.value as SortMode)}
+                  >
+                    <option value="store">By store</option>
+                    <option value="price-desc">Highest price</option>
+                    <option value="price-asc">Lowest price</option>
+                    <option value="recent">Recently added</option>
+                  </select>
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
@@ -780,18 +719,20 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     selected={categoryFilter}
                     onSelect={setCategoryFilter}
                   />
-                  <div style={{ position: 'relative', minWidth: 200 }}>
-                    <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ob-faint)', display: 'flex' }}>
-                      <IconSearch size={13} />
-                    </span>
-                    <input
-                      className="ob-input"
-                      style={{ paddingLeft: 32, paddingTop: 7, paddingBottom: 7, borderRadius: 999, fontSize: 12.5 }}
-                      placeholder="Filter products…"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                    />
-                  </div>
+                  {inBagItems.length > 2 && (
+                    <div style={{ position: 'relative', minWidth: 200 }}>
+                      <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ob-faint)', display: 'flex' }}>
+                        <IconSearch size={13} />
+                      </span>
+                      <input
+                        className="ob-input"
+                        style={{ paddingLeft: 32, paddingTop: 7, paddingBottom: 7, borderRadius: 999, fontSize: 12.5 }}
+                        placeholder="Filter products…"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {filteredItems.length === 0 ? (
@@ -939,20 +880,17 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                   />
 
                   <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%' }} onClick={() => setTab('insights')}>
-                    Open Insights & Routine
+                    See Insights
                     <span className="ob-arrow">→</span>
                   </button>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <button type="button" className="ob-text-btn" onClick={() => void handleExportJson()}>
-                      Export JSON
-                    </button>
-                    {!localSettings.monthlyBudgetMinor && (
+                  {!localSettings.monthlyBudgetMinor && (
+                    <div style={{ display: 'flex', justifyContent: 'center' }}>
                       <button type="button" className="ob-text-btn" onClick={() => setTab('settings')}>
-                        Set budget
+                        Set a monthly budget
                       </button>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {(overlaps.length > 0 || conflicts.some((c) => c.severity === 'high')) && (
@@ -1023,53 +961,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 const best = item ? getBestVerifiedSaving(item) : null;
                 if (item && best) void handleApplyOffer(item.id, best);
               }}
-              onOpenSettings={() => setTab('settings')}
             />
-          </div>
-        )}
-
-        {tab === 'stores' && (
-          <div style={{ maxWidth: 760 }}>
-            <h1 className="ob-serif" style={{ margin: '0 0 14px', fontSize: 30, fontWeight: 500 }}>
-              Tracked stores
-            </h1>
-            {(storesQuery ?? []).length === 0 ? (
-              <div className="ob-panel" style={{ padding: 28, color: 'var(--ob-muted)' }}>
-                Stores appear automatically as you add products or load the sample bag.
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {(storesQuery ?? []).map((store) => {
-                  const count = inBagItems.filter((i) => i.origin === store.origin).length;
-                  return (
-                    <div key={store.origin} className="ob-panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                        <StoreLogoTile
-                          name={store.displayName}
-                          origin={store.origin}
-                          logoDataUrl={store.logoDataUrl}
-                          monogramColor={store.monogramColor}
-                          size={40}
-                        />
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 600, fontSize: 14 }}>{store.displayName}</div>
-                          <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
-                            {store.platform} · {store.syncMode === 'live-api' ? 'Cart API sync' : 'Capture + deep link'} · {count} in bag
-                          </div>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="ob-btn ob-btn-secondary"
-                        onClick={() => void handleIgnoreStore(store.origin)}
-                      >
-                        {store.ignored ? 'Resume tracking' : 'Pause site'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
           </div>
         )}
 
@@ -1080,9 +972,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             </h1>
             <SettingsView
               settings={localSettings}
+              stores={storesQuery ?? []}
               logs={logs}
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
+              onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}
               onExportJson={() => void handleExportJson()}
               onImportJson={importBackupJson}
               onLoadSample={() => void loadSampleBag()}

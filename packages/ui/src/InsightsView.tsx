@@ -22,7 +22,6 @@ interface InsightsViewProps {
   onOpenInsights: (item: CartItemRecord) => void;
   onSaveForLater: (id: string) => void;
   onSwitchCheaper?: (itemId: string) => void;
-  onOpenSettings: () => void;
 }
 
 export const InsightsView: React.FC<InsightsViewProps> = ({
@@ -31,7 +30,6 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   onOpenInsights,
   onSaveForLater,
   onSwitchCheaper,
-  onOpenSettings,
 }) => {
   const [question, setQuestion] = useState('');
   const [aiReply, setAiReply] = useState<string | null>(null);
@@ -320,23 +318,12 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
         </section>
       ) : null}
 
-      {/* Opt-in Ask My Bag Stylist */}
-      <section className="ob-panel">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
-          <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
+      {/* Opt-in Ask My Bag Stylist — shown ONLY when user enables it in Advanced settings */}
+      {settings.aiProvider !== 'off' && (
+        <section className="ob-panel">
+          <h2 className="ob-serif" style={{ margin: '0 0 10px', fontSize: 20, fontWeight: 500 }}>
             Ask about your bag
           </h2>
-          {settings.aiProvider === 'off' && (
-            <button type="button" className="ob-text-btn" onClick={onOpenSettings}>
-              Connect LM Studio or API key →
-            </button>
-          )}
-        </div>
-        {settings.aiProvider === 'off' ? (
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--ob-muted)' }}>
-            Optional offline/BYOK stylist assistant is turned off. Connect a local LM Studio server or add your own Gemini/OpenAI key in Settings to ask questions about outfits, gaps, or what to cut first.
-          </p>
-        ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {[
@@ -384,8 +371,8 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
               </div>
             )}
           </div>
-        )}
-      </section>
+        </section>
+      )}
     </div>
   );
 };

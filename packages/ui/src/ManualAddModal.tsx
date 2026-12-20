@@ -53,6 +53,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
   const [category, setCategory] = useState<CategoryId | 'auto'>('auto');
   const [specs, setSpecs] = useState('');
   const [imageUrl, setImageUrl] = useState('');
+  const [showMore, setShowMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -240,39 +241,52 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div className="ob-field">
-              <label className="ob-label" htmlFor="ob-add-brand">Brand (optional)</label>
-              <input
-                id="ob-add-brand"
-                className="ob-input"
-                placeholder="Uniqlo"
-                value={brand}
-                onChange={(e) => setBrand(e.target.value)}
-              />
-            </div>
-            <div className="ob-field">
-              <label className="ob-label" htmlFor="ob-add-img">Image URL (optional)</label>
-              <input
-                id="ob-add-img"
-                className="ob-input"
-                placeholder="https://..."
-                value={imageUrl}
-                onChange={(e) => setImageUrl(e.target.value)}
-              />
-            </div>
-          </div>
+          <button
+            type="button"
+            className="ob-text-btn"
+            style={{ width: 'fit-content' }}
+            onClick={() => setShowMore((s) => !s)}
+          >
+            {showMore ? 'Hide extra details' : 'Add brand, photo or fabric (optional)'}
+          </button>
 
-          <div className="ob-field">
-            <label className="ob-label" htmlFor="ob-add-specs">Fabric or ingredients (optional)</label>
-            <input
-              id="ob-add-specs"
-              className="ob-input"
-              placeholder="100% Cotton  or  Aqua, Retinol, Squalane"
-              value={specs}
-              onChange={(e) => setSpecs(e.target.value)}
-            />
-          </div>
+          {showMore && (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="ob-field">
+                  <label className="ob-label" htmlFor="ob-add-brand">Brand</label>
+                  <input
+                    id="ob-add-brand"
+                    className="ob-input"
+                    placeholder="Uniqlo"
+                    value={brand}
+                    onChange={(e) => setBrand(e.target.value)}
+                  />
+                </div>
+                <div className="ob-field">
+                  <label className="ob-label" htmlFor="ob-add-img">Image URL</label>
+                  <input
+                    id="ob-add-img"
+                    className="ob-input"
+                    placeholder="https://..."
+                    value={imageUrl}
+                    onChange={(e) => setImageUrl(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="ob-field">
+                <label className="ob-label" htmlFor="ob-add-specs">Fabric or ingredients</label>
+                <input
+                  id="ob-add-specs"
+                  className="ob-input"
+                  placeholder="100% Cotton  or  Aqua, Retinol, Squalane"
+                  value={specs}
+                  onChange={(e) => setSpecs(e.target.value)}
+                />
+              </div>
+            </>
+          )}
 
           {error && (
             <div style={{ fontSize: 12.5, color: 'var(--ob-danger)' }}>{error}</div>
