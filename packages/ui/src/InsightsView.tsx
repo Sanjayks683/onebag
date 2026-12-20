@@ -163,7 +163,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
             }
             onClick={() => setDept('all')}
           >
-            All departments
+            All
             <span className="ob-dept-count">{active.reduce((s, i) => s + i.quantity, 0)}</span>
           </button>
           {populatedDepts.map((d) => {
@@ -197,7 +197,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
 
       {/* Calm KPI Row */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
-        <div className="ob-panel" style={{ borderTop: '3px solid var(--ob-ink)' }}>
+        <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-ink)' } as React.CSSProperties}>
           <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
             {effectiveDept === 'all' ? 'Total bag value' : `${DEPARTMENT_META[effectiveDept].shortLabel} total`}
           </div>
@@ -206,7 +206,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
           </div>
         </div>
 
-        <div className="ob-panel" style={{ borderTop: '3px solid var(--ob-success)' }}>
+        <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-success)' } as React.CSSProperties}>
           <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>Verified savings</div>
           <div
             className="ob-tabular"
@@ -217,7 +217,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
         </div>
 
         {(effectiveDept === 'all' || effectiveDept === 'wardrobe') && wardrobeItems.length > 0 && (
-          <div className="ob-panel" style={{ borderTop: '3px solid var(--ob-wardrobe)' }}>
+          <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-wardrobe)' } as React.CSSProperties}>
             <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>Wardrobe overlaps</div>
             <div
               className="ob-tabular"
@@ -229,7 +229,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
         )}
 
         {(effectiveDept === 'all' || effectiveDept === 'beauty') && beautyItems.length > 0 && (
-          <div className="ob-panel" style={{ borderTop: '3px solid var(--ob-beauty)' }}>
+          <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-beauty)' } as React.CSSProperties}>
             <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>Skincare alerts</div>
             <div
               className="ob-tabular"

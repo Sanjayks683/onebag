@@ -51,9 +51,13 @@ export const StoreLogoTile: React.FC<StoreLogoTileProps> = ({
         <img
           src={currentSrc}
           alt=""
-          loading="lazy"
           referrerPolicy="no-referrer"
           style={{ objectFit: 'contain', padding: size >= 32 ? 3 : 1 }}
+          onLoad={(e) => {
+            if (e.currentTarget.naturalWidth <= 1 || e.currentTarget.naturalHeight <= 1) {
+              setIdx((prev) => prev + 1);
+            }
+          }}
           onError={() => setIdx((prev) => prev + 1)}
         />
       ) : (

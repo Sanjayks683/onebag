@@ -209,16 +209,33 @@
 .ob-favicon-stack {
   display: flex;
   align-items: center;
+  gap: 6px;
 }
 
 .ob-favicon-stack > * {
-  margin-left: -7px;
-  box-shadow: 0 0 0 2px #fffdf9, 0 2px 6px rgba(31, 27, 22, 0.08);
-  border-radius: 999px;
+  border-radius: 9px;
+  box-shadow: 0 0 0 1px rgba(31, 27, 22, 0.08), 0 2px 6px rgba(31, 27, 22, 0.06);
 }
 
-.ob-favicon-stack > *:first-child {
-  margin-left: 0;
+/* Crisp KPI Card with flush top accent bar */
+.ob-kpi-card {
+  position: relative;
+  overflow: hidden;
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: var(--ob-r-card);
+  padding: 16px;
+  box-shadow: var(--ob-shadow-card);
+}
+
+.ob-kpi-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3.5px;
+  background: var(--kpi-accent, var(--ob-ink));
 }
 
 /* Visual Section Divider inside "All" view */
