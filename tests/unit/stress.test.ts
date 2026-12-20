@@ -13,9 +13,11 @@ import {
   detectOverlaps,
   doesVariantLabelMatch,
   extractCartRowHints,
+  extractFromDom,
   extractFromJsonLd,
   extractInlineHeaderLogoSvg,
   extractLogoCandidatesFromDom,
+  extractSelectedVariant,
   formatMoney,
   formatVariantSummary,
   getItemLineTotalMinor,
@@ -669,5 +671,26 @@ describe('security, XSS hardening, malformed inputs, and stress tests', () => {
       2000,
     );
     expect(usdPatch.mrpMinor).toBeNull();
+  });
+
+  it('skips hidden a11y headings and video-player ARIA labels on Amazon-style PDPs', () => {
+    document.body.innerHTML = `
+      <h1 class="a-offscreen">Product summary presents key product information Keyboard shortcut shift + alt + opt + D</h1>
+      <span id="productTitle">Minimalist 10% Niacinamide Face Serum 30ml</span>
+      <span class="brand">Brand: Minimalist</span>
+      <div class="vjs-menu">
+        <button aria-checked="true">descriptions off, selected</button>
+        <button aria-checked="true">Captions off, selected</button>
+      </div>
+      <div class="variation-swatches">
+        <button aria-checked="true">30 ml, selected</button>
+      </div>
+      <span class="a-price">₹445</span>
+    `;
+    const extracted = extractFromDom(document, 'https://www.amazon.in/dp/B08F9MF314');
+    expect(extracted.title).toBe('Minimalist 10% Niacinamide Face Serum 30ml');
+    expect(extracted.brand).toBe('Minimalist');
+    expect(extracted.variantLabel).toBe('30 ml');
+    expect(extractSelectedVariant(document)).toBe('30 ml');
   });
 });

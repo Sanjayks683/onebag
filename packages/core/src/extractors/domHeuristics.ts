@@ -100,7 +100,24 @@ export function findCardScope(button: Element): Element | null {
 }
 
 const VARIANT_NOISE_RE =
-  /^(go\s+to|slide|item\s+\d|image\s+\d|\d+\s*(?:of|\/)\s*\d+|pairs?\s+well|you\s+may\s+also|details?|description|reviews?|shipping|returns?|faq|ingredients?|how\s+to\s+use|benefits?|overview|features?|tabs?|menu|home|bag|cart|search|account|wishlist|close|next|prev|previous|play|pause)$/i;
+  /^(go\s+to|slide|item\s+\d|image\s+\d|\d+\s*(?:of|\/)\s*\d+|pairs?\s+well|you\s+may\s+also|details?|description|reviews?|shipping|returns?|faq|ingredients?|how\s+to\s+use|benefits?|overview|features?|tabs?|menu|home|bag|cart|search|account|wishlist|close|next|prev|previous|play|pause|mute|unmute|fullscreen|off|on)$/i;
+
+const VARIANT_NOISE_SUBSTR_RE =
+  /(?:captions?|subtitles?|descriptions?|audio\s+desc)\s+(?:off|on)|keyboard\s+shortcut|playback\s+speed|go\s+to\s+item|slide\s+\d|\d+\s+of\s+\d+/i;
+
+const TITLE_NOISE_RE =
+  /^(?:product\s+summary\s+presents|keyboard\s+shortcut|skip\s+to\b|main\s+content\b|search\s+results?\b)/i;
+
+function isScreenReaderOnly(el: Element): boolean {
+  const cls = typeof el.className === 'string' ? el.className : '';
+  if (/(?:^|\s)(?:sr-only|visually-hidden|a-offscreen|screen-reader-text|skip-link)(?:\s|$)/i.test(cls)) {
+    return true;
+  }
+  if (el.getAttribute('aria-hidden') === 'true') return true;
+  const style = (el.getAttribute('style') || '').toLowerCase();
+  if (/display\s*:\s*none|visibility\s*:\s*hidden/.test(style)) return true;
+  return false;
+}
 
 export function extractSelectedVariant(root: Element | Document): string | null {
   const parts: string[] = [];
@@ -114,10 +131,11 @@ export function extractSelectedVariant(root: Element | Document): string | null 
   ];
   for (const sel of activeSelectors) {
     const nodes = Array.from(root.querySelectorAll(sel));
-    for (const node of nodes.slice(0, 6)) {
+    for (const node of nodes.slice(0, 12)) {
+      if (isScreenReaderOnly(node)) continue;
       if (
         node.closest(
-          'header, nav, footer, [role="tablist"], [class*="carousel" i], [class*="slider" i], [class*="dots" i], [class*="pagination" i], [class*="recommend" i], [class*="upsell" i], [class*="accordion" i]',
+          'header, nav, footer, [role="tablist"], [role="menu"], [class*="carousel" i], [class*="slider" i], [class*="dots" i], [class*="pagination" i], [class*="recommend" i], [class*="upsell" i], [class*="accordion" i], [class*="vjs-" i], [class*="video-js" i], [class*="video-player" i], [class*="player" i], [class*="caption" i], [class*="subtitle" i], [class*="media-control" i]',
         )
       ) {
         continue;
@@ -126,12 +144,13 @@ export function extractSelectedVariant(root: Element | Document): string | null 
       const cleaned = rawTxt
         .replace(/^(?:select|choose|pick)\s+/i, '')
         .replace(/\s+(?:color|colour|shade|size)\s*$/i, '')
+        .replace(/,\s*selected$/i, '')
         .trim();
       if (
         cleaned &&
         cleaned.length <= 28 &&
         !VARIANT_NOISE_RE.test(cleaned) &&
-        !/^(?:go\s+to\s+item|slide\s+\d|\d+\s+of\s+\d+)/i.test(cleaned) &&
+        !VARIANT_NOISE_SUBSTR_RE.test(cleaned) &&
         !parts.some((p) => p.toLowerCase() === cleaned.toLowerCase())
       ) {
         parts.push(cleaned);
@@ -140,6 +159,29 @@ export function extractSelectedVariant(root: Element | Document): string | null 
     if (parts.length >= 2) break;
   }
   return parts.length > 0 ? parts.slice(0, 2).join(' · ') : null;
+}
+
+function extractBestTitle(scope: Document | Element, doc: Document, isCard: boolean): string | null {
+  const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+  const candidates = isCard
+    ? Array.from(scope.querySelectorAll('h2, h3, h4, [class*="title" i], [class*="name" i]'))
+    : Array.from(
+        scope.querySelectorAll(
+          '#productTitle, [itemprop="name"], [data-testid*="product-title" i], [class*="product-title" i], [class*="product__title" i], h1',
+        ),
+      );
+  for (const el of candidates) {
+    if (isScreenReaderOnly(el)) continue;
+    if (!isCard && el.closest('header, nav, footer, [role="dialog"], [class*="a11y" i], [class*="skip" i]')) {
+      continue;
+    }
+    const txt = clean(el.textContent);
+    if (!txt || txt.length < 3) continue;
+    if (TITLE_NOISE_RE.test(txt)) continue;
+    return txt;
+  }
+  const fallback = clean(doc.title.split(/[|\-–—]/)[0]);
+  return fallback && !TITLE_NOISE_RE.test(fallback) ? fallback : null;
 }
 
 export function extractFromDom(
@@ -151,11 +193,8 @@ export function extractFromDom(
   const card = clickedButton ? findCardScope(clickedButton) : null;
   const scope: Document | Element = card ?? doc;
 
-  // Title
-  const titleEl = card
-    ? scope.querySelector('h2, h3, h4, [class*="title" i], [class*="name" i]')
-    : scope.querySelector('h1, [data-testid*="product-title" i], [class*="product-title" i]');
-  const title = titleEl?.textContent?.trim() || doc.title.split(/[|\-–—]/)[0]?.trim() || null;
+  // Title (skip screen-reader-only / accessibility shortcut headings like Amazon's hidden h1)
+  const title = extractBestTitle(scope, doc, Boolean(card));
 
   // Product URL (prefer card image/product link for quick-add)
   let productUrl = pageUrl;
@@ -261,11 +300,14 @@ export function extractFromDom(
 
   const { specsText, ingredientsRaw } = card ? { specsText: null, ingredientsRaw: null } : extractSpecsAndInci(doc);
 
+  const rawBrand = scope.querySelector('[class*="brand" i], [itemprop="brand"]')?.textContent?.trim() ?? null;
+  const cleanBrand = rawBrand ? rawBrand.replace(/^(?:brand\s*:\s*|visit\s+the\s+)/i, '').replace(/\s+store$/i, '').trim() || null : null;
+
   return {
     origin,
     productUrl,
     title,
-    brand: scope.querySelector('[class*="brand" i], [itemprop="brand"]')?.textContent?.trim() ?? null,
+    brand: cleanBrand,
     imageUrl: bestImg,
     variantLabel: extractSelectedVariant(scope),
     priceMinor,
