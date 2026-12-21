@@ -1,0 +1,32 @@
+name: Bug Report
+description: Report a bug in OneBag extraction, sync, or UI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click Add to Cart
+        3. Open OneBag side panel / dashboard
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Browser & OneBag version
+      placeholder: Chrome 135, Windows 11, commit 390a265
+  - type: textarea
+    id: logs
+    attributes:
+      label: Screenshots or console output (optional)
+      description: Please remove any personal info before pasting.

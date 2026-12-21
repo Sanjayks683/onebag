@@ -1,0 +1,40 @@
+name: Store Compatibility Report
+description: Report a shopping website where capture, images, logos, variants, or removal sync didn't work
+title: "[Store]: "
+labels: ["store-compat"]
+body:
+  - type: input
+    id: store_url
+    attributes:
+      label: Store domain or product URL
+      placeholder: https://example.com/products/...
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Store platform (if known)
+      options:
+        - Unknown
+        - Shopify
+        - WooCommerce
+        - BigCommerce
+        - Magento
+        - SFCC / Demandware
+        - Custom SPA / Next.js
+  - type: checkboxes
+    id: issues
+    attributes:
+      label: What failed?
+      options:
+        - label: Item not captured on Add to Cart
+        - label: Wrong or missing price / currency
+        - label: Missing or wrong product image
+        - label: Missing or wrong store logo
+        - label: Wrong category or department (Wardrobe / Beauty / Accessories)
+        - label: Size / variant merge issue
+        - label: Removal or qty update didn't sync
+  - type: textarea
+    id: notes
+    attributes:
+      label: Extra details (expected values, currency, browser)
