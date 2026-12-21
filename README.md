@@ -1,24 +1,34 @@
-# OneBag — Universal Lifestyle Cart (Prototype 1)
+# OneBag — Open-Source Universal Lifestyle Cart
 
-Local-first, open-source universal shopping cart across clothing, footwear, skincare, makeup, haircare, fragrance, and accessories. Zero accounts, zero tracking, zero affiliate hijacking.
+[![CI](https://github.com/Sanjayks683/onebag/actions/workflows/ci.yml/badge.svg)](https://github.com/Sanjayks683/onebag/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-1f1b16.svg)](LICENSE)
 
-## What's Inside
+**One clean, private shopping bag across every clothing, footwear, skincare, makeup, haircare, fragrance, and accessories store you shop.** Zero accounts, zero tracking, zero affiliate hijacking.
 
-- **`packages/tokens`** — Editorial warm-linen design system (`#F6F3EC` / `#FFFDF9`, `Newsreader` + `Plus Jakarta Sans` + `IBM Plex Mono`) with typed JS tokens ready for Phase 2 React Native.
-- **`packages/core`** — Pure TypeScript engine:
-  - 4-tier universal lifestyle-store & add-to-cart detection (Shopify, WooCommerce, BigCommerce, Magento, SFCC, JSON-LD `ProductGroup`/`gtin13`, OpenGraph, Shadow-DOM-safe clicks + Quick-Add card scoping).
-  - High-res store logo resolver + deterministic monogram fallback.
-  - Cross-store cheaper-price matcher (zero-key smart compare links + optional BYO SerpApi / Serper / SearXNG) with exact-size/unit/counterfeit verification.
-  - Skincare active-ingredient conflict checker & AM/PM alternating routine builder (+ optional Open Beauty Facts barcode lookup).
-  - Fabric composition checks (with utility/rainwear exemptions), unit-price normalization, cost-per-wear slider, duplicate overlap detector, and trim-to-budget simulator.
-- **`packages/ui`** — Uniform React components shared identically by the Chrome Side Panel (`400px`) and Full Dashboard (`1280px+`).
-- **`apps/extension`** — Unpacked Chrome/Edge **Manifest V3** extension with `world: "MAIN"` native `fetch`/`XHR` interception, `ISOLATED` content bridge, Shadow-DOM undo toast, Dexie IndexedDB + `BroadcastChannel` live sync, and locally bundled fonts (zero CDN requests).
+OneBag runs locally in your browser (Chrome/Edge **Manifest V3** Side Panel + full-page Dashboard), persists everything in IndexedDB across restarts, and helps you compare, de-duplicate, and plan before you hit checkout.
+
+---
+
+## Features
+
+- **Universal Auto-Capture** — 4-tier detection across Shopify, WooCommerce, BigCommerce, Magento, SFCC, Next.js/React SPAs, and marketplaces (JSON-LD `Product`/`ProductGroup`, OpenGraph, `world: "MAIN"` `fetch`/`XHR` interception incl. `Request` bodies, Shadow-DOM-safe clicks, and Quick-Add card scoping).
+- **Bidirectional Cart Sync** — Removing items, changing quantities, clearing the bag, or completing checkout (`/thank_you`) on supported stores syncs back to OneBag automatically (with batch **Undo** and guards against partial snapshots).
+- **Multi-Size & Variant Merging** — Adding two sizes or shades of the same product merges them cleanly onto a single card with per-size pricing and variant-aware Undo.
+- **Real Brand Logos & Exact Product Photos** — Grabs the store's own logo and exact product image at capture time and caches them locally as data URLs (never invents fake logos or stock category art).
+- **Clean Department Separation** — Strictly separates **Wardrobe** (`clothes`, `footwear`), **Beauty** (`skincare`, `makeup`, `haircare`), and **Accessories & More** (auto-hidden when empty), with an SVG spend donut and boutique department accents.
+- **Buying Intelligence** — Skincare active-ingredient overlap checks + `AM` / `PM · Night A` / `PM · Night B` routine builder, fabric composition flags (with utility/rainwear exemptions), duplicate/color-type overlap detection, trim-to-budget simulator, and cost-per-wear estimates.
+- **Cross-Store Compare** — Zero-key smart compare links (Google Shopping, Myntra, Ajio, Nykaa, Tira, Amazon, Sephora, Ulta, ASOS, Nordstrom) plus optional BYO SerpApi / Serper / SearXNG with exact-size, unit-price, and counterfeit checks.
+
+---
 
 ## Quick Start
 
 ```bash
+git clone https://github.com/Sanjayks683/onebag.git
+cd onebag
 npm install
 node scripts/generate-icons.mjs
+npm run typecheck
 npm test
 npm run build
 npm run audit:bundle
@@ -28,15 +38,52 @@ npm run audit:bundle
 1. Open `chrome://extensions` (or `edge://extensions`).
 2. Enable **Developer mode**.
 3. Click **Load unpacked** and select `apps/extension/dist`.
-4. Click the **OneBag** toolbar icon to open the persistent Side Panel, or **Load Sample Bag** to explore every feature immediately.
+4. Click the **OneBag** toolbar icon to open the Side Panel, or click **Load Sample Bag** to explore everything immediately.
 
 ### Preview in Browser (No Install Needed)
 ```bash
 npm run dev
 ```
-Open `http://localhost:5173` — click **Load Sample Bag** and use **Side panel view / Full view** in the header to test both layouts.
+Open `http://localhost:5173`.
 
-## Privacy Notes
-- All data stays inside browser IndexedDB (`onebag_local_v1`).
-- Optional external hosts (`world.openbeautyfacts.org`, `serpapi.com`, `google.serper.dev`, local LM Studio `127.0.0.1:1234`) live in `optional_host_permissions` and are never contacted unless you opt in via Settings.
-- Exported JSON backups automatically strip any saved API keys.
+---
+
+## Architecture
+
+| Package | Purpose |
+| --- | --- |
+| `packages/tokens` | Warm editorial design tokens (`Newsreader` + `Plus Jakarta Sans` + `IBM Plex Mono`) ready for Phase 2 React Native |
+| `packages/core` | Pure TypeScript extractors, classifiers, bidirectional sync parsers, skincare/fabric intelligence, price matcher, and insights |
+| `packages/ui` | Shared React components rendered in both the Side Panel (`400px`) and Full Dashboard (`1280px+`) |
+| `apps/extension` | Chrome/Edge MV3 extension (`main-interceptor.ts`, `content-bridge.ts`, `background.ts`, Dexie `db.ts`) |
+| `tests/unit` | Vitest unit, XSS security, and 1,000-item stress test suite |
+
+---
+
+## Privacy & Minimal Permissions
+
+- **Permissions:** strictly `["sidePanel", "favicon"]`.
+- **Storage:** 100% local in browser IndexedDB (`onebag_local_v1`) — persists after closing the browser.
+- **Optional hosts:** `world.openbeautyfacts.org`, `serpapi.com`, `google.serper.dev`, and local `127.0.0.1:1234` sit in `optional_host_permissions` and are never contacted unless you opt in.
+- **Safe exports:** exported JSON backups automatically strip any saved API keys.
+- **Sanitized network relay:** cookies, headers, and PII are stripped before leaving the page context.
+
+---
+
+## Looking for Contributors
+
+OneBag is in active **v0.1** development and we'd love help with:
+
+- **Store compatibility** — test and improve extractors for your favorite local/indie D2C stores, WooCommerce, BigCommerce, Magento, and SFCC (see the [Store Compatibility issue template](.github/ISSUE_TEMPLATE/store_compatibility.yml)).
+- **On-demand "Verify carts" reconciliation** — cross-device cart checks when logged into the same store account on mobile and desktop.
+- **Live FX rates** — replace static default currency conversion rates with an optional cached open rate source.
+- **Cross-browser support** — Firefox and Safari Web Extension builds.
+- **Phase 2 mobile app** — React Native Share-Sheet companion with optional E2EE sync.
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) to get started, or browse issues.
+
+---
+
+## License
+
+[MIT](LICENSE)
