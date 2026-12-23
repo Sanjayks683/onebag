@@ -6,6 +6,8 @@ Last updated: 24 December 2026
 
 ## What OneBag looks at
 
+OneBag is off until you press "Agree and start" on its welcome page. Before that it reads nothing.
+
 To notice when you add, change or remove something in a store's bag, OneBag runs on the web pages you open. It checks whether a page looks like a clothing, shoe, beauty or home store. If it does, it looks at:
 
 - **The product on the page:** name, brand, size or colour, price, photo, description, material or ingredients.
@@ -47,7 +49,7 @@ OneBag never sells your data, never uses or passes it on for advertising, and ne
 ## How long it is kept, and how to delete it
 
 - Everything stays until you delete it. Removed items leave the History screen after 30 days, but stay in your browser's storage until you delete all data.
-- **Settings → Delete all local data** erases everything OneBag has saved.
+- **Settings → Delete all local data** erases everything OneBag has saved and switches it off until you agree again.
 - Removing OneBag from your browser also erases it.
 - **Settings → Export Backup** saves a copy as a file on your computer. That file has no keys in it, but it does list your items. You decide where it goes.
 - **Settings → Advanced options → Tracked sites** lets you pause a store.

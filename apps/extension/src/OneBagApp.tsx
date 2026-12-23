@@ -47,6 +47,7 @@ import {
   StoreGroupCard,
   StoreLogoTile,
   UndoToast,
+  Welcome,
   type ManualItemInput,
 } from '@onebag/ui';
 import {
@@ -180,6 +181,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const [addOpen, setAddOpen] = useState(false);
   const [toast, setToast] = useState<UndoToastState | null>(null);
   const [localSettings, setLocalSettings] = useState<OneBagSettings>(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [addNotice, setAddNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
@@ -188,7 +190,9 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const logsQuery = useLiveQuery(async () => db.logs.orderBy('timestamp').reverse().toArray(), []);
 
   useEffect(() => {
-    void getSettings().then(setLocalSettings);
+    void getSettings()
+      .then(setLocalSettings)
+      .finally(() => setSettingsLoaded(true));
     void consolidateExistingBagVariants();
     if (typeof BroadcastChannel === 'undefined') return;
     const ch = new BroadcastChannel('onebag-sync');
@@ -851,6 +855,15 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const isCompact = mode === 'sidepanel';
   // With a single department there are no tabs, so "all" and that department are the same view
   const shownDept = effectiveDept === 'all' && populatedDepts.length === 1 ? populatedDepts[0]! : effectiveDept;
+
+  if (!settingsLoaded) return null;
+  if (!localSettings.agreedAt) {
+    const agree = async () => {
+      setLocalSettings(await saveSettings({ agreedAt: Date.now() }));
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) void chrome.runtime.sendMessage({ type: 'ONEBAG_AGREED' }).catch(() => {});
+    };
+    return <Welcome compact={isCompact} onAgree={() => void agree()} />;
+  }
 
   // Sidepanel Mode (Chrome MV3 persistent panel)
   if (isCompact) {

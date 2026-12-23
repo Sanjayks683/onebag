@@ -161,6 +161,12 @@ function emitPlatformHint(): void {
   window.postMessage({ __onebag: true, type: 'ONEBAG_PLATFORM_HINTS', hints }, '*');
 }
 
+/** Set on the page itself, so its frames see it too, once OneBag is allowed to run and asks for the first time. */
+const LISTENING = '__onebagListening';
+function isListening(): boolean {
+  return Boolean((host as unknown as Record<string, boolean> | null)?.[LISTENING]);
+}
+
 function relay(
   url: string,
   method: string,
@@ -170,6 +176,7 @@ function relay(
   sentAt: number,
   { kind, operation }: CartRequest,
 ): void {
+  if (!isListening()) return;
   const absoluteUrl = toAbsolute(url);
   let parsed: unknown = null;
   try {
@@ -304,14 +311,10 @@ function relay(
 
   if (window !== host) return;
 
-  // The bridge script starts later than DOMContentLoaded, so it asks for the hints once it is listening
+  // Silent until the bridge script asks, which it only does once the shopper has agreed on the welcome page
   window.addEventListener('message', (event) => {
-    if (event.source === window && event.data?.__onebag === true && event.data.type === 'ONEBAG_REQUEST_HINTS') emitPlatformHint();
-  });
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', emitPlatformHint, { once: true });
-  } else {
+    if (event.source !== window || event.data?.__onebag !== true || event.data.type !== 'ONEBAG_REQUEST_HINTS') return;
+    (window as unknown as Record<string, boolean>)[LISTENING] = true;
     emitPlatformHint();
-  }
+  });
 })();

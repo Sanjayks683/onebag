@@ -69,6 +69,8 @@ let detectedPlatform: PlatformKind = 'custom';
 /** When the store itself last told what is in the cart. */
 let lastStoreWordAt = 0;
 let siteActive = false;
+/** False until the shopper has agreed on the welcome page. Nothing is read or watched before that. */
+let started = false;
 let lastObservedHref = window.location.href;
 let checkedEmptyForHref = '';
 let checkedThankYouForHref = '';
@@ -720,6 +722,7 @@ function checkCartLifecyclePages(): void {
 
 // Listen for MAIN-world messages
 window.addEventListener('message', (event) => {
+  if (!started) return;
   // Same-site frames pass on what they see too: some stores keep the bag in one
   if (event.origin !== window.location.origin || !event.data || event.data.__onebag !== true) return;
 
@@ -840,7 +843,7 @@ function isInBag(target: Element): boolean {
 document.addEventListener(
   'click',
   (event) => {
-    if (!siteActive && !isCartPagePath(window.location.pathname)) return;
+    if (!started || (!siteActive && !isCartPagePath(window.location.pathname))) return;
     const target = event.composedPath()[0];
     if (!(target instanceof Element) || target.closest('#onebag-toast-host')) return;
 
@@ -870,6 +873,7 @@ document.addEventListener(
 document.addEventListener(
   'change',
   (event) => {
+    if (!started) return;
     const target = event.composedPath()[0];
     if (!(target instanceof Element) || !/^(?:select|input)$/i.test(target.tagName)) return;
     if ((siteActive || isCartPagePath(window.location.pathname)) && isInBag(target)) noteCartAction(true);
@@ -924,7 +928,8 @@ function watchUnreadableRow(cartAction: { el: Element; action: 'remove' | 'decre
 
 // Support manual "Add current page" from Side Panel
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === 'ONEBAG_EXTRACT_CURRENT_PAGE') {
+  if (msg?.type === 'ONEBAG_START') start();
+  if (msg?.type === 'ONEBAG_EXTRACT_CURRENT_PAGE' && started) {
     const { jsonLd, candidates } = readPage();
     sendResponse({ candidate: mergeCandidates(candidates), ...describeStore(jsonLd.orgName, jsonLd.orgLogo) });
     return true;
@@ -945,29 +950,37 @@ const recheckRoute = () => {
     }, 500);
   }
 };
-window.addEventListener('popstate', recheckRoute);
-window.setInterval(recheckRoute, 1200);
+function start(): void {
+  if (started) return;
+  started = true;
+  window.addEventListener('popstate', recheckRoute);
+  window.setInterval(recheckRoute, 1200);
 
-runClassification();
-checkCartLifecyclePages();
-// A moment later, once the store's own size names have arrived
-window.setTimeout(checkSeenPrice, 800);
-previousPageAdd = takePendingAdd();
-if (isCartPagePath(window.location.pathname)) bagRows = recallRows();
-bagRowsPath = window.location.pathname;
-// The MAIN-world script announces platform and currency before this one is listening, so ask for a repeat
-window.postMessage({ __onebag: true, type: 'ONEBAG_REQUEST_HINTS' }, '*');
-window.setTimeout(() => {
-  if (previousPageAdd && canAskStore(detectedPlatform)) askSoon([0, 2000], { removing: false, details: previousPageAdd.candidate });
-  else confirmPendingAdd();
-  openCartPage();
-}, 400);
-// Some cart pages fill in their list a little later
-window.setTimeout(confirmPendingAdd, 2200);
-// Back to a cart page kept in memory: what it shows may be old, but the store can be asked again
-window.addEventListener('pageshow', (e) => {
-  if (!e.persisted) return;
-  openedCartFor = '';
-  waitingAdds = [];
-  if (canAskStore(detectedPlatform)) openCartPage();
+  runClassification();
+  checkCartLifecyclePages();
+  // A moment later, once the store's own size names have arrived
+  window.setTimeout(checkSeenPrice, 800);
+  previousPageAdd = takePendingAdd();
+  if (isCartPagePath(window.location.pathname)) bagRows = recallRows();
+  bagRowsPath = window.location.pathname;
+  // The MAIN-world script announces platform and currency before this one is listening, so ask for a repeat
+  window.postMessage({ __onebag: true, type: 'ONEBAG_REQUEST_HINTS' }, '*');
+  window.setTimeout(() => {
+    if (previousPageAdd && canAskStore(detectedPlatform)) askSoon([0, 2000], { removing: false, details: previousPageAdd.candidate });
+    else confirmPendingAdd();
+    openCartPage();
+  }, 400);
+  // Some cart pages fill in their list a little later
+  window.setTimeout(confirmPendingAdd, 2200);
+  // Back to a cart page kept in memory: what it shows may be old, but the store can be asked again
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    openedCartFor = '';
+    waitingAdds = [];
+    if (canAskStore(detectedPlatform)) openCartPage();
+  });
+}
+
+chrome.runtime.sendMessage({ type: 'ONEBAG_MAY_START' }, (res: { allowed?: boolean } | undefined) => {
+  if (!chrome.runtime.lastError && res?.allowed) start();
 });

@@ -67,6 +67,7 @@ Open `http://localhost:5173`.
 ## Privacy & Minimal Permissions
 
 - **Permissions:** strictly `["sidePanel", "favicon"]`.
+- **Off until you agree:** a welcome page explains what OneBag reads. Nothing runs on any page before you press "Agree and start".
 - **Storage:** 100% local in browser IndexedDB (`onebag_local_v1`) — persists after closing the browser.
 - **Outside services:** ingredient lookup, price search and the assistant are contacted only when you press their button; the last two also need your own setup first.
 - **Safe exports:** exported JSON backups automatically strip any saved API keys.

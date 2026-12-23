@@ -19,6 +19,10 @@ import { buildDirectStoreIconCandidates, thumbnailUrl, type CartItemRecord, type
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
   void updateExtensionBadge();
+  // Nothing works before the shopper has agreed, so ask right away
+  void getSettings().then((s) => {
+    if (!s.agreedAt) void chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') });
+  });
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -224,10 +228,34 @@ async function cacheMediaInBackground(
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   const handler = typeof msg?.type === 'string' && Object.hasOwn(handlers, msg.type) ? handlers[msg.type] : undefined;
+  if (msg?.type === 'ONEBAG_MAY_START') {
+    getSettings().then(
+      (s) => sendResponse({ allowed: Boolean(s.agreedAt) }),
+      () => sendResponse({ allowed: false }),
+    );
+    return true;
+  }
+  if (msg?.type === 'ONEBAG_AGREED') {
+    void startOpenPages();
+    return false;
+  }
   if (!handler) return false;
-  handler(msg).then(
+  runIfAgreed(handler, msg).then(
     (res) => sendResponse({ ok: true, ...res }),
     (err: unknown) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'OneBag could not save that change.' }),
   );
   return true;
 });
+
+async function runIfAgreed(handler: Handler, msg: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (!(await getSettings()).agreedAt) throw new Error('OneBag is off until you agree on its welcome page.');
+  return handler(msg);
+}
+
+/** Pages opened before the shopper agreed have been waiting for this. */
+async function startOpenPages(): Promise<void> {
+  if (!(await getSettings()).agreedAt) return;
+  for (const tab of await chrome.tabs.query({})) {
+    if (tab.id !== undefined) void chrome.tabs.sendMessage(tab.id, { type: 'ONEBAG_START' }).catch(() => {});
+  }
+}

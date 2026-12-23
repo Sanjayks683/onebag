@@ -257,6 +257,8 @@ export type PriceMatchProviderKind = 'smart-links' | 'serpapi' | 'serper' | 'sea
 export type AiProviderKind = 'off' | 'lmstudio' | 'gemini' | 'openai';
 
 export interface OneBagSettings {
+  /** When the shopper agreed to OneBag reading store pages. Until then it does nothing on any page. */
+  agreedAt: number | null;
   displayCurrency: CurrencyCode;
   region: 'in' | 'us' | 'gb' | 'eu';
   monthlyBudgetMinor: number | null;
@@ -275,6 +277,7 @@ export interface OneBagSettings {
 }
 
 export const DEFAULT_SETTINGS: OneBagSettings = {
+  agreedAt: null,
   displayCurrency: 'INR',
   region: 'in',
   monthlyBudgetMinor: null,

@@ -35,7 +35,7 @@ GOOD TO KNOW
 • Skincare tips are general information, not medical advice.
 
 WHY OneBag ASKS TO READ WEBSITES
-You could shop at any store, so OneBag has to be able to notice "Add to bag" on any store's page. It reads product and bag details on shopping pages and keeps them in your browser.
+You could shop at any store, so OneBag has to be able to notice "Add to bag" on any store's page. It asks for your OK first, then reads product and bag details on shopping pages and keeps them in your browser.
 ```
 
 | Field | Choose or paste |
@@ -75,7 +75,7 @@ Shows a store's icon next to its items when the store's own logo can't be loaded
 Host permission (all websites)
 
 ```text
-Shoppers can use any online store, and there is no fixed list of them. OneBag needs to run on store pages to notice when a product is added to, changed in or removed from the store's bag, and to read that product's name, size, price and photo. It also loads product photos and store logos so they can be shown in the list. Pages that don't look like a store are left alone. Everything is saved in the user's browser and nothing is sent to the developer.
+Shoppers can use any online store, and there is no fixed list of them. OneBag needs to run on store pages to notice when a product is added to, changed in or removed from the store's bag, and to read that product's name, size, price and photo. It also loads product photos and store logos so they can be shown in the list. Nothing is read until the user agrees on the welcome page that opens after installing. Pages that don't look like a store are left alone. Everything is saved in the user's browser and nothing is sent to the developer.
 ```
 
 **Remote code:** No, I am not using remote code.
