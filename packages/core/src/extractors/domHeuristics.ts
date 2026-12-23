@@ -138,9 +138,10 @@ export function isSizeLabel(text: string): boolean {
 /** A size or colour picked in the little window that opens after "Add". */
 export function readOptionLabel(el: Element | null): string | null {
   const option = el?.closest('button, li, label, a, [role="option"], [role="radio"], [role="button"]');
-  if (!option || !isSingleControl(option)) return null;
-  const text = (option.textContent || option.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-  return isSizeLabel(text) ? text : null;
+  const label = (e: Element) => (e.textContent || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+  if (option && isSingleControl(option) && isSizeLabel(label(option))) return label(option);
+  // Some stores make sizes out of plain boxes. A bare number there could be anything, so only "M", "XL", "UK 7"
+  return el && el.childElementCount <= 1 && /[a-z]/i.test(label(el)) && isSizeLabel(label(el)) ? label(el) : null;
 }
 
 /** Walk up 6 ancestors / enclosing form to avoid firing on unrelated buttons (e.g. "Add item" in SaaS). */

@@ -31,14 +31,16 @@ const PLUS_RE = /\b(?:increase|increment|plus)\b|(?:^|[-_])(?:plus|increase|incr
 const SAVED_ROW_RE = /\bmove\s+(?:back\s+)?to\s+(?:my\s+)?(?:bag|cart|basket)\b|\badd\s+to\s+(?:bag|cart|basket)\b/i;
 const SUMMARY_RE = /\b(?:sub\s?total|order\s+(?:summary|total)|grand\s+total|proceed\s+to\s+checkout)\b/i;
 const ACTION_TEXT_RE =
-  /^(?:edit|remove|delete|update|change|save(?:\s+for\s+later)?|move\s+to\b.*|add\s+to\b.*|view\b.*|see\b.*|share|details?|compare\b.*|×|x|\+|-|−|qty.*|size\s+guide.*|in\s+stock.*|free\s.*)$/i;
+  /^(?:edit\b.*|remove|delete|update|change|wishlist|save(?:\s+for\s+later)?|move\s+to\b.*|add\s+to\b.*|view\b.*|see\b.*|share|details?|compare\b.*|×|x|\+|-|−|qty.*|size\s+guide.*|in\s+stock.*|free\s.*)$/i;
 const SIZE_LABEL_RE = /^(?:size|colou?r|shade|variant|option|style|taille|größe|farbe|talla|taglia|maat)\s*[:\-–]?\s+?(\S.{0,38})$/i;
 const BARE_SIZE_RE = /^(?:x{0,3}s|m|x{0,4}l|\d{1,2}xl|free\s?size|one\s?size|(?:uk|us|eu)\s?\d{1,2}(?:\.5)?|\d{1,4}\s?(?:ml|g|gm|oz))$/i;
 const ASIDE_SEL =
   '[class*="recommend" i], [class*="upsell" i], [class*="related" i], [class*="recently" i], [class*="wishlist" i], [class*="saved" i], [id*="saved" i], [class*="cross-sell" i]';
 
 const TITLE_SEL =
-  '[class*="title" i], [class*="name" i], [data-testid*="title" i], [data-testid*="name" i], [data-test-id*="title" i], [data-test-id*="name" i], [data-test*="title" i], [data-test*="name" i], h2, h3, h4, h5';
+  '[class*="title" i], [class*="name" i], [data-testid*="title" i], [data-testid*="name" i], [data-test-id*="title" i], [data-test-id*="name" i], [data-test*="title" i], [data-test*="name" i], h1, h2, h3, h4, h5';
+/** The page's own heading ("Bag (7)") and photo descriptions that are really file addresses. */
+const NOT_A_PRODUCT_RE = /^(?:(?:my|your|the|shopping)\s+)*(?:bag|cart|basket|trolley)\b[^\p{L}]*(?:\d+\s*items?\W*)?$|https?:|\.(?:jpe?g|png|webp|avif)\b|^image\s+of\b/iu;
 const NOT_A_NAME_RE = /(?:\.\.\.|…)$|^(?:ships?|deliver\w*|arriv\w*|only\s+\d|sold\s+by|by\s|save\s|mrp|you\s+save)/i;
 
 const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
@@ -156,10 +158,10 @@ function nameWithin(el: Element, usable: (raw: string | null | undefined) => str
   return parts.length > 0 ? parts.reduce((a, b) => (b.length > a.length ? b : a)) : el.textContent;
 }
 
-function readTitle(row: Element): string | null {
+function readTitle(row: Element, plainText = false): string | null {
   const usable = (raw: string | null | undefined) => {
     const text = clean(raw);
-    return text.length >= 3 && text.length <= 200 && !ACTION_TEXT_RE.test(text) && /\p{L}{2}/u.test(text) && !/^(?:₹|rs\.?|\$|€|£)\s?\d/i.test(text) ? text : null;
+    return text.length >= 3 && text.length <= 200 && !ACTION_TEXT_RE.test(text) && !NOT_A_PRODUCT_RE.test(text) && /\p{L}{2}/u.test(text) && !/^(?:₹|rs\.?|\$|€|£)\s?\d/i.test(text) ? text : null;
   };
   const links = productLinks(row);
   const named = Array.from(row.querySelectorAll(TITLE_SEL)).filter((el) => !el.closest('label, select, button'));
@@ -178,7 +180,30 @@ function readTitle(row: Element): string | null {
     const text = usable(img.getAttribute('alt'));
     if (text) return text;
   }
-  return null;
+  if (!plainText) return null;
+  // Nothing says "this is the name": take the longest piece of text that isn't a price, a size, a discount or a button
+  const texts = Array.from(row.querySelectorAll('*'))
+    .filter((el) => el.childElementCount === 0 && !el.closest('button, label, select, svg, script, style, [role="button"]') && !isRowNoise(el))
+    .flatMap((el) => usable(el.textContent) ?? [])
+    .filter((t) => t.length >= 6 && !NOT_A_NAME_RE.test(t) && !SIZE_LABEL_RE.test(t) && !BARE_SIZE_RE.test(t) && !/%|₹|\bRs\b|\boff\b|\d{3,}/i.test(t));
+  return texts.length > 0 ? texts.reduce((a, b) => (b.length > a.length ? b : a)) : null;
+}
+
+/** "[icon] 1 [icon]": many stores draw − and + as bare pictures. The number between them gives them away. */
+function pictureSteppers(area: Element): Marker[] {
+  const isPicture = (el: Element | null | undefined): el is Element =>
+    Boolean(el) && !clean(el!.textContent) && (/^(?:svg|img|i|button)$/i.test(el!.tagName) || el!.getAttribute('role') === 'button' || el!.querySelector('svg, img, i') !== null) && !el!.querySelector('input, a[href], picture');
+  return Array.from(area.querySelectorAll('span, div, p, b, input')).flatMap((el) => {
+    const value = el.tagName === 'INPUT' ? (el as HTMLInputElement).value : el.childElementCount === 0 ? clean(el.textContent) : '';
+    if (!/^\d{1,2}$/.test(value)) return [];
+    let box: Element | null = el;
+    for (let i = 0; i < 3 && box && box !== area; i += 1, box = box.parentElement) {
+      const [before, after]: Array<Element | null> = [box.previousElementSibling, box.nextElementSibling];
+      if (isPicture(before) && isPicture(after)) return [{ el: before, kind: 'minus' as const }, { el: after, kind: 'plus' as const }];
+      if (before || after) break;
+    }
+    return [];
+  });
 }
 
 function readVariant(row: Element, title: string): string | null {
@@ -220,7 +245,8 @@ function readUnitPrice(row: Element, quantity: number | null, fallbackCurrency: 
   const prices: Array<{ priceMinor: number; currency: string }> = [];
   for (const el of Array.from(row.querySelectorAll('*'))) {
     if (el.childElementCount > 1 || el.closest('del, s, strike, option, [class*="strike" i], [class*="compare" i], [class*="mrp" i], [class*="original" i]')) continue;
-    const text = clean(el.textContent);
+    // "70% ₹524": the discount stands in front of the price
+    const text = spacedText(el).replace(/^[-−–(]*\d{1,2}\s?%\s*\)?\s*(?:off)?\s*/i, '');
     if (text.length > 24 || !/\d/.test(text) || !/₹|\bRs\.?|\$|€|£|¥|\bAED\b|\bINR\b/i.test(text) || /save|off|%/i.test(text)) continue;
     const parsed = parsePrice(text, null, fallbackCurrency);
     if (parsed) prices.push(parsed);
@@ -280,6 +306,9 @@ export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
       const question = el.closest('[role="dialog"], [role="alertdialog"], dialog');
       return question && question !== area && area.contains(question) ? [] : [{ el, kind }];
     });
+    for (const m of pictureSteppers(area)) {
+      if (isShown(m.el) && !m.el.closest(`footer, nav, ${ASIDE_SEL}`) && !markers.some((o) => o.el.contains(m.el) || m.el.contains(o.el))) markers.push(m);
+    }
     // An icon inside its own button is one control, not two
     const single = markers.filter((m) => !markers.some((o) => o !== m && o.kind === m.kind && o.el.contains(m.el)));
     const crowded = (el: Element) => {
@@ -292,25 +321,45 @@ export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
     };
 
     const found: Element[] = [];
+    const looseRows = new Set<Element>();
     for (const { el } of single) {
       if (found.some((r) => r.contains(el))) continue;
       let row: Element | null = null;
-      for (let cur = el.parentElement; cur && cur !== area && !crowded(cur); cur = cur.parentElement) {
-        if (!readTitle(cur)) continue;
-        row = cur;
-        // The name and the quantity often sit in neighbouring columns
-        for (let up: Element | null = cur, i = 0; up && up !== area && i < 5 && !crowded(up) && !SUMMARY_RE.test(spacedText(up)); up = up.parentElement, i += 1) {
-          if (single.some((m) => m.kind !== 'remove' && up!.contains(m.el)) || readQuantity(up, single) !== null) {
-            row = up;
-            break;
+      let plain = false;
+      for (const loose of [false, true]) {
+        for (let cur = el.parentElement; cur && cur !== area && !crowded(cur); cur = cur.parentElement) {
+          const summary = SUMMARY_RE.test(spacedText(cur));
+          if (!readTitle(cur, loose)) {
+            if (summary) break;
+            continue;
           }
+          row = cur;
+          plain = loose;
+          // The name and the quantity often sit in neighbouring columns
+          for (let up: Element | null = cur, i = 0; up && up !== area && i < 5 && !crowded(up) && !SUMMARY_RE.test(spacedText(up)); up = up.parentElement, i += 1) {
+            if (single.some((m) => m.kind !== 'remove' && up!.contains(m.el)) || readQuantity(up, single) !== null) {
+              row = up;
+              break;
+            }
+          }
+          break;
         }
-        break;
+        if (row) break;
       }
+      // The photo and link are often in a column of their own
+      const pictured = (e: Element) => productLinks(e).length > 0 || Array.from(e.querySelectorAll('img')).some((img) => !img.closest('button'));
+      for (let up: Element | null = row, i = 0; row && up && up !== area && i < 5 && !crowded(up) && !SUMMARY_RE.test(spacedText(up)); up = up.parentElement, i += 1) {
+        if (pictured(up)) {
+          row = up;
+          break;
+        }
+      }
+      if (row && plain) looseRows.add(row);
       if (row && !isOfferedRow(row)) found.push(row);
     }
     for (const el of found.filter((r) => !found.some((o) => o !== r && o.contains(r)))) {
-      const title = readTitle(el)!;
+      const title = readTitle(el, looseRows.has(el));
+      if (!title) continue;
       const quantity = readQuantity(el, single);
       const price = readUnitPrice(el, quantity, fallbackCurrency);
       const href = productLinks(el)[0]?.getAttribute('href');

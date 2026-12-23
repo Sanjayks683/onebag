@@ -584,6 +584,8 @@ function recallRows(): CartRow[] {
 function bagLooksEmpty(): boolean {
   if (isExplicitEmptyCartPage(document, window.location.pathname)) return true;
   if (bagBadge > 0 && (readCartBadgeCount(document) ?? 0) === 0) return true;
+  // "Subtotal ₹0" says the same without words
+  if (isCartPagePath(window.location.pathname) && /\b(?:sub\s?total|total)\b[^₹$€£\d]{0,60}(?:₹|Rs\.?|\$|€|£)\s?0(?:[.,]0+)?(?![\d.,])/i.test(document.body.innerText)) return true;
   return findCartAreas(document, window.location.pathname, true).some((el) => saysCartIsEmpty((el as HTMLElement).innerText ?? ''));
 }
 
@@ -626,8 +628,14 @@ function lookAtRows(): void {
       // Closed, or really empty? Not every store says so: the last item gone for good after "Remove" is just as clear
       const now = Date.now();
       noRowsSince ||= now;
-      const lastOneRemoved =
-        bagRows.length === 1 && now - noRowsSince > 2500 && removePressedAt > now - ROWS_WAIT_MS && isCartPagePath(pathname) && bagRowsPath === pathname;
+      const pressed = removePressedAt > now - ROWS_WAIT_MS && isCartPagePath(pathname) && bagRowsPath === pathname;
+      // With more than one row gone (a free gift leaves too), none of them may be named anywhere, and nothing still loading
+      const allGone = () => {
+        const text = plain(document.body.innerText);
+        const loading = Array.from(document.querySelectorAll('[class*="skeleton" i], [class*="shimmer" i], [class*="spinner" i], [class*="loader" i], [aria-busy="true"]')).some((el) => (el as HTMLElement).checkVisibility?.());
+        return text.length > 40 && !loading && !bagRows.some((r) => text.includes(plain(r.title)));
+      };
+      const lastOneRemoved = pressed && (bagRows.length === 1 ? now - noRowsSince > 2500 : now - noRowsSince > 4500 && allGone());
       if (!bagLooksEmpty() && !lastOneRemoved) return;
       bagRows = [];
       lastDifference = '';
@@ -885,6 +893,12 @@ function captureAnswer(parsed: ExtractedProductCandidate[], time: AskTime): void
   }
 }
 
+/** A bare ×, bin or − : any of them can take the last one out. */
+function isPictureButton(target: Element): boolean {
+  const control = target.closest('button, [role="button"], a, svg, i') ?? target;
+  return !(control.textContent ?? '').trim();
+}
+
 /** True for a control inside the bag: the cart page, or a slide-out bag on any other page. */
 function isInBag(target: Element): boolean {
   // Questions and quantity pickers often open outside the page's main part
@@ -913,7 +927,7 @@ document.addEventListener(
         if (canAskStore(detectedPlatform)) askSoon([1200, 3000, 7000], { removing: false, details: last.candidate });
       }
       if (cartAction || isInBag(target)) {
-        noteCartAction(Boolean(cartAction) || /^[-+−–]$/.test(target.textContent?.trim() ?? ''), cartAction?.action === 'remove');
+        noteCartAction(Boolean(cartAction) || /^[-+−–]$/.test(target.textContent?.trim() ?? ''), cartAction?.action === 'remove' || isPictureButton(target));
       }
       if (cartAction && bagRows.length === 0 && !canAskStore(detectedPlatform)) watchUnreadableRow(cartAction);
       return;

@@ -157,10 +157,10 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
   const rawUrl = typeof offer?.url === 'string' ? offer.url : typeof activeNode.url === 'string' ? activeNode.url : pageUrl;
   const resolvedUrl = resolveUrl(rawUrl, origin) ?? pageUrl;
 
-  const variantParts = [
-    typeof activeNode.color === 'string' ? activeNode.color.trim() : null,
-    typeof activeNode.size === 'string' ? `Size ${activeNode.size.trim()}` : null,
-  ].filter(Boolean);
+  // "XL, XXL, S, M" is everything the store has, not what the shopper picked
+  const chosen = (v: unknown) => (typeof v === 'string' && v.trim() && !/[,;|]/.test(v) ? v.trim() : null);
+  const size = chosen(activeNode.size);
+  const variantParts = [chosen(activeNode.color), size && `Size ${size}`].filter(Boolean);
 
   return {
     orgName,

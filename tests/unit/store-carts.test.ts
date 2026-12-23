@@ -5,6 +5,7 @@ import {
   classifyCartRequest,
   compareCartRows,
   extractFromDom,
+  extractFromJsonLd,
   extractSelectedVariant,
   findAddButton,
   findCartInJson,
@@ -239,6 +240,29 @@ describe('reading the bag off the page', () => {
     expect(brief('<main><div class="x"><a href="/77"><img alt=""></a><div><a href="/77">Men Linen Shirt</a><div><span>Size: 40</span></div><div><span>Qty: 3</span></div><div>₹1,990</div></div></div></main>')).toEqual([['Men Linen Shirt', '40', 3, null]]);
   });
 
+  it('reads bags drawn with pictures only: − 1 + and × without any names', () => {
+    const icon = '<svg><path d="M0 6h12"></path></svg>';
+    const btn = (t: string) => `<${t} class="p-1">${icon}</${t}>`;
+    const row = (name: string, size: string, price: string, t: string) => `<div class="row"><a href="/${name.length}/buy"><img alt="Image of https://cdn.x/a.jpg" src="/x.jpg"></a><div class="col">${name.startsWith('<') ? name : `<p class="up">${name}</p>`}<s>₹ 1,749</s> <span>70%</span> <span>${price}</span>
+      <div><span>SIZE : ${size}</span><button><span>Edit Size</span></button></div><div class="py">${btn(t)}<span>1</span>${btn(t)}</div></div>${btn(t)}</div>`;
+    for (const t of ['button', 'div']) {
+      expect(brief(`<main><h1>BAG ( 2 )</h1><p>Use code EXTRA10 to get 10% off</p>${row('Warm Brown Diamond Shirt', 'S-38', '₹ 524', t)}${row('<h1>Zig-Zag Russet Brown Shirt</h1>', 'S-43', '₹ 699', t)}</main>`)).toEqual([
+        ['Warm Brown Diamond Shirt', 'S-38', 1, 52400],
+        ['Zig-Zag Russet Brown Shirt', 'S-43', 1, 69900],
+      ]);
+      const [only] = rows(`<main><h1>BAG ( 1 )</h1>${row('Warm Brown Diamond Shirt', 'S-38', '₹ 524', t)}<div>Order summary <b>₹524</b></div></main>`);
+      expect(only).toMatchObject({ title: 'Warm Brown Diamond Shirt', quantity: 1, imageUrl: `${S}/x.jpg` });
+    }
+    // A photo carousel is not a quantity
+    expect(rows(`<main><h1>Bag</h1><p>Your favourites are waiting</p><div>${btn('button')}<span>1 / 4</span>${btn('button')}</div></main>`)).toEqual([]);
+  });
+
+  it('does not take a list of all sizes for the chosen one', () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = '<script type="application/ld+json">{"@type":"Product","name":"Coat","color":"Black, Khaki","size":"XL, S, M","offers":{"price":5999,"priceCurrency":"INR"}}</script>';
+    expect(extractFromJsonLd(document, PAGE).candidate?.variantLabel ?? null).toBeNull();
+  });
+
   it('tells a unit price from a line total by the total of the bag', () => {
     const row = (id: number, q: number, price: string) => `<div class="r"><a href="/p/${id}">Linen Shirt ${id}</a><b>${price}</b><button>-</button><span>${q}</span><button>+</button></div>`;
     const prices = (total: string) => brief(`<main>${row(1, 2, '₹1,000')}${row(2, 1, '₹500')}<aside>Total ${total}</aside></main>`).map((r) => r[3]);
@@ -325,6 +349,8 @@ describe('recognising "Add to bag"', () => {
     expect(readNotices(document)).toEqual({ added: 1, chooseFirst: 1 });
     document.body.innerHTML = '<div role="dialog"><button>XL</button><button>UK 7</button><button>Close</button></div>';
     expect(Array.from(document.querySelectorAll('button'), readOptionLabel)).toEqual(['XL', 'UK 7', null]);
+    document.body.innerHTML = '<div><div><span>M</span></div><div><span>3</span></div></div>';
+    expect(Array.from(document.querySelectorAll('span'), readOptionLabel)).toEqual(['M', null]);
   });
 
   it('reads counters without telling names, and knows when a size is still to be chosen', () => {
