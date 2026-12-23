@@ -5,6 +5,7 @@ import {
   formatMoney,
   getItemLineTotalMinor,
   getStoreSignature,
+  isPlaceholderOrigin,
   pickMonogramColor,
   safeHttpUrl,
   type CartItemRecord,
@@ -60,15 +61,36 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
         setMenuOpen(false);
       }
     };
+    const menu = menuRef.current;
+    const items = () => Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        menu?.querySelector<HTMLElement>('.ob-split-caret')?.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const all = items();
+        const at = all.indexOf(document.activeElement as HTMLElement);
+        all[(at + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length]?.focus();
+      } else if (e.key === 'Tab') {
+        setMenuOpen(false);
+      }
+    };
+    items()[0]?.focus();
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
   }, [menuOpen]);
 
   const displayName = store?.displayName || domainToDisplayName(origin);
-  const host = safeHost(origin);
+  const host = isPlaceholderOrigin(origin) ? '' : safeHost(origin);
   const monogramColor = store?.monogramColor || pickMonogramColor(origin);
   const sig = getStoreSignature(origin);
-  const cartUrl = safeHttpUrl(store?.cartUrl) ?? safeHttpUrl(`${origin}/cart`);
+  const byHand = isPlaceholderOrigin(origin);
+  const cartUrl = byHand ? null : (safeHttpUrl(store?.cartUrl) ?? safeHttpUrl(`${origin}/cart`));
 
   const totalUnits = items.reduce((s, i) => s + i.quantity, 0);
   const subtotalMinor = items.reduce(
@@ -119,26 +141,25 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
 
         <div className="ob-store-actions" ref={menuRef}>
           <div className="ob-split-btn">
-            {cartUrl ? (
+            {cartUrl && (
               <a
                 href={cartUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="ob-split-main"
+                aria-label={`Open your ${displayName} bag in a new tab`}
               >
                 <span>{compact ? 'Bag' : 'Open Bag'}</span>
                 <IconArrowUpRight size={12.5} />
               </a>
-            ) : (
-              <span className="ob-split-main" aria-disabled="true" style={{ opacity: 0.55, cursor: 'default' }}>
-                <span>{compact ? 'Bag' : 'Open Bag'}</span>
-              </span>
             )}
             <button
               type="button"
               className="ob-split-caret"
               aria-label={`More actions for ${displayName}`}
+              aria-haspopup="menu"
               aria-expanded={menuOpen}
+              data-solo={cartUrl ? undefined : 'true'}
               onClick={() => setMenuOpen((o) => !o)}
             >
               <IconChevronDown size={13} />
@@ -169,7 +190,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
                 >
                   <IconTrash size={13} /> Remove all items
                 </button>
-                {onIgnoreStore && (
+                {onIgnoreStore && !byHand && (
                   <button
                     type="button"
                     role="menuitem"

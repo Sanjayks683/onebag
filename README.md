@@ -12,7 +12,8 @@ OneBag runs locally in your browser (Chrome/Edge **Manifest V3** Side Panel + fu
 ## Features
 
 - **Universal Auto-Capture** — 4-tier detection across Shopify, WooCommerce, BigCommerce, Magento, SFCC, Next.js/React SPAs, and marketplaces (JSON-LD `Product`/`ProductGroup`, OpenGraph, `world: "MAIN"` `fetch`/`XHR` interception incl. `Request` bodies, Shadow-DOM-safe clicks, and Quick-Add card scoping).
-- **Bidirectional Cart Sync** — Removing items, changing quantities, clearing the bag, or completing checkout (`/thank_you`) on supported stores syncs back to OneBag automatically (with batch **Undo** and guards against partial snapshots).
+- **Bidirectional Cart Sync** — Removing items, changing quantities, clearing the bag, or completing checkout (`/thank_you`) on supported stores syncs back to OneBag automatically (with batch **Undo** and guards against partial snapshots). Only items that were really in the store's cart are ever removed, and never because of a stale page (browser Back, cached cart).
+- **History** — Bought items with what you spent, plus everything removed in the last 30 days, each one click away from going back in the bag.
 - **Multi-Size & Variant Merging** — Adding two sizes or shades of the same product merges them cleanly onto a single card with per-size pricing and variant-aware Undo.
 - **Real Brand Logos & Exact Product Photos** — Grabs the store's own logo and exact product image at capture time and caches them locally as data URLs (never invents fake logos or stock category art).
 - **Clean Department Separation** — Strictly separates **Wardrobe** (`clothes`, `footwear`), **Beauty** (`skincare`, `makeup`, `haircare`), and **Accessories & More** (auto-hidden when empty), with an SVG spend donut and boutique department accents.
@@ -56,7 +57,7 @@ Open `http://localhost:5173`.
 | `packages/core` | Pure TypeScript extractors, classifiers, bidirectional sync parsers, skincare/fabric intelligence, price matcher, and insights |
 | `packages/ui` | Shared React components rendered in both the Side Panel (`400px`) and Full Dashboard (`1280px+`) |
 | `apps/extension` | Chrome/Edge MV3 extension (`main-interceptor.ts`, `content-bridge.ts`, `background.ts`, Dexie `db.ts`) |
-| `tests/unit` | Vitest unit, XSS security, and 1,000-item stress test suite |
+| `tests/unit` | Vitest unit, storage/cart-sync (in-memory IndexedDB), XSS security, and 1,000-item stress test suite |
 
 ---
 

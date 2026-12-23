@@ -17,7 +17,7 @@ export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onC
   }, [quantity]);
 
   return (
-    <div className="ob-stepper" aria-label={`Quantity for ${itemTitle}`}>
+    <div className="ob-stepper" role="group" aria-label={`Quantity for ${itemTitle}`}>
       <button
         type="button"
         className="ob-step-btn"
@@ -34,6 +34,7 @@ export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onC
         type="button"
         className="ob-step-btn"
         aria-label={`Increase quantity for ${itemTitle}`}
+        disabled={quantity >= 99}
         onClick={() => onChange(quantity + 1)}
       >
         <IconPlus size={13} />

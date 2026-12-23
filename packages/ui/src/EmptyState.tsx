@@ -4,12 +4,14 @@ import { IconArrowRight, IconPlus } from './Icons.tsx';
 
 interface EmptyStateProps {
   compact?: boolean;
+  addLabel?: string;
   onAddManual: () => void;
   onLoadSample: () => void;
 }
 
 export const EmptyState: React.FC<EmptyStateProps> = ({
   compact = false,
+  addLabel = 'Add Item Manually',
   onAddManual,
   onLoadSample,
 }) => (
@@ -87,7 +89,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         <IconArrowRight size={14} className="ob-arrow" />
       </button>
       <button type="button" className="ob-btn ob-btn-secondary" onClick={onAddManual}>
-        <IconPlus size={13} /> Add Item Manually
+        <IconPlus size={13} /> {addLabel}
       </button>
     </div>
   </div>

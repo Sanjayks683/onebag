@@ -14,7 +14,7 @@
   --ob-ink: #1f1b16;
   --ob-ink-soft: #3a342c;
   --ob-muted: #685f54;
-  --ob-faint: #8c8276;
+  --ob-faint: #746a5e;
 
   /* 10% Accents — Jewel-Earth Boutique Department Palette */
   --ob-accent: #9e6217;
@@ -307,14 +307,41 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border-radius: var(--ob-r-pill);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ob-ink-soft);
   cursor: pointer;
   transition: background-color var(--ob-dur-fast) var(--ob-ease), color var(--ob-dur-fast) var(--ob-ease), border-color var(--ob-dur-fast) var(--ob-ease);
+}
+
+.ob-icon-btn[data-active="true"] {
+  background: var(--ob-surface-3);
+  color: var(--ob-ink);
+}
+
+.ob-icon-btn:disabled {
+  cursor: progress;
+}
+
+.ob-btn-small {
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.ob-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--ob-border-strong);
+  border-top-color: var(--ob-ink);
+  animation: ob-spin 700ms linear infinite;
+}
+
+@keyframes ob-spin {
+  to { transform: rotate(360deg); }
 }
 
 .ob-icon-btn:hover {

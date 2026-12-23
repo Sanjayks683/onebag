@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ACTIVE_LABELS,
   buildSmartCompareLinks,
@@ -8,6 +8,7 @@ import {
   formatUnitPrice,
   formatUnitSize,
   getItemLineTotalMinor,
+  isPlaceholderOrigin,
   safeHttpUrl,
   type ActiveKey,
   type CartItemRecord,
@@ -16,6 +17,7 @@ import {
   type RoutineConflict,
 } from '@onebag/core';
 import { IconArrowUpRight, IconCheck, IconClose, IconRefresh, IconTrash } from './Icons.tsx';
+import { useDialog } from './useDialog.ts';
 
 interface ItemInsightsDrawerProps {
   item: CartItemRecord | null;
@@ -58,14 +60,8 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
     setInciError(null);
   }, [item?.id]);
 
-  useEffect(() => {
-    if (!item) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [item, onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialog(dialogRef, Boolean(item), onClose);
 
   if (!item) return null;
 
@@ -110,6 +106,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       className="ob-backdrop"
       role="dialog"
       aria-modal="true"
@@ -256,7 +253,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
             </div>
             {!canAutoCheck && (
               <div style={{ marginTop: 10, fontSize: 11.5, color: 'var(--ob-muted)' }}>
-                Zero-key smart compare links work instantly. Add an optional SerpApi or Serper key in Settings for automatic inline savings.
+                These links open a search in each store. To see prices here instead, add a price-comparison key in Settings.
               </div>
             )}
           </section>
@@ -383,7 +380,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
           {/* Actions */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {safeHttpUrl(item.productUrl) && (
+            {safeHttpUrl(item.productUrl) && !isPlaceholderOrigin(item.productUrl) && (
               <a
                 href={safeHttpUrl(item.productUrl) as string}
                 target="_blank"
@@ -404,17 +401,18 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                   onClose();
                 }}
               >
-                {item.status === 'saved' ? 'Move to Bag' : 'Save for Later'}
+                {item.status === 'in_bag' ? 'Save for later' : 'Move to bag'}
               </button>
               <button
                 type="button"
                 className="ob-btn ob-btn-secondary"
+                disabled={item.status === 'purchased'}
                 onClick={() => {
                   onMarkBought(item.id);
                   onClose();
                 }}
               >
-                <IconCheck size={13} /> Mark Bought
+                <IconCheck size={13} /> {item.status === 'purchased' ? 'Bought' : 'Mark as bought'}
               </button>
             </div>
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: 4 }}>

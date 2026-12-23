@@ -43,7 +43,8 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
   onRemove,
   hasConflict = false,
 }) => {
-  const [imgFailed, setImgFailed] = useState(false);
+  // Remember which photo failed, not just that one did: the cached copy arrives later under a new URL
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   const hasMultiVariants = Boolean(item.variants && item.variants.length > 1);
   const lineMinor = convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency);
@@ -91,14 +92,14 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
       <button
         type="button"
         className="ob-media"
-        aria-label={`Inspect ${item.title}`}
+        aria-label={`Details for ${item.title}`}
         onClick={() => onOpenInsights(item)}
       >
-        {!imgFailed && item.imageUrl ? (
+        {item.imageUrl && failedUrl !== item.imageUrl ? (
           <img
             src={item.imageUrl}
-            alt={item.title}
-            onError={() => setImgFailed(true)}
+            alt=""
+            onError={() => setFailedUrl(item.imageUrl)}
           />
         ) : (
           <span style={{ color: 'var(--ob-faint)' }}>
@@ -184,7 +185,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
                 className="ob-text-btn"
                 onClick={() => onSaveToggle(item.id)}
               >
-                {item.status === 'saved' ? 'Move to bag' : 'Save'}
+                {item.status === 'saved' ? 'Move to bag' : 'Save for later'}
               </button>
             )}
             {!compact && item.status === 'saved' && onRemove && (

@@ -44,7 +44,19 @@ export function getStoreSignature(origin: string): StoreSignature {
   };
 }
 
+/** Stand-in site for items added by hand without a link: it groups them, but must never be opened or fetched. */
+export const PLACEHOLDER_ORIGIN = 'https://manual.onebag.local';
+
+export function isPlaceholderOrigin(url: string): boolean {
+  try {
+    return /(?:^|\.)onebag\.local$/i.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function domainToDisplayName(origin: string): string {
+  if (isPlaceholderOrigin(origin)) return 'Added by hand';
   try {
     const host = new URL(origin).hostname.replace(/^www\.|^shop\.|^m\.|^store\./i, '');
     const core = host.split('.')[0] ?? host;
@@ -97,6 +109,7 @@ export function pickMonogramColor(origin: string): string {
  * never sends browsing history to a third-party logo API).
  */
 export function buildDirectStoreIconCandidates(origin: string): string[] {
+  if (isPlaceholderOrigin(origin)) return [];
   try {
     const base = new URL(origin).origin;
     return [

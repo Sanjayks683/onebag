@@ -839,10 +839,12 @@ export async function clearSampleBag(): Promise<void> {
 }
 
 export async function deleteAllData(): Promise<void> {
-  await db.transaction('rw', db.items, db.stores, db.logs, async () => {
+  await db.transaction('rw', db.items, db.stores, db.logs, db.settings, async () => {
     await db.items.clear();
     await db.stores.clear();
     await db.logs.clear();
+    // Saved API keys are local data too
+    await db.settings.clear();
   });
   notifySync();
   await updateExtensionBadge();

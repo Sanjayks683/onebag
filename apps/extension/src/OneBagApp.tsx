@@ -15,6 +15,7 @@ import {
   getBestVerifiedSaving,
   getDepartmentForCategory,
   getItemLineTotalMinor,
+  isPlaceholderOrigin,
   pickMonogramColor,
   runPriceMatch,
   safeHttpUrl,
@@ -32,6 +33,8 @@ import {
   CartItemRow,
   CategoryBar,
   EmptyState,
+  HistoryView,
+  IconClose,
   IconExpand,
   IconPlus,
   IconSearch,
@@ -42,6 +45,7 @@ import {
   SettingsView,
   StoreGroupCard,
   StoreLogoTile,
+  UndoToast,
   type ManualItemInput,
 } from '@onebag/ui';
 import {
@@ -54,14 +58,23 @@ import {
   importBackupJson,
   loadSampleBag,
   notifySync,
+  restoreItemRecords,
   saveSettings,
+  setItemsStatus,
+  softDeleteItems,
   undoCapturedItem,
   updateExtensionBadge,
+  updateItemQty,
   updateItemVariantQty,
   upsertCapturedProduct,
 } from './db.ts';
 
-type DashTab = 'bag' | 'saved' | 'insights' | 'settings';
+type DashTab = 'bag' | 'saved' | 'history' | 'insights' | 'settings';
+
+const REMOVED_VISIBLE_MS = 30 * 24 * 60 * 60 * 1000;
+
+const shorten = (text: string, max = 30): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const countLabel = (n: number, one = 'item', many = 'items'): string => `${n} ${n === 1 ? one : many}`;
 type SortMode = 'store' | 'price-desc' | 'price-asc' | 'recent';
 
 interface UndoToastState {
@@ -96,6 +109,15 @@ function getHeroTheme(dept: DepartmentId | 'all'): React.CSSProperties {
   } as React.CSSProperties;
 }
 
+/** Quiet placeholder while the bag is being read, instead of flashing the "your bag is empty" screen. */
+const BagSkeleton: React.FC<{ rows: number }> = ({ rows }) => (
+  <div className="ob-skeleton" role="status" aria-label="Loading your bag">
+    {Array.from({ length: rows }, (_, i) => (
+      <div key={i} className="ob-skeleton-card" />
+    ))}
+  </div>
+);
+
 function groupItemsByStore(items: CartItemRecord[]): Array<[string, CartItemRecord[]]> {
   const map = new Map<string, CartItemRecord[]>();
   for (const item of items) {
@@ -116,7 +138,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const [addOpen, setAddOpen] = useState(false);
   const [toast, setToast] = useState<UndoToastState | null>(null);
   const [localSettings, setLocalSettings] = useState<OneBagSettings>(DEFAULT_SETTINGS);
-  const [manualBanner, setManualBanner] = useState<string | null>(null);
+  const [addNotice, setAddNotice] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const itemsQuery = useLiveQuery(async () => db.items.toArray(), []);
   const storesQuery = useLiveQuery(async () => db.stores.toArray(), []);
@@ -133,15 +156,22 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     return () => ch.close();
   }, []);
 
-  useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 4200);
-    return () => window.clearTimeout(t);
-  }, [toast]);
-
   const allItems = useMemo(() => (itemsQuery ?? []).filter((i) => !i.deletedAt), [itemsQuery]);
   const inBagItems = useMemo(() => allItems.filter((i) => i.status === 'in_bag'), [allItems]);
   const savedItems = useMemo(() => allItems.filter((i) => i.status === 'saved'), [allItems]);
+  const boughtItems = useMemo(
+    () => allItems.filter((i) => i.status === 'purchased').sort((a, b) => b.updatedAt - a.updatedAt),
+    [allItems],
+  );
+  const removedItems = useMemo(
+    () =>
+      (itemsQuery ?? [])
+        .filter((i) => i.deletedAt && Date.now() - i.deletedAt < REMOVED_VISIBLE_MS)
+        .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)),
+    [itemsQuery],
+  );
+  // Until the first read finishes there is nothing to show yet, which is not the same as an empty bag
+  const loading = itemsQuery === undefined;
   const storesMap = useMemo(() => {
     const map = new Map<string, StoreRecord>();
     for (const s of storesQuery ?? []) map.set(s.origin, s);
@@ -284,115 +314,83 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
   // Mutations with honest Undo toast
   const handleQtyChange = async (id: string, nextQty: number) => {
-    const target = await db.items.get(id);
-    if (!target) return;
-    if (nextQty <= 0) {
-      await handleRemove(id);
-      return;
-    }
-    await db.items.update(id, { quantity: nextQty, updatedAt: Date.now() });
-    notifySync();
-    await updateExtensionBadge();
+    if (nextQty <= 0) await handleRemove(id);
+    else await updateItemQty(id, nextQty);
   };
 
   const handleVariantQtyChange = async (id: string, variantLabel: string, nextQty: number) => {
+    const snapshot = await db.items.get(id);
     await updateItemVariantQty(id, variantLabel, nextQty);
+    if (snapshot && nextQty <= 0) {
+      setToast({
+        message: `Removed ${variantLabel} of ${shorten(snapshot.title, 24)}`,
+        restore: () => restoreItemRecords([snapshot]),
+      });
+    }
   };
 
   const handleRemove = async (id: string) => {
     const snapshot = await db.items.get(id);
     if (!snapshot) return;
-    await db.items.update(id, { deletedAt: Date.now(), updatedAt: Date.now() });
-    notifySync();
-    await updateExtensionBadge();
-    setToast({
-      message: `Removed ${snapshot.title.slice(0, 30)}${snapshot.title.length > 30 ? '…' : ''}`,
-      restore: async () => {
-        await db.items.update(id, { deletedAt: null, updatedAt: Date.now() });
-        notifySync();
-        await updateExtensionBadge();
-      },
-    });
+    await softDeleteItems([id]);
+    setToast({ message: `Removed ${shorten(snapshot.title)}`, restore: () => restoreItemRecords([snapshot]) });
   };
 
   const handleSaveToggle = async (id: string) => {
     const snapshot = await db.items.get(id);
     if (!snapshot) return;
-    const nextStatus = snapshot.status === 'saved' ? 'in_bag' : 'saved';
-    await db.items.update(id, { status: nextStatus, updatedAt: Date.now() });
-    notifySync();
-    await updateExtensionBadge();
+    const nextStatus = snapshot.status === 'in_bag' ? 'saved' : 'in_bag';
+    await setItemsStatus([id], nextStatus);
     setToast({
-      message: nextStatus === 'saved' ? 'Moved to Saved' : 'Moved back to Bag',
-      restore: async () => {
-        await db.items.update(id, { status: snapshot.status, updatedAt: Date.now() });
-        notifySync();
-        await updateExtensionBadge();
-      },
+      message: nextStatus === 'saved' ? 'Saved for later' : 'Moved to your bag',
+      restore: () => restoreItemRecords([snapshot]),
     });
   };
 
   const handleMarkBought = async (id: string) => {
     const snapshot = await db.items.get(id);
     if (!snapshot) return;
-    await db.items.update(id, { status: 'purchased', updatedAt: Date.now() });
-    notifySync();
-    await updateExtensionBadge();
+    await setItemsStatus([id], 'purchased');
+    setToast({ message: 'Marked as bought', restore: () => restoreItemRecords([snapshot]) });
+  };
+
+  const handleRestoreFromHistory = async (item: CartItemRecord) => {
+    await setItemsStatus([item.id], item.deletedAt ? item.status : 'in_bag');
     setToast({
-      message: 'Marked as bought',
+      message: `Put back ${shorten(item.title)}`,
+      // The record itself, untouched: it goes back to where it was in the history
       restore: async () => {
-        await db.items.update(id, { status: snapshot.status, updatedAt: Date.now() });
+        await db.items.put(item);
         notifySync();
         await updateExtensionBadge();
       },
     });
   };
 
+  const storeTargets = (origin: string, scopedDept?: DepartmentId) =>
+    inBagItems.filter((i) => i.origin === origin && (!scopedDept || getDepartmentForCategory(i.category) === scopedDept));
+
   const handleMarkStoreBought = async (origin: string, scopedDept?: DepartmentId) => {
-    const targets = inBagItems.filter(
-      (i) => i.origin === origin && (!scopedDept || getDepartmentForCategory(i.category) === scopedDept),
-    );
+    const targets = storeTargets(origin, scopedDept);
     if (targets.length === 0) return;
-    const ids = targets.map((i) => i.id);
-    const now = Date.now();
-    await db.items.where('id').anyOf(ids).modify({ status: 'purchased', updatedAt: now });
-    notifySync();
-    await updateExtensionBadge();
-    setToast({
-      message: `Marked ${targets.length} item${targets.length === 1 ? '' : 's'} bought`,
-      restore: async () => {
-        await db.items.where('id').anyOf(ids).modify({ status: 'in_bag', updatedAt: Date.now() });
-        notifySync();
-        await updateExtensionBadge();
-      },
-    });
+    await setItemsStatus(targets.map((i) => i.id), 'purchased');
+    setToast({ message: `Marked ${countLabel(targets.length)} as bought`, restore: () => restoreItemRecords(targets) });
   };
 
   const handleClearStore = async (origin: string, scopedDept?: DepartmentId) => {
-    const targets = inBagItems.filter(
-      (i) => i.origin === origin && (!scopedDept || getDepartmentForCategory(i.category) === scopedDept),
-    );
+    const targets = storeTargets(origin, scopedDept);
     if (targets.length === 0) return;
-    const ids = targets.map((i) => i.id);
-    const now = Date.now();
-    await db.items.where('id').anyOf(ids).modify({ deletedAt: now, updatedAt: now });
-    notifySync();
-    await updateExtensionBadge();
-    setToast({
-      message: `Cleared ${targets.length} item${targets.length === 1 ? '' : 's'} from store`,
-      restore: async () => {
-        await db.items.where('id').anyOf(ids).modify({ deletedAt: null, updatedAt: Date.now() });
-        notifySync();
-        await updateExtensionBadge();
-      },
-    });
+    await softDeleteItems(targets.map((i) => i.id));
+    setToast({ message: `Removed ${countLabel(targets.length)}`, restore: () => restoreItemRecords(targets) });
   };
 
   const handleIgnoreStore = async (origin: string) => {
     const store = storesMap.get(origin);
-    await db.stores.put({
+    const displayName = store?.displayName || domainToDisplayName(origin);
+    const next: StoreRecord = {
+      ...store,
       origin,
-      displayName: store?.displayName || domainToDisplayName(origin),
+      displayName,
       logoDataUrl: store?.logoDataUrl ?? null,
       monogramColor: store?.monogramColor || pickMonogramColor(origin),
       platform: store?.platform || 'custom',
@@ -400,8 +398,16 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       cartUrl: safeHttpUrl(store?.cartUrl) ?? safeHttpUrl(`${origin}/cart`),
       ignored: !store?.ignored,
       updatedAt: Date.now(),
-    });
+    };
+    await db.stores.put(next);
     notifySync();
+    setToast({
+      message: next.ignored ? `Paused ${displayName}: new items there won't be added` : `Resumed ${displayName}`,
+      restore: async () => {
+        await db.stores.put({ ...next, ignored: !next.ignored });
+        notifySync();
+      },
+    });
   };
 
   const handleUpdateWears = async (id: string, wears: number) => {
@@ -448,8 +454,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const handleManualAdd = async (input: ManualItemInput) => {
-    const logoDataUrl = await resolveLiveLogoForOrigin(input.origin);
-    await upsertCapturedProduct({
+    const logoDataUrl = isPlaceholderOrigin(input.origin) ? null : await resolveLiveLogoForOrigin(input.origin);
+    const captured = await upsertCapturedProduct({
       candidate: {
         origin: input.origin,
         productUrl: input.productUrl,
@@ -460,7 +466,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         priceMinor: input.priceMinor,
         currency: input.currency,
         quantity: 1,
-        schemaCategory: input.category,
+        category: input.category,
         specsText: input.specsText || null,
         ingredientsRaw: input.specsText || null,
         source: 'manual',
@@ -469,18 +475,37 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       storeName: input.displayName,
       logoDataUrl,
     });
+    announceAdded(captured);
+  };
+
+  const announceAdded = (captured: Awaited<ReturnType<typeof upsertCapturedProduct>>) => {
+    const { item, previousItemSnapshot } = captured;
+    setTab('bag');
+    setToast({
+      message: captured.merged ? `Now ${item.quantity} × ${shorten(item.title, 26)}` : `Added ${shorten(item.title)}`,
+      restore: () =>
+        previousItemSnapshot
+          ? restoreItemRecords([previousItemSnapshot])
+          : undoCapturedItem(item.id, captured.undo, captured.merged, captured.previousQty),
+    });
+  };
+
+  const openAddForm = (notice: string | null = null) => {
+    setAddNotice(notice);
+    setAddOpen(true);
   };
 
   const handleAddActiveTab = async () => {
-    setManualBanner(null);
+    if (adding) return;
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) {
-      setAddOpen(true);
+      openAddForm();
       return;
     }
+    setAdding(true);
     try {
       const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!activeTab?.id) {
-        setAddOpen(true);
+        openAddForm();
         return;
       }
       const readActiveTab = (): Promise<{ candidate?: { origin: string; title?: string }; logoUrls?: string[]; storeName?: string; platform?: 'shopify' | 'woocommerce' | 'bigcommerce' | 'magento' | 'sfcc' | 'custom'; cartUrl?: string } | null> =>
@@ -498,8 +523,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         res = await readActiveTab();
       }
       if (!res?.candidate?.title) {
-        setManualBanner('Opened manual entry — this tab blocked auto-read.');
-        setAddOpen(true);
+        openAddForm("OneBag couldn't read a product on this page. You can fill it in here.");
+        return;
+      }
+      if (storesMap.get(res.candidate.origin)?.ignored) {
+        openAddForm(`${storesMap.get(res.candidate.origin)!.displayName} is paused. Resume it under Settings → Advanced options to add from there.`);
         return;
       }
       const rawCandidate = res.candidate as Parameters<typeof upsertCapturedProduct>[0]['candidate'];
@@ -525,20 +553,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         platform: res.platform,
         cartUrl: res.cartUrl,
       });
-      setToast({
-        message: `Added ${res.candidate.title.slice(0, 28)}`,
-        restore: async () => {
-          if (captured.previousItemSnapshot) {
-            await db.items.put(captured.previousItemSnapshot);
-            notifySync();
-            await updateExtensionBadge();
-          } else {
-            await undoCapturedItem(captured.item.id, captured.undo, captured.merged, captured.previousQty);
-          }
-        },
-      });
+      announceAdded(captured);
     } catch {
-      setAddOpen(true);
+      openAddForm("OneBag couldn't add this page. You can fill it in here.");
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -585,11 +604,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     await updateExtensionBadge();
     setToast({
       message: `Switched to ${storeName} · saved ${formatMoney(offer.savingsMinor ?? 0, offer.currency)}`,
-      restore: async () => {
-        await db.items.put(snapshot);
-        notifySync();
-        await updateExtensionBadge();
-      },
+      restore: () => restoreItemRecords([snapshot]),
     });
   };
 
@@ -751,6 +766,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const isCompact = mode === 'sidepanel';
+  // With a single department there are no tabs, so "all" and that department are the same view
+  const shownDept = effectiveDept === 'all' && populatedDepts.length === 1 ? populatedDepts[0]! : effectiveDept;
 
   // Sidepanel Mode (Chrome MV3 persistent panel)
   if (isCompact) {
@@ -762,8 +779,16 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             <span>OneBag</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <button type="button" className="ob-icon-btn" aria-label="Add item" title="Add item" onClick={() => void handleAddActiveTab()}>
-              <IconPlus size={15} />
+            <button
+              type="button"
+              className="ob-icon-btn"
+              aria-label="Add this page"
+              title="Add this page"
+              aria-busy={adding}
+              disabled={adding}
+              onClick={() => void handleAddActiveTab()}
+            >
+              {adding ? <span className="ob-spinner" aria-hidden="true" /> : <IconPlus size={16} />}
             </button>
             <button type="button" className="ob-icon-btn" aria-label="Open full dashboard" title="Open full dashboard" onClick={openFullDashboard}>
               <IconExpand size={14} />
@@ -771,11 +796,12 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             <button
               type="button"
               className="ob-icon-btn"
-              aria-label="Open settings"
-              title="Settings"
+              aria-label={tab === 'settings' ? 'Close settings' : 'Open settings'}
+              title={tab === 'settings' ? 'Back to bag' : 'Settings'}
+              data-active={tab === 'settings' ? 'true' : undefined}
               onClick={() => setTab((t) => (t === 'settings' ? 'bag' : 'settings'))}
             >
-              <IconSettings size={15} />
+              {tab === 'settings' ? <IconClose size={16} /> : <IconSettings size={16} />}
             </button>
           </div>
         </header>
@@ -795,10 +821,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               onClearSample={() => void clearSampleBag()}
               onDeleteAll={() => void deleteAllData()}
             />
+          ) : loading ? (
+            <BagSkeleton rows={2} />
           ) : inBagItems.length === 0 ? (
             <EmptyState
               compact
-              onAddManual={() => setAddOpen(true)}
+              addLabel="Add This Page"
+              onAddManual={() => void handleAddActiveTab()}
               onLoadSample={() => void loadSampleBag()}
             />
           ) : (
@@ -816,7 +845,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 ? populatedDepts.map((d) => renderDepartmentSection(d, inBagByDept[d], true))
                 : renderDepartmentSection(effectiveDept, filteredItems, true)}
 
-              {effectiveDept === 'beauty' && beautyConflicts.some((c) => c.severity === 'high') && (
+              {shownDept === 'beauty' && beautyConflicts.some((c) => c.severity === 'high') && (
                 <div className="ob-note-strip">
                   <span>{beautyConflicts.find((c) => c.severity === 'high')?.title}</span>
                   <button type="button" className="ob-text-btn" data-tone="accent" onClick={openFullDashboard}>
@@ -825,7 +854,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 </div>
               )}
 
-              {effectiveDept === 'wardrobe' && wardrobeOverlaps.length > 0 && (
+              {shownDept === 'wardrobe' && wardrobeOverlaps.length > 0 && (
                 <div className="ob-note-strip" style={{ background: DEPARTMENT_META.wardrobe.wash, borderColor: DEPARTMENT_META.wardrobe.border, color: DEPARTMENT_META.wardrobe.accentDeep }}>
                   <span>{wardrobeOverlaps[0]!.itemIds.length} similar {wardrobeOverlaps[0]!.label.toLowerCase()}</span>
                   <button type="button" className="ob-text-btn" style={{ color: DEPARTMENT_META.wardrobe.accent }} onClick={openFullDashboard}>
@@ -872,25 +901,21 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
         <ManualAddModal
           open={addOpen}
+          notice={addNotice}
           defaultCurrency={displayCurrency}
           onClose={() => setAddOpen(false)}
           onAdd={handleManualAdd}
         />
 
         {toast && (
-          <div className="ob-toast" role="status">
-            <span>{toast.message}</span>
-            <button
-              type="button"
-              className="ob-toast-action"
-              onClick={() => {
-                void toast.restore();
-                setToast(null);
-              }}
-            >
-              Undo
-            </button>
-          </div>
+          <UndoToast
+            message={toast.message}
+            onUndo={() => {
+              void toast.restore();
+              setToast(null);
+            }}
+            onDismiss={() => setToast(null)}
+          />
         )}
       </div>
     );
@@ -906,7 +931,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   return (
     <div style={{ minHeight: '100vh' }}>
       <header className="ob-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap', minWidth: 0, maxWidth: '100%' }}>
+        <div className="ob-topbar-left">
           <a href="#bag" className="ob-brand" onClick={(e) => { e.preventDefault(); setTab('bag'); }}>
             <BrandMark size={22} />
             <span>OneBag</span>
@@ -915,6 +940,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             {([
               ['bag', `Bag${inBagItems.length ? ` (${bagTotalUnits})` : ''}`],
               ['saved', `Saved${savedItems.length ? ` (${savedItems.length})` : ''}`],
+              ['history', 'History'],
               ['insights', 'Insights'],
               ['settings', 'Settings'],
             ] as Array<[DashTab, string]>).map(([key, label]) => (
@@ -923,6 +949,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 type="button"
                 className="ob-nav-btn"
                 data-active={tab === key ? 'true' : 'false'}
+                aria-current={tab === key ? 'page' : undefined}
                 onClick={() => setTab(key)}
               >
                 {label}
@@ -931,23 +958,18 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           </nav>
         </div>
 
-        <button type="button" className="ob-btn ob-btn-secondary" onClick={() => setAddOpen(true)}>
+        <button type="button" className="ob-btn ob-btn-secondary" onClick={() => openAddForm()}>
           <IconPlus size={13} /> Add Item
         </button>
       </header>
 
       <main className="ob-dash-shell">
-        {manualBanner && (
-          <div className="ob-note-strip" style={{ marginBottom: 14 }}>
-            <span>{manualBanner}</span>
-            <button type="button" className="ob-text-btn" onClick={() => setManualBanner(null)}>Dismiss</button>
-          </div>
-        )}
-
         {tab === 'bag' && (
-          inBagItems.length === 0 ? (
+          loading ? (
+            <BagSkeleton rows={3} />
+          ) : inBagItems.length === 0 ? (
             <EmptyState
-              onAddManual={() => setAddOpen(true)}
+              onAddManual={() => openAddForm()}
               onLoadSample={() => void loadSampleBag()}
             />
           ) : (
@@ -995,15 +1017,17 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     allowedCategories={effectiveDept === 'all' ? undefined : DEPARTMENT_META[effectiveDept].categories}
                     accentColor={effectiveDept === 'all' ? undefined : DEPARTMENT_META[effectiveDept].accent}
                   />
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
+                  <div className="ob-toolbar-end">
                     {deptItems.length > 2 && (
-                      <div style={{ position: 'relative', minWidth: 180 }}>
+                      <div className="ob-search">
                         <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ob-faint)', display: 'flex' }}>
                           <IconSearch size={13} />
                         </span>
                         <input
                           className="ob-input"
                           style={{ paddingLeft: 32, paddingTop: 7, paddingBottom: 7, borderRadius: 999, fontSize: 12.5 }}
+                          type="search"
+                          aria-label="Filter products"
                           placeholder="Filter products…"
                           value={search}
                           onChange={(e) => setSearch(e.target.value)}
@@ -1257,6 +1281,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                           storeLogoDataUrl={storesMap.get(item.origin)?.logoDataUrl ?? null}
                           storeOrigin={item.origin}
                           onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
+                          onVariantQtyChange={(id, vl, qty) => void handleVariantQtyChange(id, vl, qty)}
                           onOpenInsights={(i) => setInspectItemId(i.id)}
                           onSaveToggle={(id) => void handleSaveToggle(id)}
                           onRemove={(id) => void handleRemove(id)}
@@ -1267,6 +1292,22 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 );
               })
             )}
+          </div>
+        )}
+
+        {tab === 'history' && (
+          <div style={{ maxWidth: 820 }}>
+            <h1 className="ob-serif" style={{ margin: '0 0 16px', fontSize: 32, fontWeight: 500 }}>
+              History
+            </h1>
+            <HistoryView
+              bought={boughtItems}
+              removed={removedItems}
+              stores={storesMap}
+              displayCurrency={displayCurrency}
+              onOpen={(item) => setInspectItemId(item.id)}
+              onRestore={(item) => void handleRestoreFromHistory(item)}
+            />
           </div>
         )}
 
@@ -1333,26 +1374,22 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
       <ManualAddModal
         open={addOpen}
+        notice={addNotice}
         defaultCurrency={displayCurrency}
         onClose={() => setAddOpen(false)}
         onAdd={handleManualAdd}
       />
 
       {toast && (
-        <div className="ob-toast" role="status">
-          <span>{toast.message}</span>
-          <button
-            type="button"
-            className="ob-toast-action"
-            onClick={() => {
+          <UndoToast
+            message={toast.message}
+            onUndo={() => {
               void toast.restore();
               setToast(null);
             }}
-          >
-            Undo
-          </button>
-        </div>
-      )}
+            onDismiss={() => setToast(null)}
+          />
+        )}
     </div>
   );
 };

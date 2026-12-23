@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   minorMultiplier,
+  parsePrice,
   type AiProviderKind,
   type CaptureLogEntry,
   type CurrencyCode,
@@ -41,7 +42,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [budgetDraft, setBudgetDraft] = useState(
     settings.monthlyBudgetMinor ? String(Math.round(settings.monthlyBudgetMinor / mult)) : '',
   );
-  const [budgetSavedMsg, setBudgetSavedMsg] = useState<string | null>(null);
+  const [budgetMsg, setBudgetMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [dataStatus, setDataStatus] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
@@ -52,19 +53,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [settings.monthlyBudgetMinor, settings.displayCurrency, mult]);
 
   const saveBudget = () => {
-    const clean = budgetDraft.replace(/[^\d.]/g, '');
-    if (!clean) {
+    if (!budgetDraft.trim()) {
       onUpdateSettings({ monthlyBudgetMinor: null });
-      setBudgetSavedMsg('Budget cleared.');
+      setBudgetMsg({ text: 'Budget cleared.', ok: true });
       return;
     }
-    const num = Number(clean);
-    if (Number.isFinite(num) && num > 0) {
-      onUpdateSettings({ monthlyBudgetMinor: Math.round(num * mult) });
-      setBudgetSavedMsg('Monthly budget saved.');
-    } else {
-      setBudgetSavedMsg('Enter a valid amount.');
+    const parsed = /^\s*-/.test(budgetDraft) ? null : parsePrice(budgetDraft, settings.displayCurrency);
+    if (!parsed) {
+      setBudgetMsg({ text: 'Enter an amount above zero, for example 15000.', ok: false });
+      return;
     }
+    onUpdateSettings({ monthlyBudgetMinor: parsed.priceMinor });
+    setBudgetMsg({ text: 'Monthly budget saved.', ok: true });
   };
 
   return (
@@ -111,23 +111,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <label className="ob-label" htmlFor="set-budget">
             Monthly budget ({settings.displayCurrency})
           </label>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <form
+            style={{ display: 'flex', gap: 8 }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveBudget();
+            }}
+          >
             <input
               id="set-budget"
+              inputMode="decimal"
               className="ob-input ob-tabular"
               placeholder="Leave blank to hide budget bar"
               value={budgetDraft}
               onChange={(e) => {
                 setBudgetDraft(e.target.value);
-                setBudgetSavedMsg(null);
+                setBudgetMsg(null);
               }}
             />
-            <button type="button" className="ob-btn ob-btn-secondary" onClick={saveBudget}>
+            <button type="submit" className="ob-btn ob-btn-secondary">
               Save
             </button>
-          </div>
-          {budgetSavedMsg && (
-            <span style={{ fontSize: 12, color: 'var(--ob-success)' }}>{budgetSavedMsg}</span>
+          </form>
+          {budgetMsg && (
+            <span role="status" style={{ fontSize: 12.5, color: budgetMsg.ok ? 'var(--ob-success)' : 'var(--ob-danger)' }}>
+              {budgetMsg.text}
+            </span>
           )}
         </div>
 
@@ -202,13 +211,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
           </label>
         </div>
-        {dataStatus && <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>{dataStatus}</div>}
+        {dataStatus && <div role="status" style={{ fontSize: 12.5, color: 'var(--ob-muted)' }}>{dataStatus}</div>}
 
         <div style={{ paddingTop: 8, borderTop: '1px solid var(--ob-border)' }}>
           {confirmClearAll ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--ob-danger)', fontWeight: 500 }}>
-                Delete every saved item and store?
+                Delete every item, store, setting and API key? This can't be undone.
               </span>
               <button
                 type="button"
@@ -220,7 +229,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   setDataStatus('All local data cleared.');
                 }}
               >
-                Confirm Delete
+                Delete everything
               </button>
               <button type="button" className="ob-text-btn" onClick={() => setConfirmClearAll(false)}>
                 Cancel
@@ -309,6 +318,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                       <StoreLogoTile name={s.displayName} origin={s.origin} logoDataUrl={s.logoDataUrl} size={22} />
                       <span>{s.displayName}</span>
+                      {s.ignored && <span className="ob-tag">Paused</span>}
                     </span>
                     <button type="button" className="ob-text-btn" onClick={() => onToggleIgnoreStore(s.origin)}>
                       {s.ignored ? 'Resume' : 'Pause'}

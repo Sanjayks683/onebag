@@ -1,18 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CATEGORY_META,
-  categorizeProduct,
-  detectActives,
+  PLACEHOLDER_ORIGIN,
   domainToDisplayName,
-  parseFabric,
   parsePrice,
-  parseUnitSize,
   safeHttpUrl,
   type CategoryId,
   type CurrencyCode,
 } from '@onebag/core';
 import { IconClose } from './Icons.tsx';
 import { StoreLogoTile } from './StoreLogoTile.tsx';
+import { useDialog } from './useDialog.ts';
 
 export interface ManualItemInput {
   productUrl: string;
@@ -21,7 +19,8 @@ export interface ManualItemInput {
   variantLabel: string;
   priceMinor: number;
   currency: CurrencyCode;
-  category: CategoryId;
+  /** Null leaves it to auto-detection. */
+  category: CategoryId | null;
   specsText: string;
   imageUrl: string;
   origin: string;
@@ -33,6 +32,8 @@ interface ManualAddModalProps {
   defaultCurrency: CurrencyCode;
   initialUrl?: string;
   initialTitle?: string;
+  /** Shown on top of the form, e.g. why the page could not be read automatically. */
+  notice?: string | null;
   onClose: () => void;
   onAdd: (input: ManualItemInput) => Promise<void>;
 }
@@ -42,6 +43,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
   defaultCurrency,
   initialUrl = '',
   initialTitle = '',
+  notice = null,
   onClose,
   onAdd,
 }) => {
@@ -57,6 +59,15 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
   const [showMore, setShowMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialog(dialogRef, open, onClose);
+
+  // The display currency loads after this form is first created, and can change while it is closed
+  useEffect(() => {
+    if (open && !price) setCurrency(defaultCurrency);
+    if (open) setError(null);
+  }, [open, defaultCurrency]);
 
   if (!open) return null;
 
@@ -75,7 +86,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
     }
 
     let safeUrl = url.trim();
-    if (!safeUrl) safeUrl = 'https://manual.onebag.local/item';
+    if (!safeUrl) safeUrl = `${PLACEHOLDER_ORIGIN}/item`;
     if (/^(javascript|data|vbscript|file):/i.test(safeUrl)) {
       setError('Enter a valid http:// or https:// product URL.');
       return;
@@ -88,21 +99,13 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
     }
     safeUrl = validatedUrl;
 
-    let origin = 'https://manual.onebag.local';
+    let origin = PLACEHOLDER_ORIGIN;
     try {
       origin = new URL(safeUrl).origin;
     } catch {
       setError('That URL looks invalid.');
       return;
     }
-
-    const guessed = categorizeProduct({ title: title.trim(), variantLabel: variant.trim() || null });
-    const resolvedCategory = category === 'auto' ? guessed.category : category;
-
-    // Warm validation to ensure fabric/actives/size parsers are exercised cleanly
-    parseUnitSize(`${title} ${variant}`);
-    parseFabric(specs, title, parsedPrice.priceMinor, parsedPrice.currency);
-    detectActives(`${title} ${specs}`);
 
     setSaving(true);
     try {
@@ -113,7 +116,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
         variantLabel: variant.trim(),
         priceMinor: parsedPrice.priceMinor,
         currency: parsedPrice.currency as CurrencyCode,
-        category: resolvedCategory,
+        category: category === 'auto' ? null : category,
         specsText: specs.trim(),
         imageUrl: imageUrl.trim(),
         origin,
@@ -137,10 +140,11 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       className="ob-backdrop ob-backdrop-center"
       role="dialog"
       aria-modal="true"
-      aria-label="Add product manually"
+      aria-label="Add an item"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -150,17 +154,25 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
           <h2 className="ob-serif" style={{ margin: 0, fontSize: 22, fontWeight: 500 }}>
             Add an item
           </h2>
-          <button type="button" className="ob-icon-btn" aria-label="Close modal" onClick={onClose}>
+          <button type="button" className="ob-icon-btn" aria-label="Close" onClick={onClose}>
             <IconClose />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {notice && (
+          <div className="ob-note-strip" style={{ marginBottom: 12 }}>
+            {notice}
+          </div>
+        )}
+
+        <form noValidate onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="ob-field">
-            <label className="ob-label" htmlFor="ob-add-url">Product URL</label>
+            <label className="ob-label" htmlFor="ob-add-url">Product link (optional)</label>
             <input
               id="ob-add-url"
               className="ob-input"
+              data-autofocus
+              inputMode="url"
               placeholder="https://www.zara.com/..."
               value={url}
               onChange={(e) => setUrl(e.target.value)}
@@ -202,6 +214,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
               <input
                 id="ob-add-price"
                 className="ob-input ob-tabular"
+                inputMode="decimal"
                 placeholder="599"
                 value={price}
                 onChange={(e) => setPrice(e.target.value)}
@@ -300,7 +313,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
           )}
 
           {error && (
-            <div style={{ fontSize: 12.5, color: 'var(--ob-danger)' }}>{error}</div>
+            <div role="alert" style={{ fontSize: 13, color: 'var(--ob-danger)' }}>{error}</div>
           )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>

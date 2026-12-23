@@ -13,3 +13,6 @@ export * from './ManualAddModal.tsx';
 export * from './EmptyState.tsx';
 export * from './InsightsView.tsx';
 export * from './SettingsView.tsx';
+export * from './HistoryView.tsx';
+export * from './UndoToast.tsx';
+export * from './useDialog.ts';
