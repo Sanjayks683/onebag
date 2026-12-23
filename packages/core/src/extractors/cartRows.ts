@@ -158,6 +158,21 @@ function nameWithin(el: Element, usable: (raw: string | null | undefined) => str
   return parts.length > 0 ? parts.reduce((a, b) => (b.length > a.length ? b : a)) : el.textContent;
 }
 
+/** The product's photo, not the bin, the truck or the close button drawn next to it. */
+function productPhoto(row: Element): HTMLImageElement | null {
+  return (
+    Array.from(row.querySelectorAll('img')).find((img) => {
+      if (img.getAttribute('aria-hidden') === 'true') return false;
+      const control = img.closest('button, a, [role="button"]');
+      if (control && isRemoveControl(control)) return false;
+      const width = Number(img.getAttribute('width')) || img.getBoundingClientRect().width;
+      if (width > 0 && width <= 36) return false;
+      const file = (img.getAttribute('src') ?? '').split(/[?#]/)[0]!.split('/').pop() ?? '';
+      return !/(?:^|[-_.])(?:icon|delete|remove|close|trash|bin|truck|delivery|offer|coupon|cross|edit|wishlist|heart)s?(?:[-_.]|$)/i.test(file);
+    }) ?? null
+  );
+}
+
 function readTitle(row: Element, plainText = false): string | null {
   const usable = (raw: string | null | undefined) => {
     const text = clean(raw);
@@ -176,10 +191,8 @@ function readTitle(row: Element, plainText = false): string | null {
     const text = usable(nameWithin(a, usable));
     if (text) return text;
   }
-  for (const img of Array.from(row.querySelectorAll('img[alt]'))) {
-    const text = usable(img.getAttribute('alt'));
-    if (text) return text;
-  }
+  const alt = usable(productPhoto(row)?.getAttribute('alt'));
+  if (alt) return alt;
   if (!plainText) return null;
   // Nothing says "this is the name": take the longest piece of text that isn't a price, a size, a discount or a button
   const texts = Array.from(row.querySelectorAll('*'))
@@ -217,13 +230,16 @@ function readVariant(row: Element, title: string): string | null {
     if (!label || !/price|total|qty|quantity|sku|delivery|seller|sold/i.test(label)) push(dd.textContent);
   }
   if (found.length === 0) {
+    const bare: string[] = [];
     for (const el of Array.from(row.querySelectorAll('*'))) {
       if (el.closest('select, option, script, style, svg') || isRowNoise(el) || (el.textContent ?? '').length > 60) continue;
       const text = spacedText(el);
       const labelled = text.match(SIZE_LABEL_RE);
       if (labelled && !/guide|chart/i.test(text)) push(labelled[1]);
-      else if (el.childElementCount === 0 && !el.closest('button') && BARE_SIZE_RE.test(text)) push(text);
+      else if (el.childElementCount === 0 && !el.closest('button') && BARE_SIZE_RE.test(text) && !bare.includes(text)) bare.push(text);
     }
+    // "S M L XL" is the choice on offer, not what was chosen
+    if (found.length === 0 && bare.length <= 2) bare.forEach(push);
   }
   if (found.length === 0) {
     const el = row.querySelector('[class*="variant" i], [class*="variation" i], [class*="option" i]');
@@ -240,6 +256,8 @@ function readVariant(row: Element, title: string): string | null {
 
 const isRowNoise = (el: Element): boolean => /price|total|amount|qty|quantity|delivery|seller/i.test(typeof el.className === 'string' ? el.className : '');
 
+const NOT_THE_PRICE_RE = /save|\boff\b|%|earn|points?\b|coins?\b|cashback|month|\/mo\b|\bemi\b|extra|more\b/i;
+
 /** `sure` is false when the only amount shown may be for all units together. */
 function readUnitPrice(row: Element, quantity: number | null, fallbackCurrency: string): { priceMinor: number; currency: string; sure: boolean } | null {
   const prices: Array<{ priceMinor: number; currency: string }> = [];
@@ -247,7 +265,7 @@ function readUnitPrice(row: Element, quantity: number | null, fallbackCurrency: 
     if (el.childElementCount > 1 || el.closest('del, s, strike, option, [class*="strike" i], [class*="compare" i], [class*="mrp" i], [class*="original" i]')) continue;
     // "70% ₹524": the discount stands in front of the price
     const text = spacedText(el).replace(/^[-−–(]*\d{1,2}\s?%\s*\)?\s*(?:off)?\s*/i, '');
-    if (text.length > 24 || !/\d/.test(text) || !/₹|\bRs\.?|\$|€|£|¥|\bAED\b|\bINR\b/i.test(text) || /save|off|%/i.test(text)) continue;
+    if (text.length > 24 || !/\d/.test(text) || !/₹|\bRs\.?|\$|€|£|¥|\bAED\b|\bINR\b/i.test(text) || NOT_THE_PRICE_RE.test(text) || (spacedText(el.parentElement ?? el).length <= 40 && NOT_THE_PRICE_RE.test(spacedText(el.parentElement ?? el).replace(/\d+\s?%(?:\s*off)?/gi, '')))) continue;
     const parsed = parsePrice(text, null, fallbackCurrency);
     if (parsed) prices.push(parsed);
   }
@@ -291,11 +309,18 @@ function settlePrices(rows: CartRow[], unsure: Set<CartRow>, doc: Document): voi
 }
 
 export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
+  const areas = findCartAreas(doc, new URL(pageUrl).pathname);
+  const rows = readRowsIn(areas, doc, pageUrl);
+  // Bags added by a shop's plug-in often sit outside <main>, which then only holds the theme's own hidden one
+  return rows.length === 0 && isCartPagePath(new URL(pageUrl).pathname) && areas[0] !== doc.body ? readRowsIn([doc.body], doc, pageUrl) : rows;
+}
+
+function readRowsIn(areas: Element[], doc: Document, pageUrl: string): CartRow[] {
   const page = new URL(pageUrl);
   const fallbackCurrency = inferCurrencyFromOrigin(page.origin);
   const rows: CartRow[] = [];
   const unsure = new Set<CartRow>();
-  for (const area of findCartAreas(doc, page.pathname)) {
+  for (const area of areas) {
     const markers = Array.from(
       area.querySelectorAll('button, a, input, select, div, span, p, [role="button"], [class*="remove" i], [class*="delete" i], [class*="trash" i], [class*="minus" i], [class*="decre" i], [class*="plus" i], [class*="incre" i]'),
     ).flatMap((el) => {
@@ -347,7 +372,7 @@ export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
         if (row) break;
       }
       // The photo and link are often in a column of their own
-      const pictured = (e: Element) => productLinks(e).length > 0 || Array.from(e.querySelectorAll('img')).some((img) => !img.closest('button'));
+      const pictured = (e: Element) => productLinks(e).length > 0 || productPhoto(e) !== null;
       for (let up: Element | null = row, i = 0; row && up && up !== area && i < 5 && !crowded(up) && !SUMMARY_RE.test(spacedText(up)); up = up.parentElement, i += 1) {
         if (pictured(up)) {
           row = up;
@@ -358,17 +383,20 @@ export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
       if (row && !isOfferedRow(row)) found.push(row);
     }
     for (const el of found.filter((r) => !found.some((o) => o !== r && o.contains(r)))) {
-      const title = readTitle(el, looseRows.has(el));
-      if (!title) continue;
+      const written = readTitle(el, looseRows.has(el));
+      if (!written) continue;
+      const variantLabel = readVariant(el, written);
+      // "Heat-Code Joggers M" next to "Size: M"
+      const title = variantLabel && written.length > variantLabel.length + 6 && written.endsWith(` ${variantLabel}`) ? written.slice(0, -variantLabel.length - 1) : written;
       const quantity = readQuantity(el, single);
       const price = readUnitPrice(el, quantity, fallbackCurrency);
       const href = productLinks(el)[0]?.getAttribute('href');
-      const img = el.querySelector('img');
+      const img = productPhoto(el);
       const src = img?.currentSrc || img?.getAttribute('src') || img?.getAttribute('data-src');
       const read: CartRow = {
         title,
         productUrl: href ? resolveUrl(href, page.href) : null,
-        variantLabel: readVariant(el, title),
+        variantLabel,
         quantity,
         priceMinor: price?.priceMinor ?? null,
         currency: price?.currency ?? null,

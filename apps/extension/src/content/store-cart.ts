@@ -11,6 +11,7 @@ const UNAVAILABLE_KEY = 'onebag-no-cart-address';
 const TIMEOUT_MS = 8000;
 
 let unavailable = false;
+let oddAnswers = 0;
 try {
   unavailable = sessionStorage.getItem(UNAVAILABLE_KEY) === '1';
 } catch {
@@ -47,6 +48,11 @@ export async function askStoreForCart(platform: PlatformKind, root: string, acti
     });
     // Busy or temporarily refusing: try again another time
     if (res.status === 429 || res.status >= 500) return null;
+    // A "checking your browser" page instead of the cart: that passes, so don't give up after one
+    if (res.ok && !/json|javascript/i.test(res.headers.get('content-type') ?? '')) {
+      oddAnswers += 1;
+      if (oddAnswers < 2) return null;
+    }
     const cart = res.ok
       ? parseCartSyncEvent({
           url,

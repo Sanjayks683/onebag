@@ -132,7 +132,7 @@ function readPage(button?: Element): {
   return { jsonLd, dom, candidates: [...(jsonLd.candidate ? [jsonLd.candidate] : []), ...(og ? [og] : []), dom] };
 }
 
-function runClassification(): void {
+function runClassification(productNames?: string): void {
   const jsonLd = extractFromJsonLd(document, window.location.href);
   const og = extractFromOpenGraph(document, window.location.href);
   const hasCartAffordance = Boolean(
@@ -146,6 +146,7 @@ function runClassification(): void {
     pathname: window.location.pathname,
     title: document.title,
     textSample: bodySample,
+    productNames,
     hasProductSchema: jsonLd.hasProductSchema,
     hasOpenGraphProduct: Boolean(og),
     hasCartAffordance,
@@ -343,6 +344,8 @@ function sendCart(
   options: AskTime & { read?: boolean; evenDismissed?: boolean; allowRemovals: boolean; addMissing: boolean; details?: ExtractedProductCandidate | null },
   done?: (res: SyncResponse | undefined) => void,
 ): void {
+  // Judged before its bag had loaded: what is in it says best what the store sells
+  if (options.addMissing && !siteActive && cart.items.length > 0) runClassification(cart.items.map((i) => i.title).join(' '));
   const addMissing = options.addMissing && (siteActive || options.evenDismissed === true);
   chrome.runtime.sendMessage(
     {
@@ -363,9 +366,9 @@ function sendCart(
 }
 
 /** Rows on the page say what is there, but one that couldn't be read is not proof that something is gone. */
-function sendRows(rows: CartRow[], details?: ExtractedProductCandidate | null): void {
+function sendRows(rows: CartRow[], details?: ExtractedProductCandidate | null, addMissing = true): void {
   const items = cartRowsToLines(rows, window.location.origin);
-  if (items.length > 0) sendCart({ items, partial: true }, { read: true, allowRemovals: false, addMissing: true, details });
+  if (items.length > 0) sendCart({ items, partial: true }, { read: true, allowRemovals: false, addMissing, details });
 }
 
 function addRows(rows: CartRow[], evenDismissed: boolean): void {
@@ -604,9 +607,8 @@ function lookAtRows(): void {
     // Once per visit to the cart page: pick up quantities, and anything OneBag missed
     if (steady && isCartPagePath(pathname) && sentRowsFor !== window.location.href && !cameFromHistory()) {
       sentRowsFor = window.location.href;
-      // The rows were not there yet when the page was first judged
-      if (!siteActive) runClassification();
-      if (lastStoreWordAt < pageStartedAt) sendRows(rows, previousPageAdd?.candidate);
+      // Even when the store has told what is in the bag, the page may know the link and photo
+      sendRows(rows, previousPageAdd?.candidate, lastStoreWordAt < pageStartedAt);
     }
   };
   // The store has already told what changed
@@ -723,7 +725,7 @@ function openCartPage(): void {
   if (!isCartPagePath(window.location.pathname) || openedCartFor === window.location.href) return;
   openedCartFor = window.location.href;
   if (canAskStore(detectedPlatform)) {
-    askSoon([0], { removing: false, details: previousPageAdd?.candidate });
+    askSoon([0, 3000], { removing: false, details: previousPageAdd?.candidate });
     return;
   }
   rowsUntil = Date.now() + ROWS_WAIT_MS;
@@ -865,7 +867,8 @@ function applyCartAnswer(
       // Items go away when the shopper changes the cart, or opens the cart page and they are not in it.
       // A theme re-reading the cart on some other page is not a reason to remove anything.
       allowRemovals: reading || adding ? onCartPage : true,
-      addMissing: adding || onCartPage,
+      // Changing anything in the bag brings along what OneBag didn't have yet
+      addMissing: !reading || onCartPage,
       details,
     });
   } else if (action.kind === 'remove') {
@@ -891,6 +894,23 @@ function captureAnswer(parsed: ExtractedProductCandidate[], time: AskTime): void
     const merged = bare(netItem.productUrl) === bare(window.location.href) ? mergeCandidates([withCurrency, ...candidates]) : withCurrency;
     if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo, parsed.length > 1, time);
   }
+}
+
+/** The bag icon or "View bag", which slides the bag in on many stores. */
+function opensBag(target: Element): boolean {
+  if (isCartPagePath(window.location.pathname)) return false;
+  const control = target.closest('a, button, [role="button"], [class*="cart" i], [class*="bag" i]');
+  if (!control || control.querySelectorAll('*').length > 40) return false;
+  const words = `${control.getAttribute('href') ?? ''} ${control.getAttribute('aria-label') ?? ''} ${(control.textContent ?? '').slice(0, 40)} ${typeof control.className === 'string' ? control.className : ''} ${control.id}`;
+  return /cart|\bbag\b|basket/i.test(words);
+}
+
+/** A slide-out bag is as good as the bag page: pick up what OneBag hasn't got. */
+function readOpenedBag(): void {
+  const rows = readCartRows(document, window.location.href);
+  if (rows.length === 0) return;
+  if (canAskStore(detectedPlatform)) askSoon([0], { removing: false });
+  else sendRows(rows);
 }
 
 /** A bare ×, bin or − : any of them can take the last one out. */
@@ -926,6 +946,7 @@ document.addEventListener(
         last.at = Date.now();
         if (canAskStore(detectedPlatform)) askSoon([1200, 3000, 7000], { removing: false, details: last.candidate });
       }
+      if (!cartAction && opensBag(target)) window.setTimeout(readOpenedBag, 1500);
       if (cartAction || isInBag(target)) {
         noteCartAction(Boolean(cartAction) || /^[-+−–]$/.test(target.textContent?.trim() ?? ''), cartAction?.action === 'remove' || isPictureButton(target));
       }

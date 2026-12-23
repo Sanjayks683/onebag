@@ -167,6 +167,16 @@ describe('finding the cart in any store answer', () => {
     expect(find(cart)).toMatchObject({ complete: true, lines: [{ title: 'Guardian Jersey', variantLabel: 'M', quantity: 2 }] });
   });
 
+  it('reads special prices, nested prices, line totals and slugs', () => {
+    const one = (l: object, rest: object = {}) => find({ items: [{ name: 'Joggers', quantity: 1, ...l }], ...rest })?.lines[0];
+    expect(one({ price: 1299, spl_price: 1199 })?.priceMinor).toBe(119900);
+    expect(one({ price: 1299, spl_price: 0 })?.priceMinor).toBe(129900);
+    expect(one({ price: { formatted: { withTax: '₹2,499.00' }, raw: { withTax: 2499 } }, slug: 'p/wide-joggers' })).toMatchObject({ priceMinor: 249900, productUrl: `${S}/p/wide-joggers` });
+    const price = { original: '5997', selling: '3297' };
+    expect(one({ quantity: 3, price }, { summary: { total: '3297' } })?.priceMinor).toBe(109900);
+    expect(one({ quantity: 3, price: 1099 }, { summary: { total: 3297 } })?.priceMinor).toBe(109900);
+  });
+
   it('never mistakes suggestions for the cart, and says when the list may be incomplete', () => {
     const tee = { name: 'Tee', quantity: 1, price: 10 };
     expect(find({ recommendations: [tee, tee], bag: { items: [{ name: 'Shirt', qty: 1 }], totalQuantity: 1 } })?.lines.map((l) => l.title)).toEqual(['Shirt']);
@@ -255,6 +265,18 @@ describe('reading the bag off the page', () => {
     }
     // A photo carousel is not a quantity
     expect(rows(`<main><h1>Bag</h1><p>Your favourites are waiting</p><div>${btn('button')}<span>1 / 4</span>${btn('button')}</div></main>`)).toEqual([]);
+  });
+
+  it('is not fooled by bins, trucks, points and lists of sizes', () => {
+    expect(
+      rows(`<main><div><img src="/truck.svg" width="24" alt="Shop ₹502 more"><p>Shop ₹502 more Unlock 30% OFF</p><span>₹219</span></div><article><div><button aria-label="Open quick view"><img alt="Heat-Code Joggers M" src="/p1.jpg"></button>
+        <div><div><button>Heat-Code Joggers M</button><button aria-label="Remove item"><img alt="delete-icon" aria-hidden="true" width="16" src="/delete.svg"></button></div><button><span>Size : M</span></button><button><span>Qty : 1</span></button><span>₹2,499</span></div></div></article></main>`),
+    ).toMatchObject([{ title: 'Heat-Code Joggers', variantLabel: 'M', quantity: 1, priceMinor: 249900, imageUrl: `${S}/p1.jpg` }]);
+    expect(
+      brief('<main><div class="r"><a href="/p/1">Kurta Set</a><b>₹1,599</b><span>Earn ₹15 points</span><ul><li>S</li><li>M</li><li>L</li></ul><button>-</button><span>1</span><button>+</button></div></main>'),
+    ).toEqual([['Kurta Set', null, 1, 159900]]);
+    // The theme's own hidden bag in <main>, the real one from a plug-in outside it
+    expect(brief('<main><div hidden><a href="/p/1">Old</a><input name="quantity" value="1"></div></main><div id="app"><div class="r"><a href="/p/2">Polo</a><b>₹999</b><button>-</button><span>2</span><button>+</button></div></div>').map((r) => r[0])).toEqual(['Polo']);
   });
 
   it('does not take a list of all sizes for the chosen one', () => {
@@ -400,6 +422,7 @@ describe('knowing what is sold', () => {
 
   it('recognises a clothing page by any product OneBag can sort', () => {
     expect(scoreLifestyleStore(signals("Buy Men's Black Joggers Online", '/p/mens-black-solid-jogger')).tier).not.toBe('silent');
+    expect(scoreLifestyleStore({ ...signals('Your bag', '/cart'), hasCartAffordance: false, productNames: 'Classic Joggers' }).tier).not.toBe('silent');
     expect(scoreLifestyleStore(signals('Power drill 500W', '/p/power-drill')).tier).toBe('silent');
   });
 
@@ -472,6 +495,13 @@ describe('picking up what the store has and OneBag missed', () => {
     expect((await live()).find((i) => i.title === 'Linen Shirt')).toMatchObject({ brand: 'Acme', inStoreCart: true, priceMinor: 199000 });
     expect((await sync([line({ quantity: 2 }), serum])).changedCount).toBe(0);
     expect(await bag()).toEqual(['Glow Serum - x1', 'Linen Shirt M x2']);
+  });
+
+  it('leaves out memberships, and learns the link and photo from the page', async () => {
+    await sync([line({ productUrl: '', imageUrl: null }), line({ title: 'Store Membership', variantLabel: null, productUrl: '' })]);
+    expect(await bag()).toEqual(['Linen Shirt M x1']);
+    await sync([line({ imageUrl: `${S}/a.jpg`, source: 'dom', confidence: 0.6 })], { partial: true, addMissing: false });
+    expect((await live())[0]).toMatchObject({ productUrl: `${S}/products/shirt`, imageUrl: `${S}/a.jpg` });
   });
 
   it('counts what is missing without changing anything', async () => {

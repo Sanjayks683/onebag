@@ -69,6 +69,7 @@ function readText(o: Obj, keys: string[]): string | null {
 const TITLE_KEYS = ['product_title', 'productTitle', 'productName', 'product_name', 'title', 'name', 'displayName', 'styleName', 'itemName', 'item_name'];
 const PRODUCT_KEYS = ['product', 'item', 'details', 'productDetails', 'product_details', 'productInfo', 'productDetail', 'style', 'article', 'sku', 'variant', 'productVariant', 'merchandise'];
 const PRICE_KEYS = [
+  'spl_price', 'special_price', 'specialPrice', 'offer_price',
   'sellingPrice', 'selling_price', 'discountedPrice', 'discounted_price', 'finalPrice', 'final_price', 'offerPrice', 'salePrice', 'sale_price', 'product_price_value',
   'unitPrice', 'unit_price', 'price', 'basePrice', 'currentPrice', 'amount',
 ];
@@ -91,7 +92,8 @@ function readPrice(parts: Obj[], ctx: CartContext): { priceMinor: number; curren
       let currency: string | null = readText(part, ['currency', 'currencyCode', 'currency_code', 'currencyIso']);
       if (isObj(v)) {
         currency = readText(v, ['currencyCode', 'currency', 'currencyIso', 'currency_code']) ?? currency;
-        v = v.amount ?? v.value ?? v.formatted ?? v.formattedValue ?? v.price;
+        v = v.selling ?? v.discounted ?? v.amount ?? v.value ?? v.formatted ?? v.formattedValue ?? v.price ?? v.raw;
+        if (isObj(v)) v = v.withTax ?? v.amount ?? v.value;
       }
       if (typeof v !== 'string' && typeof v !== 'number') continue;
       const parsed = parsePrice(v, currency ?? ctx.pageCurrency, ctx.fallbackCurrency);
@@ -174,8 +176,8 @@ function readLine(line: Obj, ctx: CartContext): ExtractedProductCandidate | null
   }
   if (!url) {
     const handle = parts.map((p) => readText(p, ['handle'])).find(Boolean);
-    const slug = parts.map((p) => readText(p, ['slug'])).find((v) => v?.startsWith('/'));
-    url = slug ?? (handle ? `/products/${handle}` : null);
+    const slug = parts.map((p) => readText(p, ['slug'])).find((v) => v?.includes('/'));
+    url = (slug && `/${slug.replace(/^\//, '')}`) ?? (handle ? `/products/${handle}` : null);
   }
   const image = readImage(parts);
   return {
@@ -196,9 +198,28 @@ function readLine(line: Obj, ctx: CartContext): ExtractedProductCandidate | null
   };
 }
 
+/** Some stores quote each line for all its units together. The amounts next to the list, such as the total, tell which. */
+function settleLinePrices(lines: ExtractedProductCandidate[], json: unknown, list: unknown): void {
+  if (!lines.some((l) => (l.quantity ?? 1) > 1) || lines.some((l) => !l.priceMinor)) return;
+  const amounts = new Set<number>();
+  const queue: unknown[] = [json];
+  for (let i = 0; i < queue.length && i < MAX_NODES; i += 1) {
+    const v = queue[i];
+    if (v === list) continue;
+    if (v && typeof v === 'object') queue.push(...Object.values(v));
+    else if (typeof v === 'number' || (typeof v === 'string' && v.length <= 24 && /\d/.test(v))) {
+      const parsed = parsePrice(v, lines[0]!.currency, 'INR');
+      if (parsed) amounts.add(parsed.priceMinor);
+    }
+  }
+  const perLine = lines.reduce((n, l) => n + l.priceMinor!, 0);
+  const perUnit = lines.reduce((n, l) => n + l.priceMinor! * (l.quantity ?? 1), 0);
+  if (amounts.has(perLine) && !amounts.has(perUnit)) for (const l of lines) l.priceMinor = Math.round(l.priceMinor! / (l.quantity || 1));
+}
+
 export function findCartInJson(json: unknown, ctx: CartContext): JsonCart | null {
   if (!json || typeof json !== 'object') return null;
-  let best: { lines: ExtractedProductCandidate[]; owners: Obj[]; score: number } | null = null;
+  let best: { lines: ExtractedProductCandidate[]; owners: Obj[]; score: number; list: unknown } | null = null;
   let seen = 0;
   const queue: Array<{ value: unknown; key: string; owners: Obj[]; depth: number }> = [{ value: json, key: '', owners: [], depth: 0 }];
 
@@ -214,7 +235,7 @@ export function findCartInJson(json: unknown, ctx: CartContext): JsonCart | null
       if (list.length === 0 ? listy : lines.every((l) => l !== null)) {
         // The biggest list wins; an empty one only counts when nothing else looks like a cart
         const score = list.length * 10 + (listy ? 5 : 0) - depth;
-        if (!best || score > best.score) best = { lines: lines as ExtractedProductCandidate[], owners, score };
+        if (!best || score > best.score) best = { lines: lines as ExtractedProductCandidate[], owners, score, list: value };
         continue;
       }
     }
@@ -229,6 +250,7 @@ export function findCartInJson(json: unknown, ctx: CartContext): JsonCart | null
   if (!best) return null;
 
   const lines = best.lines.filter((l) => l.quantity !== 0);
+  settleLinePrices(lines, json, best.list);
   const units = lines.reduce((s, l) => s + (l.quantity ?? 1), 0);
   // The total stands next to the list, or in a little summary of its own: {cart_count: {total_count: 2}}
   const summaries = best.owners.flatMap((o) => Object.entries(o).flatMap(([k, v]) => (isObj(v) && /count|summary|total/i.test(k) && !NOT_CART_KEY_RE.test(k) ? [v] : [])));

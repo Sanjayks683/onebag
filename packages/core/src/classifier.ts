@@ -5,6 +5,8 @@ export interface SiteSignals {
   pathname: string;
   title: string;
   textSample: string;
+  /** Names of things in the store's bag, when known. */
+  productNames?: string;
   hasProductSchema: boolean;
   hasOpenGraphProduct: boolean;
   hasCartAffordance: boolean;
@@ -75,7 +77,7 @@ export function scoreLifestyleStore(signals: SiteSignals): SiteClassification {
 
   const combined = `${signals.origin} ${signals.pathname} ${signals.title} ${signals.textSample.slice(0, 1500)}`;
   // Any product OneBag can sort into a category counts too: "joggers", "sweatshirt", "kurta set"
-  const names = `${signals.title} ${signals.pathname.replace(/[-_/]+/g, ' ')}`;
+  const names = `${signals.title} ${signals.pathname.replace(/[-_/]+/g, ' ')} ${signals.productNames ?? ''}`;
   if (LIFESTYLE_KEYWORDS_RE.test(combined) || CATEGORY_RULES.some(({ re }) => re.test(names))) {
     score += 30;
     reasons.push('Lifestyle vocabulary matched');

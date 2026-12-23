@@ -839,6 +839,9 @@ function findTargetLine(item: CartItemRecord, target: CartTarget): number | null
   return named.length === 1 ? named[0]! : null;
 }
 
+/** Extras some stores slip into the bag themselves. */
+const NOT_A_PRODUCT_RE = /\b(?:membership|gift\s?wrap(?:ping)?|shipping protection|package protection|cod (?:charges?|fee)|donation|carry bag)\b/i;
+
 class PreviewDone extends Error {
   constructor(readonly outcome: SyncChangeResult) {
     super('preview');
@@ -1029,8 +1032,14 @@ export async function reconcileStoreCartSnapshot(
         kept.push({ ...repriced(line, priceMinor), quantity, sku: line.sku || match.sku || null, inStoreCart: true });
       });
 
+      // The store's own answer often leaves out the link or photo that its page does show
+      const seen = matches.find((m) => m)?.source;
+      const known: Partial<CartItemRecord> = {};
+      if (seen?.productUrl && safeHttpUrl(seen.productUrl) && new URL(item.productUrl).pathname === '/' && new URL(item.productUrl).search === '') known.productUrl = seen.productUrl;
+      if (!item.imageUrl && safeHttpUrl(seen?.imageUrl)) known.imageUrl = safeHttpUrl(seen?.imageUrl);
+      const learned = Object.keys(known).length > 0;
       if (!visibleChange) {
-        if (confirmedNow) toPut.push({ ...item, ...fieldsFromLines(kept) });
+        if (confirmedNow || learned) toPut.push({ ...item, ...fieldsFromLines(kept), ...known });
         continue;
       }
       restoreRecords.push(structuredClone(item));
@@ -1040,6 +1049,7 @@ export async function reconcileStoreCartSnapshot(
           : {
               ...item,
               ...fieldsFromLines(kept),
+              ...known,
               currency,
               mrpMinor: item.mrpMinor ? convertMinor(item.mrpMinor, item.currency, currency) : null,
               updatedAt: now,
@@ -1062,6 +1072,7 @@ export async function reconcileStoreCartSnapshot(
         if (!options.evenDismissed && !raised && store?.dismissed?.some((k) => isDismissedEntry(k, entry))) continue;
         // Rows read off a page need a link or a photo, and a price, to be trusted as something new
         const { source } = entry;
+        if (NOT_A_PRODUCT_RE.test(entry.baseTitle)) continue;
         if (source.source === 'dom' && ((!source.productUrl && !source.imageUrl) || (!source.priceMinor && entry.quantity === 1))) continue;
         // The same product is in the bag under a size that couldn't be matched up: that is this line, not another one
         const twins = active.filter((i) => isProduct(i, entry));
