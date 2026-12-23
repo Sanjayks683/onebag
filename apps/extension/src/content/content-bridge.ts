@@ -140,6 +140,13 @@ function runClassification(): void {
   siteActive = result.tier !== 'silent';
 }
 
+/** The product an Add button belongs to: its card on a listing page, otherwise the page itself. */
+function readAddedProduct(button: Element): { candidate: ExtractedProductCandidate; orgName: string | null; orgLogo: string | null } | null {
+  const { jsonLd, dom, candidates } = readPage(button);
+  const candidate = dom.productUrl !== window.location.href ? dom : mergeCandidates(candidates);
+  return candidate ? { candidate, orgName: jsonLd.orgName, orgLogo: jsonLd.orgLogo } : null;
+}
+
 function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null, quiet = false, sentAt?: number): void {
   const storeName = orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin);
   const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, orgLogo);
@@ -276,6 +283,55 @@ function showToast(text: string, dotColor: string, undoMessage?: Record<string, 
   undoBtn.addEventListener('blur', release);
 }
 
+/**
+ * Plain stores answer "Add to bag" by loading a new page, which ends this script before it can see whether the add
+ * worked. Leave a note for the next page of the same store, which can.
+ */
+const PENDING_KEY = 'onebag-pending-add';
+const PENDING_MAX_AGE_MS = 20_000;
+
+interface PendingAdd {
+  candidate: ExtractedProductCandidate;
+  orgName: string | null;
+  orgLogo: string | null;
+  badge: number | null;
+  at: number;
+}
+
+function setPendingAdd(pending: PendingAdd | null): void {
+  try {
+    if (pending) sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    else sessionStorage.removeItem(PENDING_KEY);
+  } catch {
+    // Storage is blocked on this site: stores that don't reload the page still work
+  }
+}
+
+/** Picked up once, as the page starts: notes written later belong to clicks on this page, not on the one before. */
+function takePendingAdd(): PendingAdd | null {
+  try {
+    const pending = JSON.parse(sessionStorage.getItem(PENDING_KEY) ?? 'null') as PendingAdd | null;
+    setPendingAdd(null);
+    return pending?.candidate?.title && Date.now() - pending.at < PENDING_MAX_AGE_MS && !cameFromHistory() ? pending : null;
+  } catch {
+    return null;
+  }
+}
+
+let previousPageAdd: PendingAdd | null = null;
+
+function confirmPendingAdd(): void {
+  const pending = previousPageAdd;
+  if (!pending?.candidate.title) return;
+  const title = pending.candidate.title.toLowerCase().replace(/\s+/g, ' ').slice(0, 24);
+  const pageText = (document.body?.innerText ?? '').toLowerCase().replace(/\s+/g, ' ');
+  const inCart = isCartPagePath(window.location.pathname) && !isExplicitEmptyCartPage(document, window.location.pathname) && pageText.includes(title);
+  const counted = (readCartBadgeCount(document) ?? 0) > (pending.badge ?? 0);
+  if (!inCart && !counted) return;
+  previousPageAdd = null;
+  sendCapture(pending.candidate, pending.orgName, pending.orgLogo);
+}
+
 function handleSyncResponse(
   res: { ok?: boolean; changedCount?: number; summary?: string | null; restoreRecords?: CartItemRecord[]; createdIds?: string[]; showToast?: boolean } | undefined,
 ): void {
@@ -404,6 +460,7 @@ window.addEventListener('message', (event) => {
     if (parsed.length === 0) return;
 
     lastNetworkCaptureAt = Date.now();
+    setPendingAdd(null);
     const { jsonLd, candidates } = readPage();
     const cleanCurrent = window.location.href.split('?')[0]!.replace(/\/+$/, '');
     for (const netItem of parsed) {
@@ -474,8 +531,12 @@ document.addEventListener(
 
     const preBadge = readCartBadgeCount(document);
     const clickTime = Date.now();
+    const atClick = readAddedProduct(btn);
+    if (atClick?.candidate.title) setPendingAdd({ ...atClick, badge: preBadge, at: clickTime });
 
     window.setTimeout(() => {
+      // Still on the same page, so there is no next page to leave a note for
+      setPendingAdd(null);
       // Tier 1 server AJAX response always wins if it fired within 1.8s
       if (lastNetworkCaptureAt >= clickTime - 100) return;
 
@@ -486,12 +547,8 @@ document.addEventListener(
 
       if (!badgeConfirmed && !confidentPdp) return;
 
-      const page = readPage(btn);
-      const isCardQuickAdd = page.dom.productUrl !== window.location.href;
-      const merged = isCardQuickAdd ? page.dom : mergeCandidates(page.candidates);
-      if (merged && (merged.title || merged.priceMinor)) {
-        sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo);
-      }
+      const added = readAddedProduct(btn);
+      if (added && (added.candidate.title || added.candidate.priceMinor)) sendCapture(added.candidate, added.orgName, added.orgLogo);
     }, 1800);
   },
   true,
@@ -536,5 +593,9 @@ runClassification();
 checkCartLifecyclePages();
 // A moment later, once the store's own size names have arrived
 window.setTimeout(checkSeenPrice, 800);
+previousPageAdd = takePendingAdd();
+window.setTimeout(confirmPendingAdd, 500);
+// Some cart pages fill in their list a little later
+window.setTimeout(confirmPendingAdd, 2200);
 // The MAIN-world script announces platform and currency before this one is listening, so ask for a repeat
 window.postMessage({ __onebag: true, type: 'ONEBAG_REQUEST_HINTS' }, '*');

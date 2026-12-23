@@ -124,7 +124,7 @@ const CATEGORY_RULES: Array<{ category: CategoryId; re: RegExp }> = [
   },
   {
     category: 'home',
-    re: /\b(candles?|diffuser|incense|throw\s*blanket|blanket|quilt|pillow(?:case)?|cushion\s*cover|bed\s*sheets?|flat\s*sheet|towels?|curtains?|rugs?|mug|linen\s*set|ceramic\s*mug|vase|home\s*decor)\b/i,
+    re: /\b(candles?|diffuser|incense|throw\s*blanket|blanket|quilt|pillow(?:case)?|cushion\s*cover|bed\s*sheets?|flat\s*sheet|towels?|curtains?|rugs?|tumblers?|water\s*bottle|flask|mugs?|planters?|lamps?|cushions?|coasters?|bedspread|duvet|linen\s*set|ceramic\s*mug|vase|home\s*decor)\b/i,
   },
   {
     category: 'clothes',

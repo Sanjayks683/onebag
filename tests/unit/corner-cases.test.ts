@@ -318,6 +318,8 @@ describe('categories, fabric and routine', () => {
     ['Face Serum with Pump', 'skincare'],
     ['Nail Polish Cherry Red', 'makeup'],
     ['Bath Towel', 'home'],
+    ['Copper Tumbler 350 ml', 'home'],
+    ['Cushion Foundation SPF 50', 'makeup'],
     ['Chelsea Boots', 'footwear'],
   ])('files "%s" under %s', (title, category) => {
     expect(categorizeProduct({ title }).category).toBe(category);
