@@ -1,5 +1,5 @@
-import type { ExtractedProductCandidate, PlatformKind } from '../schema.ts';
-import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
+import { decodeHtmlEntities, type ExtractedProductCandidate, type PlatformKind } from '../schema.ts';
+import { inferCurrencyFromOrigin, minorMultiplier, parsePrice, shopifyAmountToMinor } from './price.ts';
 import { resolveUrl } from './logo.ts';
 
 export interface NetworkCartEvent {
@@ -10,6 +10,8 @@ export interface NetworkCartEvent {
   requestBody?: unknown;
   origin: string;
   pageUrl: string;
+  /** Currency the storefront says is active; Shopify's /cart/add.js omits it. */
+  activeCurrency?: string | null;
 }
 
 export type CartSyncAction =
@@ -33,12 +35,81 @@ export function isCartSnapshotGetUrl(url: string): boolean {
 }
 
 export function detectPlatformFromUrl(url: string): PlatformKind | null {
-  if (/\/cart(\/(add|change|update|remove|clear))?(\.js|\.json)?/i.test(url)) return 'shopify';
+  // Specific platforms first: their cart URLs all contain "/cart/" too
   if (/wc-ajax=(?:add_to_cart|remove_from_cart)|\/wp-json\/wc\/store\/v1\/cart/i.test(url)) return 'woocommerce';
   if (/\/remote\/v1\/cart\/|\/api\/storefront\/carts/i.test(url)) return 'bigcommerce';
   if (/checkout\/cart\/|\/V1\/(guest-)?carts\/.*\/items/i.test(url)) return 'magento';
   if (/Cart-(?:AddProduct|RemoveProductLineItem|UpdateQuantity)|\/b2c-carts\/.*\/items/i.test(url)) return 'sfcc';
+  if (/\/cart(?:\/(?:add|change|update|clear))?\.(?:js|json)(?:\?|$)/i.test(url)) return 'shopify';
   return null;
+}
+
+/** One Shopify line item (from /cart.js, /cart/change.js or /cart/add.js). */
+function parseShopifyLine(
+  r: Record<string, unknown>,
+  ctx: { origin: string; pageUrl: string; currency: string | null; confidence: number },
+): ExtractedProductCandidate | null {
+  const title = typeof r.product_title === 'string' ? r.product_title : typeof r.title === 'string' ? r.title : null;
+  const cents = typeof r.final_price === 'number' ? r.final_price : typeof r.price === 'number' ? r.price : null;
+  if (!title && cents === null) return null;
+  const featured = r.featured_image && typeof r.featured_image === 'object' ? (r.featured_image as Record<string, unknown>).url : null;
+  const rawImg = typeof r.image === 'string' ? r.image : typeof featured === 'string' ? featured : null;
+  const qty = typeof r.quantity === 'number' && Number.isFinite(r.quantity) ? Math.max(0, Math.round(r.quantity)) : 1;
+  return {
+    origin: ctx.origin,
+    productUrl: resolveUrl(typeof r.url === 'string' ? r.url : ctx.pageUrl, ctx.origin) ?? ctx.pageUrl,
+    title,
+    brand: typeof r.vendor === 'string' ? r.vendor : null,
+    imageUrl: rawImg && !/no[-_]?image/i.test(rawImg) ? resolveUrl(rawImg, ctx.origin) : null,
+    variantLabel: typeof r.variant_title === 'string' && r.variant_title !== 'Default Title' ? r.variant_title : null,
+    priceMinor: cents !== null && cents > 0 ? shopifyAmountToMinor(cents, ctx.currency) : null,
+    currency: ctx.currency,
+    quantity: qty,
+    // Shopify answers an add with the line's new total, not with the amount just added
+    quantityIsTotal: true,
+    sku: typeof r.sku === 'string' && r.sku.trim() ? r.sku.trim() : r.variant_id ? String(r.variant_id) : null,
+    schemaCategory: typeof r.product_type === 'string' ? r.product_type : null,
+    source: 'network',
+    confidence: ctx.confidence,
+  };
+}
+
+/** One WooCommerce Store API cart line. */
+function parseWooLine(
+  r: Record<string, unknown>,
+  ctx: { origin: string; pageUrl: string; fallbackCurrency: string; confidence: number },
+): ExtractedProductCandidate | null {
+  const name = typeof r.name === 'string' ? r.name : null;
+  if (!name) return null;
+  const prices = r.prices && typeof r.prices === 'object' ? (r.prices as Record<string, unknown>) : null;
+  const minorUnit = typeof prices?.currency_minor_unit === 'number' ? prices.currency_minor_unit : 2;
+  const currency = typeof prices?.currency_code === 'string' ? prices.currency_code : ctx.fallbackCurrency;
+  const numeric = typeof prices?.price === 'string' || typeof prices?.price === 'number' ? Number(prices.price) : Number.NaN;
+  // Woo stores can be set to 0 decimals in any currency, so go through the major amount
+  const priceMinor =
+    Number.isFinite(numeric) && numeric > 0 ? Math.round((numeric / 10 ** minorUnit) * minorMultiplier(currency)) : null;
+  const firstImage = Array.isArray(r.images) && r.images[0] && typeof r.images[0] === 'object' ? (r.images[0] as Record<string, unknown>).src : null;
+  const variation = (Array.isArray(r.variation) ? r.variation : [])
+    .map((v) => (v && typeof v === 'object' ? (v as Record<string, unknown>).value : null))
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  return {
+    origin: ctx.origin,
+    productUrl: typeof r.permalink === 'string' ? r.permalink : ctx.pageUrl,
+    title: decodeHtmlEntities(name),
+    imageUrl: typeof firstImage === 'string' ? resolveUrl(firstImage, ctx.origin) : null,
+    variantLabel: variation.length > 0 ? variation.join(' / ') : null,
+    priceMinor,
+    currency,
+    quantity: typeof r.quantity === 'number' && Number.isFinite(r.quantity) ? Math.max(0, Math.round(r.quantity)) : 1,
+    quantityIsTotal: true,
+    sku: typeof r.sku === 'string' && r.sku.trim() ? r.sku.trim() : r.id ? String(r.id) : null,
+    source: 'network',
+    confidence: ctx.confidence,
+  };
+}
+
+function objects(list: unknown): Record<string, unknown>[] {
+  return Array.isArray(list) ? list.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object') : [];
 }
 
 /** Parse authoritative full-cart snapshots, removals, clear-cart, and qty updates from intercepted network events. */
@@ -55,41 +126,10 @@ export function parseCartSyncEvent(event: NetworkCartEvent): CartSyncAction {
       return { kind: 'snapshot', platform: 'shopify', items: [], totalCount: 0 };
     }
     if (data && Array.isArray(data.items) && typeof data.item_count === 'number') {
-      const curr = typeof data.currency === 'string' && data.currency.trim() ? data.currency.trim().toUpperCase() : null;
-      const items: ExtractedProductCandidate[] = [];
-      for (const raw of data.items) {
-        if (!raw || typeof raw !== 'object') continue;
-        const r = raw as Record<string, unknown>;
-        const title = typeof r.product_title === 'string' ? r.product_title : typeof r.title === 'string' ? r.title : null;
-        const cents = typeof r.final_price === 'number' ? r.final_price : typeof r.price === 'number' ? r.price : null;
-        if (!title && cents === null) continue;
-        const rawUrl = typeof r.url === 'string' ? r.url : pageUrl;
-        const rawImg =
-          typeof r.image === 'string'
-            ? r.image
-            : r.featured_image && typeof r.featured_image === 'object' && typeof (r.featured_image as Record<string, unknown>).url === 'string'
-              ? String((r.featured_image as Record<string, unknown>).url)
-              : null;
-        const variant =
-          typeof r.variant_title === 'string' && r.variant_title !== 'Default Title' ? r.variant_title : null;
-        const qty = typeof r.quantity === 'number' && Number.isFinite(r.quantity) ? Math.max(0, Math.round(r.quantity)) : 1;
-        if (qty === 0) continue;
-        items.push({
-          origin,
-          productUrl: resolveUrl(rawUrl, origin) ?? pageUrl,
-          title,
-          brand: typeof r.vendor === 'string' ? r.vendor : null,
-          imageUrl: rawImg && !/no[-_]?image/i.test(rawImg) ? resolveUrl(rawImg, origin) : null,
-          variantLabel: variant,
-          priceMinor: cents !== null && cents > 0 ? Math.round(cents) : null,
-          currency: curr,
-          quantity: qty,
-          sku: typeof r.sku === 'string' && r.sku.trim() ? r.sku.trim() : r.variant_id ? String(r.variant_id) : null,
-          schemaCategory: typeof r.product_type === 'string' ? r.product_type : null,
-          source: 'network',
-          confidence: 0.98,
-        });
-      }
+      const currency = currencyCode(data.currency) ?? currencyCode(event.activeCurrency);
+      const items = objects(data.items)
+        .map((r) => parseShopifyLine(r, { origin, pageUrl, currency, confidence: 0.98 }))
+        .filter((x): x is ExtractedProductCandidate => x !== null && x.quantity !== 0);
       return { kind: 'snapshot', platform: 'shopify', items, totalCount: Math.max(0, Math.round(data.item_count)) };
     }
     // Shopify /cart/change.js fallback from sanitized requestBody if response shape omits items[]
@@ -102,38 +142,9 @@ export function parseCartSyncEvent(event: NetworkCartEvent): CartSyncAction {
   // 2. WooCommerce Store API authoritative cart snapshot
   if (/\/wp-json\/wc\/store\/v1\/cart(\/(?:remove-item|update-item|items))?/i.test(url) && !/add-item/i.test(url)) {
     if (data && Array.isArray(data.items)) {
-      const items: ExtractedProductCandidate[] = [];
-      for (const raw of data.items) {
-        if (!raw || typeof raw !== 'object') continue;
-        const r = raw as Record<string, unknown>;
-        const name = typeof r.name === 'string' ? r.name : null;
-        if (!name) continue;
-        const prices = r.prices && typeof r.prices === 'object' ? (r.prices as Record<string, unknown>) : null;
-        const priceStr = prices?.price;
-        const minorUnit = typeof prices?.currency_minor_unit === 'number' ? prices.currency_minor_unit : 2;
-        const currency = typeof prices?.currency_code === 'string' ? prices.currency_code : fallbackCurrency;
-        const numeric = typeof priceStr === 'string' ? Number(priceStr) : typeof priceStr === 'number' ? priceStr : null;
-        const priceMinor =
-          numeric !== null && Number.isFinite(numeric) && numeric > 0
-            ? Math.round(numeric * (minorUnit === 0 || minorUnit === 2 ? 1 : 100 / Math.pow(10, minorUnit)))
-            : null;
-        const images = Array.isArray(r.images) ? r.images : [];
-        const firstImg = images[0] && typeof images[0] === 'object' ? (images[0] as Record<string, unknown>).src : null;
-        const qty = typeof r.quantity === 'number' ? Math.max(0, Math.round(r.quantity)) : 1;
-        if (qty === 0) continue;
-        items.push({
-          origin,
-          productUrl: typeof r.permalink === 'string' ? r.permalink : pageUrl,
-          title: name,
-          imageUrl: typeof firstImg === 'string' ? resolveUrl(firstImg, origin) : null,
-          priceMinor,
-          currency,
-          quantity: qty,
-          sku: typeof r.sku === 'string' && r.sku.trim() ? r.sku.trim() : r.key ? String(r.key) : r.id ? String(r.id) : null,
-          source: 'network',
-          confidence: 0.96,
-        });
-      }
+      const items = objects(data.items)
+        .map((r) => parseWooLine(r, { origin, pageUrl, fallbackCurrency, confidence: 0.96 }))
+        .filter((x): x is ExtractedProductCandidate => x !== null && x.quantity !== 0);
       const totalCount =
         typeof data.items_count === 'number'
           ? Math.max(0, Math.round(data.items_count))
@@ -194,84 +205,25 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
 
   // Shopify /cart/add.js (single item or { items: [...] }) — guard against non-Shopify major-unit APIs
   if (/\/cart\/add(\.js|\.json)?/i.test(url)) {
-    const rawItems = Array.isArray(data.items) ? data.items : [data];
-    const parsed: ExtractedProductCandidate[] = [];
-    for (const raw of rawItems) {
-      if (!raw || typeof raw !== 'object') continue;
-      const r = raw as Record<string, unknown>;
-      const looksLikeShopify =
-        'variant_id' in r ||
-        'product_title' in r ||
-        'final_price' in r ||
-        'featured_image' in r ||
-        'handle' in r;
-      if (!looksLikeShopify) continue;
-      const title = typeof r.product_title === 'string' ? r.product_title : typeof r.title === 'string' ? r.title : null;
-      const cents = typeof r.final_price === 'number' ? r.final_price : typeof r.price === 'number' ? r.price : null;
-      if (!title && cents === null) continue;
-      const rawUrl = typeof r.url === 'string' ? r.url : pageUrl;
-      const rawImg =
-        typeof r.image === 'string'
-          ? r.image
-          : r.featured_image && typeof r.featured_image === 'object' && typeof (r.featured_image as Record<string, unknown>).url === 'string'
-            ? String((r.featured_image as Record<string, unknown>).url)
-            : null;
-      const variant =
-        typeof r.variant_title === 'string' && r.variant_title !== 'Default Title' ? r.variant_title : null;
-      parsed.push({
-        origin,
-        productUrl: resolveUrl(rawUrl, origin) ?? pageUrl,
-        title,
-        brand: typeof r.vendor === 'string' ? r.vendor : null,
-        imageUrl: rawImg && !/no[-_]?image/i.test(rawImg) ? resolveUrl(rawImg, origin) : null,
-        variantLabel: variant,
-        priceMinor: cents !== null && cents > 0 ? Math.round(cents) : null,
-        // Leave currency null if Shopify payload omits it so JSON-LD/Shopify.currency.active wins in mergeCandidates
-        currency: typeof data.currency === 'string' && data.currency.trim() ? data.currency.trim().toUpperCase() : null,
-        quantity: typeof r.quantity === 'number' && r.quantity > 0 ? r.quantity : 1,
-        sku: typeof r.sku === 'string' ? r.sku : r.variant_id ? String(r.variant_id) : null,
-        schemaCategory: typeof r.product_type === 'string' ? r.product_type : null,
-        source: 'network',
-        confidence: 0.96,
-      });
-    }
+    const currency = currencyCode(data.currency) ?? currencyCode(event.activeCurrency);
+    const parsed = (Array.isArray(data.items) ? objects(data.items) : [data])
+      .filter((r) => ['variant_id', 'product_title', 'final_price', 'featured_image', 'handle'].some((k) => k in r))
+      // Currency stays null if neither source has it, so JSON-LD wins in mergeCandidates
+      .map((r) => parseShopifyLine(r, { origin, pageUrl, currency, confidence: 0.96 }))
+      .filter((x): x is ExtractedProductCandidate => x !== null)
+      .map((x) => ({ ...x, quantity: x.quantity || 1 }));
     if (parsed.length > 0) return parsed;
   }
 
   // WooCommerce Store API (/wp-json/wc/store/v1/cart/items or add-item)
   if (/\/wp-json\/wc\/store\/v1\/cart/i.test(url)) {
-    const rawItems = Array.isArray(data.items) ? data.items : [data];
-    const parsed: ExtractedProductCandidate[] = [];
-    for (const raw of rawItems) {
-      if (!raw || typeof raw !== 'object') continue;
-      const r = raw as Record<string, unknown>;
-      const name = typeof r.name === 'string' ? r.name : null;
-      const prices = r.prices && typeof r.prices === 'object' ? (r.prices as Record<string, unknown>) : null;
-      const priceStr = prices?.price;
-      const minorUnit = typeof prices?.currency_minor_unit === 'number' ? prices.currency_minor_unit : 2;
-      const currency = typeof prices?.currency_code === 'string' ? prices.currency_code : fallbackCurrency;
-      const numeric = typeof priceStr === 'string' ? Number(priceStr) : typeof priceStr === 'number' ? priceStr : null;
-      const priceMinor =
-        numeric !== null && Number.isFinite(numeric) && numeric > 0
-          ? Math.round(numeric * (minorUnit === 0 ? 1 : minorUnit === 2 ? 1 : 100 / Math.pow(10, minorUnit)))
-          : null;
-      const images = Array.isArray(r.images) ? r.images : [];
-      const firstImg =
-        images[0] && typeof images[0] === 'object' ? (images[0] as Record<string, unknown>).src : null;
-      if (!name) continue;
-      parsed.push({
-        origin,
-        productUrl: typeof r.permalink === 'string' ? r.permalink : pageUrl,
-        title: name,
-        imageUrl: typeof firstImg === 'string' ? resolveUrl(firstImg, origin) : null,
-        priceMinor,
-        currency,
-        quantity: typeof r.quantity === 'number' && r.quantity > 0 ? r.quantity : 1,
-        sku: typeof r.sku === 'string' ? r.sku : r.id ? String(r.id) : null,
-        source: 'network',
-        confidence: 0.94,
-      });
-    }
+    // add-item answers with the WHOLE cart: pick the line that was added, or take every line's total quantity
+    const lines = Array.isArray(data.items) ? objects(data.items) : [data];
+    const addedId = (event.requestBody as Record<string, unknown> | null | undefined)?.id;
+    const added = addedId !== undefined ? lines.filter((r) => String(r.id) === String(addedId)) : [];
+    const parsed = (added.length > 0 ? added : lines)
+      .map((r) => parseWooLine(r, { origin, pageUrl, fallbackCurrency, confidence: 0.94 }))
+      .filter((x): x is ExtractedProductCandidate => x !== null && x.quantity !== 0);
     if (parsed.length > 0) return parsed;
   }
 
@@ -309,6 +261,8 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
           priceMinor: parsedPrice?.priceMinor ?? null,
           currency: explicitCurr ?? parsedPrice?.currency ?? null,
           quantity: typeof c.quantity === 'number' && c.quantity > 0 ? c.quantity : typeof c.qty === 'number' && c.qty > 0 ? c.qty : 1,
+          // A line taken out of a cart listing carries its running total
+          quantityIsTotal: candidateNode !== data && Array.isArray(data.items) && data.items.includes(candidateNode),
           sku: readFirstString(c, ['sku', 'productId', 'id']),
           source: 'network',
           confidence: title && parsedPrice ? 0.85 : 0.62,
@@ -320,22 +274,36 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
   return [];
 }
 
+function normalizeVariantToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:size|colou?r|shade)\s*[:\-]?\s+|^(?:size|colou?r|shade)\s*:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function variantTokens(label: string | null | undefined): string[] {
+  return (label ?? '').split(/[/·,|]/).map(normalizeVariantToken).filter(Boolean);
+}
+
 /**
  * Strict variant-label equality helper: prevents short labels like "S" or "M" from
  * accidentally substring-matching "XS", "XL", or "Medium", and prevents "Rose" matching "Rosewater".
+ * Option order and separators don't matter: "Black · Size M" equals "M / Black".
  */
 export function doesVariantLabelMatch(storedLabel: string | null | undefined, targetLabel: string | null | undefined): boolean {
-  const a = (storedLabel ?? '').toLowerCase().replace(/^size\s+/i, '').replace(/\s+/g, ' ').trim();
-  const b = (targetLabel ?? '').toLowerCase().replace(/^size\s+/i, '').replace(/\s+/g, ' ').trim();
-  if (!a || !b) return false;
-  if (a === b) return true;
-  // Allow word-boundary match when target contains extra context like "Black / M" vs "M",
-  // but reject bare single-letter partial collisions and require a separator/boundary.
-  if (b.includes('/') || b.includes('·') || b.includes(',')) {
-    const tokens = b.split(/[/·,]/).map((t) => t.replace(/^size\s+/i, '').trim()).filter(Boolean);
-    if (tokens.includes(a)) return true;
-  }
-  return false;
+  const a = variantTokens(storedLabel);
+  const b = variantTokens(targetLabel);
+  if (a.length === 0 || b.length === 0) return false;
+  // Every stored option has to appear in the target, which may carry extra context ("Black / M" for "M")
+  return a.length <= b.length && a.every((t) => b.includes(t));
+}
+
+/** True when two labels have at least one option in common ("M" and "M / Slim"), so they may be the same variant. */
+export function variantLabelsOverlap(a: string | null | undefined, b: string | null | undefined): boolean {
+  const tb = variantTokens(b);
+  return variantTokens(a).some((t) => tb.includes(t));
 }
 
 /**
@@ -353,10 +321,16 @@ export function isAuthoritativeFullSnapshot(
   return sumQty >= expectedTotalCount;
 }
 
+function currencyCode(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() ? v.trim().toUpperCase() : null;
+}
+
 function readFirstString(obj: Record<string, unknown>, keys: string[]): string | null {
   for (const k of keys) {
     const v = obj[k];
     if (typeof v === 'string' && v.trim()) return v.trim();
+    // Variant and product ids are usually sent as numbers
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
   }
   return null;
 }
@@ -400,6 +374,7 @@ export function mergeCandidates(candidates: ExtractedProductCandidate[]): Extrac
     mrpMinor: safeMrp,
     currency: pick('currency'),
     quantity: pick('quantity') ?? 1,
+    quantityIsTotal: base.quantityIsTotal,
     gtin: pick('gtin'),
     sku: pick('sku'),
     schemaCategory: pick('schemaCategory'),

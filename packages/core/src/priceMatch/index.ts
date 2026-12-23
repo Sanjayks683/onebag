@@ -2,7 +2,7 @@ import type { AlternateOffer, CartItemRecord, MatchStatus, OneBagSettings } from
 import { safeHttpUrl } from '../schema.ts';
 import { buildItemFingerprint, buildProductGroupKey } from '../insights/index.ts';
 import { computeUnitPriceMinor, formatUnitSize, parseUnitSize, sizesMatch, totalUnits } from '../extractors/unitSize.ts';
-import { parsePrice } from '../extractors/price.ts';
+import { detectCurrency, parsePrice } from '../extractors/price.ts';
 
 export interface SmartCompareLink {
   label: string;
@@ -12,11 +12,49 @@ export interface SmartCompareLink {
 
 const SEO_NOISE_RE = /\b(men'?s|women'?s|unisex|trendy|stylish|casual|latest|best|original|authentic|new\s+arrival|free\s+shipping)\b/gi;
 
+/** Real EAN/UPC barcode: right length AND a valid check digit. A part number that happens to be all digits is not one. */
+export function normalizeGtin(raw: string | null | undefined): string | null {
+  const digits = (raw ?? '').replace(/[\s-]/g, '');
+  if (!/^(?:\d{8}|\d{12,14})$/.test(digits)) return null;
+  const body = digits.slice(0, -1).split('').reverse();
+  const sum = body.reduce((s, d, i) => s + Number(d) * (i % 2 === 0 ? 3 : 1), 0);
+  return (10 - (sum % 10)) % 10 === Number(digits.slice(-1)) ? digits : null;
+}
+
+/** encodeURIComponent throws on half an emoji, which truncated titles can end with. */
+function encodeQuery(text: string): string {
+  return encodeURIComponent(text.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, ''));
+}
+
+const wordsOf = (text: string): string => ` ${text.toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+
+/** Words that say nothing about which product it is. */
+const GENERIC_WORDS = new Set(['the', 'and', 'for', 'with', 'of', 'in', 'by', 'a', 'men', 'mens', 'women', 'womens', 'unisex', 'size', 'pack', 'new', 'ml', 'gm']);
+
+/**
+ * How much two titles talk about the same product, 0 to 1. Measured against the shorter title, since shops
+ * abbreviate ("Minimalist Niacinamide 30 ml"), with brand and size left out because those match anyway.
+ */
+function titleOverlap(item: CartItemRecord, offerTitle: string): number {
+  const brand = new Set(wordsOf(item.brand ?? '').trim().split(' '));
+  const keywords = (title: string) =>
+    new Set(
+      wordsOf(title)
+        .trim()
+        .split(' ')
+        .filter((w) => w.length > 1 && !GENERIC_WORDS.has(w) && !brand.has(w) && !/^\d+(?:ml|g|gm|l|oz)?$/.test(w))
+        .map((w) => (w.length > 3 ? w.replace(/s$/, '') : w)),
+    );
+  const a = keywords(item.title);
+  const b = keywords(offerTitle);
+  if (a.size === 0 || b.size === 0) return 1;
+  return Array.from(a).filter((w) => b.has(w)).length / Math.min(a.size, b.size);
+}
+
 /** Build exact GTIN-first or cleaned title search query for cross-store comparison. */
 export function buildSearchQuery(item: CartItemRecord): string {
-  if (item.gtin && /^\d{8,14}$/.test(item.gtin.replace(/\D/g, ''))) {
-    return item.gtin.replace(/\D/g, '');
-  }
+  const gtin = normalizeGtin(item.gtin);
+  if (gtin) return gtin;
   const cleanTitle = item.title
     .replace(SEO_NOISE_RE, ' ')
     .replace(/[|•·–—]+/g, ' ')
@@ -36,12 +74,13 @@ export function buildSmartCompareLinks(
   item: CartItemRecord,
   region: OneBagSettings['region'] = 'in',
 ): SmartCompareLink[] {
-  const q = encodeURIComponent(
-    item.gtin && /^\d{8,14}$/.test(item.gtin)
-      ? item.gtin
-      : `${item.brand ? `${item.brand} ` : ''}${item.title}${item.unitSize ? ` ${formatUnitSize(item.unitSize)}` : ''}`.trim(),
+  const q = encodeQuery(
+    normalizeGtin(item.gtin) ??
+      `${item.brand ? `${item.brand} ` : ''}${item.title}${item.unitSize ? ` ${formatUnitSize(item.unitSize)}` : ''}`.trim(),
   );
-  const gl = region;
+  // Google has no "eu" storefront; Ireland is its English-language euro one
+  const gl = region === 'eu' ? 'ie' : region;
+  const amazon = region === 'gb' ? { label: 'Amazon.co.uk', host: 'www.amazon.co.uk' } : region === 'eu' ? { label: 'Amazon.de', host: 'www.amazon.de' } : { label: 'Amazon', host: 'www.amazon.com' };
   const links: SmartCompareLink[] = [
     {
       label: 'Google Shopping',
@@ -74,13 +113,13 @@ export function buildSmartCompareLinks(
       links.push(
         { label: 'Sephora', url: `https://www.sephora.com/search?keyword=${q}`, kind: 'store' },
         { label: 'Ulta', url: `https://www.ulta.com/search?search=${q}`, kind: 'store' },
-        { label: 'Amazon', url: `https://www.amazon.com/s?k=${q}`, kind: 'store' },
+        { label: amazon.label, url: `https://${amazon.host}/s?k=${q}`, kind: 'store' },
       );
     } else {
       links.push(
         { label: 'ASOS', url: `https://www.asos.com/search/?q=${q}`, kind: 'store' },
         { label: 'Nordstrom', url: `https://www.nordstrom.com/sr?keyword=${q}`, kind: 'store' },
-        { label: 'Amazon', url: `https://www.amazon.com/s?k=${q}`, kind: 'store' },
+        { label: amazon.label, url: `https://${amazon.host}/s?k=${q}`, kind: 'store' },
       );
     }
   }
@@ -108,9 +147,10 @@ export function verifyOfferMatch(
   const unitPriceMinor = computeUnitPriceMinor(raw.priceMinor, offerSize);
   const sameCurrency = raw.currency.toUpperCase() === item.currency.toUpperCase();
 
-  const itemBrand = item.brand?.toLowerCase().trim() ?? '';
-  const offerTitleLower = raw.title.toLowerCase();
-  const brandOk = !itemBrand || offerTitleLower.includes(itemBrand) || raw.merchant.toLowerCase().includes(itemBrand);
+  // Whole words, so brand "COS" isn't found inside "cosmetics"
+  const itemBrand = wordsOf(item.brand ?? '');
+  const brandOk = !itemBrand.trim() || wordsOf(raw.title).includes(itemBrand) || wordsOf(raw.merchant).includes(itemBrand);
+  const sameProduct = titleOverlap(item, raw.title) >= 0.5;
 
   // Reject obvious accessories/refills/minis when comparing main bottle/garment
   const isMiniMismatch =
@@ -120,7 +160,9 @@ export function verifyOfferMatch(
   let matchStatus: MatchStatus = 'exact_match';
   let savingsMinor: number | null = null;
 
-  if (!brandOk) {
+  if (raw.priceMinor <= 0) {
+    matchStatus = 'unverified';
+  } else if (!brandOk || !sameProduct) {
     matchStatus = 'possible_dupe';
   } else if (isMiniMismatch) {
     const itemUnitPrice = computeUnitPriceMinor(item.priceMinor, item.unitSize);
@@ -175,7 +217,9 @@ export function parseSerpApiShopping(item: CartItemRecord, payload: unknown): Al
     const title = typeof r.title === 'string' ? r.title.trim() : '';
     const url = typeof r.product_link === 'string' ? r.product_link : typeof r.link === 'string' ? r.link : '';
     const extracted = typeof r.extracted_price === 'number' ? r.extracted_price : null;
-    const parsed = parsePrice(extracted ?? (typeof r.price === 'string' ? r.price : null), null, item.currency);
+    // extracted_price is a bare number; the currency is only in the formatted price next to it
+    const priceText = typeof r.price === 'string' ? r.price : null;
+    const parsed = parsePrice(extracted ?? priceText, priceText ? detectCurrency(priceText, item.currency) : null, item.currency);
     if (!merchant || !title || !url || !parsed) continue;
     if (safeHost(url) === itemHost || merchant.toLowerCase() === itemHost.split('.')[0]) continue;
     offers.push(
@@ -208,7 +252,7 @@ export function parseSerperShopping(item: CartItemRecord, payload: unknown): Alt
     const url = typeof r.link === 'string' ? r.link : '';
     const parsed = parsePrice(typeof r.price === 'string' ? r.price : null, null, item.currency);
     if (!merchant || !title || !url || !parsed) continue;
-    if (safeHost(url) === itemHost) continue;
+    if (safeHost(url) === itemHost || merchant.toLowerCase() === itemHost.split('.')[0]) continue;
     offers.push(
       verifyOfferMatch(item, {
         merchant,
@@ -254,7 +298,7 @@ export async function runPriceMatch(
   }
   if (settings.priceMatchProvider === 'searxng' && settings.searxngUrl.trim()) {
     const base = settings.searxngUrl.trim().replace(/\/+$/, '');
-    const res = await fetch(`${base}/search?q=${encodeURIComponent(query)}&format=json`);
+    const res = await fetch(`${base}/search?q=${encodeQuery(query)}&format=json`);
     if (!res.ok) throw new Error(`SearXNG error (${res.status})`);
     const data = (await res.json()) as { results?: Array<{ title?: string; url?: string }> };
     return (data.results ?? [])
@@ -289,7 +333,7 @@ export function buildOfferSwitchPatch(
 ): Partial<CartItemRecord> {
   const nextPrice = Math.max(0, Math.round(offer.priceMinor));
   const nextCurrency = offer.currency.toUpperCase();
-  const nextGroupKey = buildProductGroupKey(nextOrigin, safeOfferUrl);
+  const nextGroupKey = buildProductGroupKey(nextOrigin, safeOfferUrl, item.title);
   const nextFingerprint = buildItemFingerprint(nextOrigin, safeOfferUrl, item.variantLabel, null);
   const nextVariants =
     item.variants && item.variants.length > 0
@@ -297,6 +341,7 @@ export function buildOfferSwitchPatch(
           ...v,
           priceMinor: nextPrice,
           sku: null,
+          inStoreCart: false,
         }))
       : undefined;
 
@@ -309,6 +354,9 @@ export function buildOfferSwitchPatch(
     mrpMinor: item.mrpMinor && item.currency.toUpperCase() === nextCurrency && item.mrpMinor > nextPrice ? item.mrpMinor : null,
     currency: nextCurrency,
     variants: nextVariants,
+    // Not in the new store's cart yet, so that store's cart sync must not remove it
+    sku: null,
+    inStoreCart: false,
     alternateOffers: item.alternateOffers.filter((o) => o.url !== offer.url),
     updatedAt: now,
   };

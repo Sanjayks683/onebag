@@ -66,6 +66,8 @@ export function analyzeSkincareBag(items: CartItemRecord[]): RoutineConflict[] {
   if (beauty.length === 0) return [];
 
   const conflicts: RoutineConflict[] = [];
+  /** A clash needs two products: one bottle that already blends both actives was formulated that way. */
+  const distinct = (...groups: CartItemRecord[][]): string[] => Array.from(new Set(groups.flat().map((i) => i.id)));
   const activeMap = new Map<ActiveKey, CartItemRecord[]>();
 
   for (const item of beauty) {
@@ -89,9 +91,8 @@ export function analyzeSkincareBag(items: CartItemRecord[]): RoutineConflict[] {
   const niacinamide = activeMap.get('niacinamide') ?? [];
   const hyaluronic = activeMap.get('hyaluronic') ?? [];
 
-  if (retinoids.length > 0 && (ahas.length > 0 || bhas.length > 0)) {
-    const acids = [...ahas, ...bhas];
-    const uniqueIds = Array.from(new Set([...retinoids, ...acids].map((i) => i.id)));
+  const uniqueIds = distinct(retinoids, ahas, bhas);
+  if (retinoids.length > 0 && (ahas.length > 0 || bhas.length > 0) && uniqueIds.length > 1) {
     conflicts.push({
       id: 'conflict-retinoid-acid',
       severity: 'high',
@@ -102,7 +103,7 @@ export function analyzeSkincareBag(items: CartItemRecord[]): RoutineConflict[] {
     });
   }
 
-  if (retinoids.length > 0 && bp.length > 0) {
+  if (retinoids.length > 0 && bp.length > 0 && distinct(retinoids, bp).length > 1) {
     conflicts.push({
       id: 'conflict-retinoid-bp',
       severity: 'high',
@@ -127,14 +128,14 @@ export function analyzeSkincareBag(items: CartItemRecord[]): RoutineConflict[] {
     }
   }
 
-  if (vitC.length > 0 && (ahas.length > 0 || bhas.length > 0)) {
+  if (vitC.length > 0 && (ahas.length > 0 || bhas.length > 0) && distinct(vitC, ahas, bhas).length > 1) {
     conflicts.push({
       id: 'caution-vitc-acid',
       severity: 'caution',
       title: 'Vitamin C + Exfoliating Acid',
       detail: 'Keep Vitamin C for AM under sunscreen and use AHA/BHA on PM nights if your skin is sensitive.',
       itemIds: Array.from(new Set([...vitC, ...ahas, ...bhas].map((i) => i.id))),
-      actives: ['vitamin_c', 'aha'],
+      actives: ['vitamin_c', ...(ahas.length > 0 ? ['aha'] : []), ...(bhas.length > 0 ? ['bha'] : [])],
     });
   }
 
@@ -154,7 +155,7 @@ export function analyzeSkincareBag(items: CartItemRecord[]): RoutineConflict[] {
   }
 
   // Helpful compatibility callout
-  if (niacinamide.length > 0 && (retinoids.length > 0 || hyaluronic.length > 0)) {
+  if (niacinamide.length > 0 && distinct(niacinamide, retinoids, hyaluronic).length > 1) {
     conflicts.push({
       id: 'safe-niacinamide',
       severity: 'compatible',

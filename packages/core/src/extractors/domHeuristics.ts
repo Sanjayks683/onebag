@@ -13,6 +13,17 @@ const PRICE_TOKEN_RE = /(?:₹|Rs\.?|\$|€|£|AED|¥)\s*\d[\d.,\s]*/i;
 
 const SPECS_HEADING_RE = /(fabric|material|composition|care|ingredients?|inci|full\s+ingredients)/i;
 
+/**
+ * False for wrappers that merely CONTAIN a button. A click bubbles through every ancestor, and a product
+ * section whose text includes "Add to cart" must not count as that button when its photo is clicked.
+ */
+function isSingleControl(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'button' || tag === 'input') return true;
+  if (el.querySelector('button, input, select, textarea, a[href], img')) return tag === 'a' && !el.querySelector('button, input, select');
+  return (el.textContent ?? '').replace(/\s+/g, ' ').trim().length <= 60;
+}
+
 export function isAddToCartButton(el: Element | null): boolean {
   if (!el) return false;
   const tag = el.tagName.toLowerCase();
@@ -20,6 +31,7 @@ export function isAddToCartButton(el: Element | null): boolean {
   if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') {
     return false;
   }
+  if (!isSingleControl(el)) return false;
 
   const label = [
     el.textContent?.trim() ?? '',
@@ -83,6 +95,8 @@ export function passesProximityGuard(button: Element, hasProductSchema: boolean)
 export function findCardScope(button: Element): Element | null {
   let cur: Element | null = button.parentElement;
   for (let i = 0; i < 6 && cur; i += 1) {
+    // Some themes wrap the whole product page in <article>; its h1 gives it away
+    if (cur.querySelector('h1')) return null;
     const tag = cur.tagName.toLowerCase();
     const cls = typeof cur.className === 'string' ? cur.className : '';
     const testId = cur.getAttribute('data-testid') ?? '';
@@ -180,7 +194,8 @@ function extractBestTitle(scope: Document | Element, doc: Document, isCard: bool
     if (TITLE_NOISE_RE.test(txt)) continue;
     return txt;
   }
-  const fallback = clean(doc.title.split(/[|\-–—]/)[0]);
+  // Split only on separators with spaces around them, so "T-Shirt | Brand" doesn't become "T"
+  const fallback = clean(doc.title.split(/\s*\|\s*|\s+[-–—]\s+/)[0]);
   return fallback && !TITLE_NOISE_RE.test(fallback) ? fallback : null;
 }
 
@@ -219,8 +234,9 @@ export function extractFromDom(
   const priceCandidates = Array.from(
     scope.querySelectorAll('[itemprop="price"], [class*="price" i], [class*="mrp" i], [data-price], del, s'),
   );
-  for (const node of priceCandidates.slice(0, 24)) {
-    const formattedTxt = (node.getAttribute('content') || node.textContent || '').trim();
+  const mainPrices = card ? priceCandidates : priceCandidates.filter((n) => !n.closest(OUTSIDE_PRODUCT_SEL));
+  for (const node of mainPrices.slice(0, 24)) {
+    const formattedTxt = (node.getAttribute('content') || readPriceText(node)).trim();
     const dataPriceAttr = node.getAttribute('data-price')?.trim() || '';
     const txt = formattedTxt && /(?:₹|Rs\.?|\$|€|£|AED|¥|\d)/i.test(formattedTxt) ? formattedTxt : dataPriceAttr;
     if (!txt || txt.length > 36 || NON_PRICE_RE.test(txt)) continue;
@@ -327,6 +343,26 @@ export function extractFromDom(
   };
 }
 
+const OUTSIDE_PRODUCT_SEL =
+  'header, nav, footer, [class*="recommend" i], [class*="upsell" i], [class*="related" i], [class*="recently" i], [class*="mini-cart" i], [class*="cart-drawer" i]';
+const STRUCK_PRICE_SEL =
+  'del, s, strike, [class*="strike" i], [class*="compare" i], [class*="original" i], [class*="was-price" i], [class*="old-price" i], [class*="mrp" i]';
+const SR_ONLY_SEL = '.sr-only, .visually-hidden, .screen-reader-text';
+
+/**
+ * Text of a price element without the crossed-out price nested inside it. In "<p class=price><del>₹2,990</del>
+ * <ins>₹1,990</ins></p>" the first number is the old price, not what the shopper pays.
+ */
+function readPriceText(node: Element): string {
+  if (!node.querySelector(`${STRUCK_PRICE_SEL}, ${SR_ONLY_SEL}`)) return node.textContent ?? '';
+  const copy = node.cloneNode(true) as Element;
+  copy.querySelectorAll(STRUCK_PRICE_SEL).forEach((n) => n.remove());
+  const withLabels = copy.textContent ?? '';
+  copy.querySelectorAll(SR_ONLY_SEL).forEach((n) => n.remove());
+  const visible = copy.textContent ?? '';
+  return /\d/.test(visible) ? visible : withLabels;
+}
+
 function normalizeTemplateImageUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
   let url = raw.trim();
@@ -361,7 +397,7 @@ export function extractSpecsAndInci(doc: Document): { specsText: string | null; 
   for (const el of sections.slice(0, 120)) {
     const text = el.textContent?.trim().replace(/\s+/g, ' ') ?? '';
     if (!text || text.length < 10 || text.length > 2500) continue;
-    if (!ingredientsRaw && /\b(aqua|water|glycerin|niacinamide|retinol|salicylic\s+acid|glycolic\s+acid|tocopherol)\b/i.test(text) && /,/.test(text) && text.length >= 25) {
+    if (!ingredientsRaw && (text.match(/,/g)?.length ?? 0) >= 2 && !/\b(?:machine|hand)\s+wash|\bbleach\b|\btumble\b/i.test(text) && /\b(aqua|water|glycerin|niacinamide|retinol|salicylic\s+acid|glycolic\s+acid|tocopherol)\b/i.test(text) && /,/.test(text) && text.length >= 25) {
       ingredientsRaw = text.slice(0, 1800);
     }
     if (SPECS_HEADING_RE.test(text) && /\d{1,3}\s*%|\b(cotton|polyester|linen|silk|wool|nylon|viscose|elastane)\b/i.test(text)) {
@@ -391,6 +427,8 @@ export function readCartBadgeCount(doc: Document): number | null {
     const nodes = Array.from(doc.querySelectorAll(sel));
     for (const node of nodes.slice(0, 8)) {
       const txt = `${node.getAttribute('aria-label') ?? ''} ${node.textContent ?? ''}`.trim();
+      // "Add to bag · ₹1,299" is a button, not a counter
+      if (ADD_VERBS_RE.test(txt) || PRICE_TOKEN_RE.test(txt)) continue;
       const m = txt.match(/(?:^|\D)(\d{1,3})(?:\D|$)/);
       if (m) {
         const n = Number(m[1]);
@@ -407,7 +445,7 @@ export function findCartUrl(doc: Document, origin: string, platform: string): st
   for (const link of links) {
     const href = link.getAttribute('href') ?? '';
     const label = `${link.textContent ?? ''} ${link.getAttribute('aria-label') ?? ''}`;
-    if (/\/(cart|bag|basket|checkout)(\b|\/|\?|$)/i.test(href) && !/add/i.test(href)) {
+    if (/\/(cart|bag|basket|checkout)(\/|\?|#|$)/i.test(href) && !/add|remove|change/i.test(href)) {
       return resolveUrl(href, origin);
     }
     if (/\b(view\s+bag|view\s+cart|shopping\s+bag|my\s+bag|my\s+cart)\b/i.test(label) && href && href !== '#') {
@@ -427,9 +465,37 @@ export function isCartPagePath(pathname: string): boolean {
 
 export function isThankYouPath(pathname: string): boolean {
   if (/\/(?:products?|p|collections?|shop)\//i.test(pathname)) return false;
-  return /\/(?:thank[-_]?you|order[-_]?(?:confirm(?:ed|ation)?|success|complete|received)|checkout\/(?:success|order[-_]?received))\/?$/i.test(
+  // WooCommerce appends the order number (/checkout/order-received/1234/), Magento nests under /onepage/
+  return /\/(?:thank[-_]?you|order[-_]?(?:confirm(?:ed|ation)?|success|complete|received)|checkout\/(?:onepage\/)?success)(?:\/[\w-]*\d[\w-]*)?\/?$/i.test(
     pathname,
   );
+}
+
+/**
+ * Stable id of an order page, or null when its URL carries none (plain "/thank-you"): without an id, two orders
+ * can't be told apart and skipping the second one would be wrong.
+ */
+export function orderKeyFromUrl(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    const id = `${u.pathname}${u.search}`.toLowerCase();
+    return /\d{3,}|[0-9a-f]{12,}/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+const CART_LINE_SEL =
+  'input[name^="updates" i], input[name*="quantity" i], [class*="cart-item" i] a[href], [class*="cart__item" i] a[href], [class*="line-item" i] a[href], [data-cart-item]';
+
+/** Rendered text only. `innerText` skips CSS-hidden content; the fallback covers DOMs without layout. */
+function visibleText(el: Element | null): string {
+  if (!el) return '';
+  const rendered = (el as HTMLElement).innerText;
+  if (typeof rendered === 'string') return rendered;
+  const copy = el.cloneNode(true) as Element;
+  copy.querySelectorAll('[hidden], [aria-hidden="true"], template, script, style').forEach((n) => n.remove());
+  return copy.textContent ?? '';
 }
 
 /** True only when a dedicated /cart page clearly renders an empty-cart message with no positive badge. */
@@ -438,7 +504,9 @@ export function isExplicitEmptyCartPage(doc: Document, pathname: string): boolea
   const badge = readCartBadgeCount(doc);
   if (badge !== null && badge > 0) return false;
   const area = doc.querySelector('main, [class*="cart" i], [class*="bag" i]') ?? doc.body;
-  const text = (area?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 6000);
+  // Many themes always ship the "cart is empty" text and hide it with CSS while there are items
+  if (area?.querySelector(CART_LINE_SEL)) return false;
+  const text = visibleText(area).replace(/\s+/g, ' ').slice(0, 6000);
   if (
     /\b(?:your\s+(?:cart|bag|basket|shopping\s+bag)\s+is\s+(?:currently\s+)?empty|no\s+items\s+in\s+your\s+(?:cart|bag|basket)|0\s+items?\s+in\s+your\s+(?:cart|bag)|nothing\s+in\s+your\s+bag)\b/i.test(
       text,
@@ -476,6 +544,8 @@ export function isRemoveFromCartButton(el: Element | null, pathname: string): bo
 
 export function isCartDecrementButton(el: Element | null, pathname: string): boolean {
   if (!el) return false;
+  // A row holding both − and + also contains "Decrease quantity": only the button itself counts
+  if (!isSingleControl(el)) return false;
   const inCartContext = isCartPagePath(pathname) || Boolean(el.closest(CART_CONTAINER_SEL));
   if (!inCartContext) return false;
   const label = [

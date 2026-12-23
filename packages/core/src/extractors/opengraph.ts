@@ -1,5 +1,5 @@
 import { decodeHtmlEntities, type ExtractedProductCandidate } from '../schema.ts';
-import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
+import { hasCurrencyToken, inferCurrencyFromOrigin, parsePrice } from './price.ts';
 import { resolveUrl } from './logo.ts';
 import { safeOrigin } from './jsonld.ts';
 
@@ -19,11 +19,11 @@ export function extractSiteNameFromMeta(doc: Document): string | null {
 export function extractFromOpenGraph(doc: Document, pageUrl: string): ExtractedProductCandidate | null {
   const origin = safeOrigin(pageUrl);
   const ogType = readMeta(doc, ['meta[property="og:type"]'])?.toLowerCase() ?? '';
-  const priceRaw = readMeta(doc, [
-    'meta[property="product:price:amount"]',
-    'meta[property="og:price:amount"]',
-    'meta[name="twitter:data1"]',
-  ]);
+  // twitter:data1 is free text: blogs put "5 minutes" (reading time) there, which is not a ₹5 product
+  const twitterData = readMeta(doc, ['meta[name="twitter:data1"]']);
+  const priceRaw =
+    readMeta(doc, ['meta[property="product:price:amount"]', 'meta[property="og:price:amount"]']) ??
+    (twitterData && hasCurrencyToken(twitterData) ? twitterData : null);
   const currencyRaw = readMeta(doc, [
     'meta[property="product:price:currency"]',
     'meta[property="og:price:currency"]',
@@ -55,7 +55,7 @@ export function extractFromOpenGraph(doc: Document, pageUrl: string): ExtractedP
 
   return {
     origin,
-    productUrl: canonical ? resolveUrl(canonical, origin) ?? pageUrl : pageUrl,
+    productUrl: pickProductUrl(canonical ? resolveUrl(canonical, origin) : null, pageUrl),
     title: title ?? doc.querySelector('[itemprop="name"]')?.textContent?.trim() ?? null,
     brand: brand ?? doc.querySelector('[itemprop="brand"]')?.textContent?.trim() ?? null,
     imageUrl: imageRaw && !/no[-_]?image|blank\.gif|placeholder/i.test(imageRaw) ? resolveUrl(imageRaw, origin) : null,
@@ -66,4 +66,14 @@ export function extractFromOpenGraph(doc: Document, pageUrl: string): ExtractedP
     source: 'opengraph',
     confidence: parsedPrice ? 0.78 : 0.55,
   };
+}
+
+/** Misconfigured stores point every page's canonical link at the homepage, which would make all products one. */
+function pickProductUrl(canonical: string | null, pageUrl: string): string {
+  if (!canonical) return pageUrl;
+  try {
+    return new URL(canonical).pathname === '/' && new URL(pageUrl).pathname !== '/' ? pageUrl : canonical;
+  } catch {
+    return pageUrl;
+  }
 }

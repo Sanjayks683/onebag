@@ -90,45 +90,40 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
     }
   }
 
-  // If ProductGroup has variants, try matching the selected variant hint
+  // If ProductGroup has variants, use the one named in the URL or selected on the page
   let activeNode = productNode;
+  let variantIsKnown = true;
   if (Array.isArray(productNode.hasVariant) && productNode.hasVariant.length > 0) {
-    const hint = (selectedVariantHint ?? '').toLowerCase();
-    const matched = productNode.hasVariant.find((v) => {
-      if (!v || typeof v !== 'object') return false;
-      const vr = v as Record<string, unknown>;
-      const label = `${String(vr.name ?? '')} ${String(vr.size ?? '')} ${String(vr.color ?? '')}`.toLowerCase();
-      return hint.length > 0 && label.includes(hint);
-    });
-    if (matched && typeof matched === 'object') {
-      activeNode = { ...productNode, ...(matched as Record<string, unknown>) };
-    } else {
-      const inStock = productNode.hasVariant.find((v) => {
-        if (!v || typeof v !== 'object') return false;
-        const vr = v as Record<string, unknown>;
-        const vo = pickOffer(vr.offers);
-        return String(vo?.availability ?? '').toLowerCase().includes('instock');
-      });
-      const chosen = inStock ?? productNode.hasVariant[0];
-      if (typeof chosen === 'object' && chosen) {
-        activeNode = { ...productNode, ...(chosen as Record<string, unknown>) };
-      }
-    }
+    const variants = productNode.hasVariant.filter((v): v is Record<string, unknown> => Boolean(v) && typeof v === 'object');
+    const urlVariant = readVariantParam(pageUrl);
+    const matched =
+      (urlVariant && variants.find((v) => variantHasId(v, urlVariant))) ||
+      (selectedVariantHint?.trim() ? variants.find((v) => variantMatchesHint(v, selectedVariantHint)) : undefined);
+    const inStock = variants.find((v) => String(pickOffer(v.offers)?.availability ?? '').toLowerCase().includes('instock'));
+    const chosen = matched || inStock || variants[0];
+    if (chosen) activeNode = { ...productNode, ...chosen };
+    // Falling back to some in-stock size is fine for the price, but it is not the size the shopper picked
+    variantIsKnown = Boolean(matched) || variants.length === 1;
   }
 
   const offer = pickOffer(activeNode.offers);
   const fallbackCurrency = inferCurrencyFromOrigin(origin);
-  const offerCurrency = typeof offer?.priceCurrency === 'string' ? offer.priceCurrency : null;
+  const priceSpecs = (Array.isArray(offer?.priceSpecification) ? offer.priceSpecification : [offer?.priceSpecification]).filter(
+    (p): p is Record<string, unknown> => Boolean(p) && typeof p === 'object',
+  );
+  const isListPrice = (p: Record<string, unknown>) => /list|msrp|srp|strikethrough|regular/i.test(String(p.priceType ?? ''));
+  const salePrice = priceSpecs.find((p) => !isListPrice(p) && p.price !== undefined);
+  const listPrice = priceSpecs.find((p) => isListPrice(p) && p.price !== undefined);
+  const specCurrency = [salePrice, listPrice].map((p) => p?.priceCurrency).find((c): c is string => typeof c === 'string');
+  const offerCurrency = typeof offer?.priceCurrency === 'string' ? offer.priceCurrency : (specCurrency ?? null);
   const parsedPrice = parsePrice(
-    (offer?.price ?? offer?.lowPrice) as string | number | null | undefined,
+    (offer?.price ?? offer?.lowPrice ?? salePrice?.price) as string | number | null | undefined,
     offerCurrency,
     fallbackCurrency,
   );
 
-  const parsedMrp =
-    offer?.highPrice !== undefined
-      ? parsePrice(offer.highPrice as string | number, offerCurrency, fallbackCurrency)
-      : null;
+  // `highPrice` is the dearest variant (the 100 ml bottle), not a former price, so it must not show as a markdown
+  const parsedMrp = listPrice ? parsePrice(listPrice.price as string | number, offerCurrency, fallbackCurrency) : null;
 
   const brand =
     typeof activeNode.brand === 'string'
@@ -169,7 +164,7 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
       title,
       brand,
       imageUrl: readImage(activeNode.image, origin) ?? fallbackStubImage,
-      variantLabel: variantParts.length > 0 ? variantParts.join(' · ') : null,
+      variantLabel: variantIsKnown && variantParts.length > 0 ? variantParts.join(' · ') : null,
       priceMinor: parsedPrice?.priceMinor ?? null,
       mrpMinor: parsedMrp && parsedPrice && parsedMrp.priceMinor > parsedPrice.priceMinor ? parsedMrp.priceMinor : null,
       currency: parsedPrice?.currency ?? offerCurrency ?? fallbackCurrency,
@@ -197,6 +192,33 @@ function collectEntities(node: unknown, out: Record<string, unknown>[]): void {
     collectEntities(rec['@graph'], out);
   }
   out.push(rec);
+}
+
+function readVariantParam(pageUrl: string): string | null {
+  try {
+    const params = new URL(pageUrl).searchParams;
+    return params.get('variant') ?? params.get('variant_id') ?? params.get('sku');
+  } catch {
+    return null;
+  }
+}
+
+function variantHasId(v: Record<string, unknown>, id: string): boolean {
+  const offerUrl = pickOffer(v.offers)?.url;
+  return [v.sku, v.productID, v['@id'], v.url, offerUrl].some((ref) => {
+    const text = String(ref ?? '');
+    return text === id || new RegExp(`[=/#]${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[&#/?])`).test(text);
+  });
+}
+
+/** Whole-option match: hint "S" must not match "XS" or the "s" in "Navy Shirt". */
+function variantMatchesHint(v: Record<string, unknown>, hint: string): boolean {
+  const clean = (x: unknown) => String(x ?? '').toLowerCase().replace(/^(?:size|colou?r|shade)\s*:?\s*/, '').replace(/\s+/g, ' ').trim();
+  const options = [clean(v.size), clean(v.color)].filter(Boolean);
+  const wanted = hint.split(/[/·,|]/).map(clean).filter(Boolean);
+  if (options.length > 0) return wanted.every((w) => options.includes(w));
+  const name = ` ${clean(v.name).replace(/[^\p{L}\p{N}.]+/gu, ' ')} `;
+  return wanted.every((w) => name.includes(` ${w.replace(/[^\p{L}\p{N}.]+/gu, ' ').trim()} `));
 }
 
 function readTypes(entity: Record<string, unknown>): string[] {

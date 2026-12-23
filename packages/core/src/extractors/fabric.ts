@@ -1,4 +1,5 @@
 import type { FabricFiber, FabricInfo } from '../schema.ts';
+import { convertMinor } from '../insights/index.ts';
 
 const FIBER_NAMES = [
   'polyester',
@@ -42,15 +43,12 @@ const SYNTHETICS = new Set([
 const UTILITY_EXCEPTION_RE =
   /\b(rain\s*(?:coat|jacket)|windbreaker|waterproof|swim(?:wear|suit|shorts)|bikini|gym|activewear|sport(?:s|swear)?|running|leggings|yoga|compression|thermal|fleece|puffer|trench\s*shell|quick[- ]?dry)\b/i;
 
-const FIBER_PATTERN = new RegExp(
-  `(\\d{1,3})\\s*%\\s*(${FIBER_NAMES.sort((a, b) => b.length - a.length).join('|')})`,
-  'gi',
-);
-
-const REVERSE_PATTERN = new RegExp(
-  `(${FIBER_NAMES.sort((a, b) => b.length - a.length).join('|')})\\s*[:\\-–]?\\s*(\\d{1,3})\\s*%`,
-  'gi',
-);
+const FIBER_ALTERNATION = [...FIBER_NAMES].sort((a, b) => b.length - a.length).join('|');
+const PCT = '(\\d{1,3}(?:[.,]\\d+)?)\\s*%';
+/** Marketing words between the number and the fiber: "95% organic cotton", "100% recycled polyester". */
+const QUALIFIER = '(?:(?:organic|recycled|combed|supima|pima|egyptian|pure|virgin|natural|certified|bci|better|ring[- ]?spun|brushed|soft|premium|mulberry|french|european|extra[- ]?fine|genuine|real|new)\\s+){0,3}';
+const FIBER_PATTERN = new RegExp(`(?<![\\d.,])${PCT}\\s*${QUALIFIER}(${FIBER_ALTERNATION})\\b`, 'gi');
+const REVERSE_PATTERN = new RegExp(`\\b(${FIBER_ALTERNATION})\\s*[:\\-–(]?\\s*${PCT}`, 'gi');
 
 /**
  * Extract textile fiber percentages from specs/descriptions and flag pricey non-utility synthetics.
@@ -64,22 +62,20 @@ export function parseFabric(
   if (!specsText) return null;
   const fibersMap = new Map<string, number>();
 
-  for (const m of specsText.matchAll(FIBER_PATTERN)) {
-    const pct = Number(m[1]);
-    const name = normalizeFiber(m[2] ?? '');
-    if (pct > 0 && pct <= 100 && name && !fibersMap.has(name)) {
-      fibersMap.set(name, pct);
-    }
-  }
+  // Stop once the listed fibers make up the whole garment: what follows is lining, trim or another product
+  let total = 0;
+  const addFiber = (rawName: string, rawPct: string) => {
+    const pct = Number(rawPct.replace(',', '.'));
+    const name = normalizeFiber(rawName);
+    if (total >= 99 || !(pct > 0 && pct <= 100) || !name || fibersMap.has(name)) return;
+    fibersMap.set(name, pct);
+    total += pct;
+  };
+
+  for (const m of specsText.matchAll(FIBER_PATTERN)) addFiber(m[2] ?? '', m[1] ?? '');
 
   if (fibersMap.size === 0) {
-    for (const m of specsText.matchAll(REVERSE_PATTERN)) {
-      const name = normalizeFiber(m[1] ?? '');
-      const pct = Number(m[2]);
-      if (pct > 0 && pct <= 100 && name && !fibersMap.has(name)) {
-        fibersMap.set(name, pct);
-      }
-    }
+    for (const m of specsText.matchAll(REVERSE_PATTERN)) addFiber(m[1] ?? '', m[2] ?? '');
   }
 
   // Handle plain "100% Polyester" / "Pure Linen" style without % when unambiguous
@@ -102,7 +98,7 @@ export function parseFabric(
 
   const utilityException = UTILITY_EXCEPTION_RE.test(`${title ?? ''} ${specsText}`);
   const syntheticHeavy = syntheticPct >= 85;
-  const priceFloorMinor = currency === 'INR' ? 250000 : currency === 'JPY' ? 5000 : currency === 'AED' ? 13000 : 3500;
+  const priceFloorMinor = currency === 'INR' ? 250000 : convertMinor(3500, 'USD', currency);
   const raw = fibers.map((f) => `${f.pct}% ${capitalize(f.name)}`).join(', ');
 
   let note: string | null = null;

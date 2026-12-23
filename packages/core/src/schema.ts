@@ -158,6 +158,8 @@ export interface StoreRecord {
   cartUrl: string | null;
   allowlisted?: boolean;
   ignored?: boolean;
+  /** Last order-confirmation page already applied, so reopening it never re-marks newer items as bought. */
+  lastOrderKey?: string | null;
   updatedAt: number;
 }
 
@@ -173,6 +175,8 @@ export interface ItemVariantLine {
   quantity: number;
   priceMinor: number;
   sku?: string | null;
+  /** True once this line was seen in (or added to) the store's own cart. */
+  inStoreCart?: boolean;
 }
 
 export interface CartItemRecord {
@@ -186,6 +190,9 @@ export interface CartItemRecord {
   imageUrl: string | null;
   variantLabel: string | null;
   variants?: ItemVariantLine[];
+  sku?: string | null;
+  /** True once this item was seen in (or added to) the store's own cart. Only those are removed by cart sync. */
+  inStoreCart?: boolean;
   priceMinor: number;
   mrpMinor: number | null;
   currency: string;
@@ -290,8 +297,12 @@ export interface ExtractedProductCandidate {
   mrpMinor?: number | null;
   currency?: string | null;
   quantity?: number;
+  /** `quantity` is the line's full quantity in the store cart, not the amount just added. */
+  quantityIsTotal?: boolean;
   gtin?: string | null;
   sku?: string | null;
+  /** Category the shopper picked by hand; wins over auto-detection. */
+  category?: CategoryId | null;
   schemaCategory?: string | null;
   breadcrumbs?: string[];
   description?: string | null;
@@ -320,7 +331,6 @@ export function makeId(): string {
 /** Decode common HTML entities commonly emitted in JSON-LD and meta tags (e.g., "Neeman&#39;s"). */
 export function decodeHtmlEntities(input: string): string {
   return input
-    .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
     .replace(/&apos;|&#39;|&#x27;/gi, "'")
     .replace(/&lt;/gi, '<')
@@ -333,12 +343,17 @@ export function decodeHtmlEntities(input: string): string {
     .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
       const code = parseInt(hex, 16);
       return Number.isFinite(code) && code > 0 && code < 0x10ffff ? String.fromCodePoint(code) : '';
-    });
+    })
+    // Last, so "&amp;lt;" decodes once to "&lt;" instead of twice to "<"
+    .replace(/&amp;/gi, '&');
 }
 
 /** Exact minor-unit line total across all merged sizes/variants of a product card. */
 export function getItemLineTotalMinor(item: Pick<CartItemRecord, 'priceMinor' | 'quantity' | 'variants'>): number {
-  if (item.variants && item.variants.length > 0) {
+  if (item.variants && item.variants.length === 1) {
+    return item.variants[0]!.priceMinor * item.quantity;
+  }
+  if (item.variants && item.variants.length > 1) {
     return item.variants.reduce((sum, v) => sum + v.priceMinor * v.quantity, 0);
   }
   return item.priceMinor * item.quantity;
@@ -349,7 +364,7 @@ export function formatVariantSummary(variants: ItemVariantLine[]): string {
   if (variants.length === 0) return '';
   if (variants.length === 1) return variants[0]!.label;
   const allSizes = variants.every((v) =>
-    /^(?:size\s+|uk\s+|us\s+|eu\s+)?(?:xxs|xs|s|m|l|xl|xxl|xxxl|\d+(?:\.\d+)?)$/i.test(v.label.trim()),
+    /^(?:size\s+|uk\s+|us\s+|eu\s+)?(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|\d+(?:\.\d+)?)$/i.test(v.label.trim()),
   );
   const word = allSizes ? 'sizes' : 'variants';
   const shortLabels = variants.map((v) => v.label.replace(/^size\s+/i, '').trim()).join(', ');

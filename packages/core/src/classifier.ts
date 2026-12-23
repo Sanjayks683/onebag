@@ -96,19 +96,19 @@ export function scoreLifestyleStore(signals: SiteSignals): SiteClassification {
 const CATEGORY_RULES: Array<{ category: CategoryId; re: RegExp }> = [
   {
     category: 'footwear',
-    re: /\b(sneakers?|running\s+shoes?|shoes?|boots?|loafers?|heels?|sandals?|slides?|mules?|flats?|slingbacks?|oxford\s+(?:shoes?|brogues?|flats?|boots?)|derby\s+shoes?|brogues?|trainers?|juttis?|slippers?|chappals?|kolhapuris?|mojris?|clogs?|espadrilles?|wedges?|stilettos?|pumps?|flip[- ]?flops?|air\s+jordan|jordan\s+\d+|air\s+max|air\s+force|dunks?|yeezy|chuck\s+taylor|all\s+star|tabi|samba|gazelle|stan\s+smith|superstar|ultraboost|old\s+skool|sk8[- ]?hi|slip[- ]?ons?|footwear)\b/i,
+    re: /\b(sneakers?|running\s+shoes?|shoes?|boots?(?![\s-]*(?:cut|leg|flare))|loafers?|heels?|sandals?|slides|slide\s+sandals?|mules?|flats|slingbacks?|oxford\s+(?:shoes?|brogues?|flats?|boots?)|derby\s+shoes?|brogues?|trainers?|juttis?|slippers?|chappals?|kolhapuris?|mojris?|clogs?|espadrilles?|wedges?|stilettos?|pumps|flip[- ]?flops?|air\s+jordan|jordan\s+\d+|air\s+max|air\s+force|dunks?|yeezy|chuck\s+taylor|all\s+star|tabi|samba|gazelle|stan\s+smith|superstar|ultraboost|old\s+skool|sk8[- ]?hi|slip[- ]?ons?|footwear)\b/i,
   },
   {
     category: 'makeup',
-    re: /\b(lipstick|lip\s+(?:butter|oil|gloss|balm|liner|tint|cheek|scrub|mask|plumper|stain|crayon|kit)|foundation|concealer|mascara|blush|bronzer|highlighter|primer|eyeshadow|eye\s*shadow|kajal|eyeliner|brow\s*gel|setting\s*(?:spray|powder)|compact\s*powder|cushion\s*foundation|makeup|cosmetics)\b/i,
+    re: /\b(lipstick|lip\s+(?:butter|oil|gloss|balm|liner|tint|cheek|scrub|mask|plumper|stain|crayon|kit)|foundation|concealer|mascara|blush|bronzer|highlighter|primer|eyeshadow|eye\s*shadow|kajal|eyeliner|brow\s*gel|setting\s*(?:spray|powder)|compact\s*powder|cushion\s*foundation|nail\s*(?:polish|paint|lacquer|enamel|colou?r)|rouge|makeup|cosmetics)\b/i,
   },
   {
     category: 'skincare',
-    re: /\b(serum|cleanser|face\s*wash|moisturi[sz]er|sunscreen|spf\s*\d+|retinol|retinal|niacinamide|hyaluronic|salicylic|glycolic|lactic|mandelic|azelaic|kojic|arbutin|tranexamic|panthenol|benzoyl|centella|cica|snail\s*mucin|toner|essence|eye\s*cream|face\s*cream|day\s*cream|night\s*cream|gel\s*cream|barrier\s*cream|repair\s*cream|sleeping\s*mask|clay\s*mask|sheet\s*mask|face\s*mask|face\s*mist|blackhead|whitehead|blemish|acne|pore|melting\s*water|exfoliant|peptide|ceramide|micellar|balm\s+cleanser|skin\s*care|skincare)\b/i,
+    re: /\b(serum|cleanser|face\s*wash|moisturi[sz]er|sunscreen|spf\s*\d+|retinol|retinal|niacinamide|hyaluronic|salicylic|glycolic|lactic|mandelic|azelaic|kojic|arbutin|tranexamic|panthenol|benzoyl|centella|cica|snail\s*mucin|toner|essence|eye\s*cream|face\s*cream|day\s*cream|night\s*cream|gel\s*cream|barrier\s*cream|repair\s*cream|sleeping\s*mask|clay\s*mask|sheet\s*mask|face\s*mask|face\s*mist|blackhead|whitehead|blemish|acne|pore|melting\s*water|exfoliant|peptide|ceramide|micellar|balm\s+cleanser|(?:body|hand|foot)\s*(?:lotion|butter|cream|wash|scrub|oil|milk|balm)|lotion|shower\s*gel|deodorant|skin\s*care|skincare)\b/i,
   },
   {
     category: 'haircare',
-    re: /\b(shampoo|conditioner|hair\s*(?:mask|oil|serum|spray|gel|mist|butter)|leave-in|scalp|bond\s*repair|dry\s*shampoo|haircare)\b/i,
+    re: /\b(shampoo|conditioner|hair\s*(?:mask|oil|serum|spray|gel|mist|butter|cream|wax|brush|dryer|colou?r|growth\s+serum)|leave-in|scalp|bond\s*repair|dry\s*shampoo|haircare)\b/i,
   },
   {
     category: 'fragrance',
@@ -116,19 +116,19 @@ const CATEGORY_RULES: Array<{ category: CategoryId; re: RegExp }> = [
   },
   {
     category: 'jewelry',
-    re: /\b(earrings?|jhumkas?|necklace|pendant|bracelet|bangle|ring|anklet|choker|chain|studs?|hoops?|jewelry|jewellery)\b/i,
+    re: /\b(earrings?|jhumkas?|necklace|pendant|bracelet|bangle|ring(?!\s*(?:light|binder))|anklet|choker|chain(?!\s*(?:strap|bag|handle))|studs?|hoops?|jewelry|jewellery)\b/i,
   },
   {
     category: 'accessories',
-    re: /\b(sunglasses|watch|belt|handbag|crossbody|tote\s*bag|shoulder\s*bag|sport\s*bag|backpack|wallet|scarf|cap|beanie|hat|hair\s*claw|scrunchie|duffel|luggage|suitcase|bag)\b/i,
+    re: /\b(sunglasses|watch|belt|handbag|crossbody|tote\s*bag|shoulder\s*bag|sport\s*bag|backpack|wallet|card\s*holder|scarf|stole|gloves?|ties?|bow\s*tie|pocket\s*square|cufflinks?|umbrella|key\s*(?:chain|ring)|phone\s*case|eyewear|eyeglasses|goggles|cap(?![\s-]*sleeves?)|beanie|hat|hair\s*claw|scrunchie|duffel|luggage|suitcase|bag)\b/i,
   },
   {
     category: 'home',
-    re: /\b(candle|diffuser|throw\s*blanket|cushion\s*cover|bed\s*sheet|linen\s*set|ceramic\s*mug|vase|home\s*decor)\b/i,
+    re: /\b(candles?|diffuser|incense|throw\s*blanket|blanket|quilt|pillow(?:case)?|cushion\s*cover|bed\s*sheets?|flat\s*sheet|towels?|curtains?|rugs?|mug|linen\s*set|ceramic\s*mug|vase|home\s*decor)\b/i,
   },
   {
     category: 'clothes',
-    re: /\b(hoodie|sweatshirt|t-shirt|tshirt|tee|shirt|overshirt|shacket|polo|sweater|cardigan|knit|pullover|top|blouse|camisole|tank|jacket|coat|trench|blazer|bomber|puffer|windbreaker|windcheater|vest|jeans|denim|trousers?|pants?|chinos?|joggers?|track\s*pants?|tracksuit|cargo|shorts?|skirt|skort|dress|jumpsuit|romper|bodysuit|co-?ord|kurta|kurti|saree|lehenga|anarkali|salwar|palazzo|sharara|ghagra|dhoti|nehru\s*jacket|sherwani|bandhgala|dupatta|kaftan|shrug|poncho|henley|flannel|activewear|leggings|sports\s*bra|clothing|apparel)\b/i,
+    re: /\b(hoodie|sweatshirt|t-shirt|tshirt|tee|shirt|overshirt|shacket|polo|sweater|cardigan|knit|pullover|top|blouse|camisole|tank|jacket|coat|trench|blazer|bomber|puffer|windbreaker|windcheater|vest|jeans|denim|trousers?|pants?|chinos?|joggers?|track\s*pants?|tracksuit|cargo|shorts?|skirt|skort|dress|jumpsuit|romper|bodysuit|co-?ord|kurta|kurti|saree|lehenga|anarkali|salwar|palazzos?|sharara|socks?|bras?|bralettes?|briefs?|boxers?|panty|panties|underwear|lingerie|swimsuit|swimwear|bikini|pyjamas?|pajamas?|nightwear|night(?:gown|dress)|loungewear|robe|suits?|waistcoat|gilet|jersey|thermals?|tights|stockings|jeggings?|tunic|kimono|ghagra|dhoti|nehru\s*jacket|sherwani|bandhgala|dupatta|kaftan|shrug|poncho|henley|flannel|activewear|leggings|sports\s*bra|clothing|apparel)\b/i,
   },
 ];
 
@@ -169,12 +169,9 @@ export function categorizeProduct(input: {
   const fallbackContext = [input.schemaCategory ?? '', ...(input.breadcrumbs ?? [])].join(' ');
   const hay = `${input.title} ${slugText} ${fallbackContext}`;
 
-  const matchCategory = (text: string): CategoryId | null => {
-    for (const rule of CATEGORY_RULES) {
-      if (rule.re.test(text)) return rule.category;
-    }
-    return null;
-  };
+  const matchRule = (text: string): CategoryId | null => CATEGORY_RULES.find((rule) => rule.re.test(text))?.category ?? null;
+  // "Wrap Dress with Belt" is a dress: read what comes before "with" first
+  const matchCategory = (text: string): CategoryId | null => matchRule(text.replace(/\s+with\s.*$/i, '')) ?? matchRule(text);
 
   let hostMatch = false;
   try {

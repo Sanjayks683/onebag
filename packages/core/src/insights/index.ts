@@ -23,20 +23,26 @@ const STRIP_PARAMS = new Set([
   'mc_cid',
   'mc_eid',
   'igshid',
-]);
-
-const VARIANT_PARAMS = new Set([
-  'variant',
-  'variant_id',
-  'variantid',
-  'size',
-  'color',
-  'colour',
-  'shade',
-  'sku',
-  'option',
-  'selected_variant',
-  'selectedvariant',
+  'srsltid',
+  'gad_source',
+  'gbraid',
+  'wbraid',
+  'dclid',
+  'yclid',
+  '_ga',
+  '_gl',
+  // Shopify search / recommendation trackers
+  '_pos',
+  '_sid',
+  '_ss',
+  '_psq',
+  '_fid',
+  '_v',
+  'pr_prod_strat',
+  'pr_rec_id',
+  'pr_rec_pid',
+  'pr_ref_pid',
+  'pr_seq',
 ]);
 
 export function canonicalizeProductUrl(rawUrl: string): string {
@@ -55,21 +61,64 @@ export function canonicalizeProductUrl(rawUrl: string): string {
   }
 }
 
-/** Group key ignoring size/variant/color query params so multiple sizes merge into ONE card. */
-export function buildProductGroupKey(origin: string, productUrl: string): string {
+/** Query params that identify WHICH product a page shows ("product.php?id=42"), unlike size or tracking params. */
+const IDENTITY_PARAMS = new Set([
+  'id', 'p', 'pid', 'product', 'product_id', 'productid', 'prod_id', 'prodid', 'item', 'itemid', 'item_id', 'goods_id', 'style', 'styleid', 'article',
+]);
+
+const LISTING_SEGMENT_RE =
+  /^(?:|home|index(?:\.\w+)?|collections?|categor(?:y|ies)|catalog(?:ue)?|search|shop|store|sale|new|new-in|new-arrivals|all|products?|men|women|kids|cart|bag|basket|wishlist|checkout)$/i;
+
+/** Identity-relevant query params of a URL, e.g. "id=42". Empty for ordinary path-based product pages. */
+function identityQuery(u: URL): string {
+  return Array.from(u.searchParams.entries())
+    .filter(([k, v]) => IDENTITY_PARAMS.has(k.toLowerCase()) && v.trim())
+    .map(([k, v]) => `${k.toLowerCase()}=${v.trim().toLowerCase()}`)
+    .sort()
+    .join('&');
+}
+
+/**
+ * True when the URL cannot tell products apart: a listing, home or cart page, or the placeholder used for
+ * items added by hand without a link. Two items sharing such a URL are NOT the same product.
+ */
+export function isListingLikeUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (/(?:^|\.)onebag\.local$/i.test(u.hostname)) return true;
+    if (identityQuery(u) || /^#!?\//.test(u.hash)) return false;
+    const segs = u.pathname.split('/').filter(Boolean);
+    if (segs.some((seg) => /^(?:products?|p|dp|pd|item)$/i.test(seg)) && segs.length > 1) return false;
+    const last = segs[segs.length - 1] ?? '';
+    const parent = segs[segs.length - 2] ?? '';
+    if (/^[a-z]{2}(?:[-_][a-z]{2})?$/i.test(last)) return true; // bare locale root such as /en-in
+    return LISTING_SEGMENT_RE.test(last) || /^(?:collections?|categor(?:y|ies)|search)$/i.test(parent);
+  } catch {
+    return true;
+  }
+}
+
+function normalizeTitleKey(title: string): string {
+  return splitVariantTitleSuffix(title).baseTitle.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Group key ignoring size/variant/color query params so multiple sizes merge into ONE card.
+ * Pass the title too: it separates different products captured from the same listing page.
+ */
+export function buildProductGroupKey(origin: string, productUrl: string, title?: string | null): string {
+  const titlePart = title && isListingLikeUrl(productUrl) ? `|t:${normalizeTitleKey(title)}` : '';
   try {
     const u = new URL(productUrl);
-    u.hash = '';
-    for (const key of Array.from(u.searchParams.keys())) {
-      const lower = key.toLowerCase();
-      if (STRIP_PARAMS.has(lower) || lower.startsWith('utm_') || VARIANT_PARAMS.has(lower)) {
-        u.searchParams.delete(key);
-      }
-    }
-    const cleanPath = u.pathname.replace(/\/+$/, '') || '/';
-    return stableHash(`${origin.toLowerCase()}|${u.origin.toLowerCase()}${cleanPath.toLowerCase()}`);
+    // "/collections/sale/products/tee" and "/products/tee" are the same product
+    const cleanPath = u.pathname.replace(/\/collections\/[^/]+\/products\//i, '/products/').replace(/\/+$/, '') || '/';
+    const query = identityQuery(u);
+    const hashRoute = /^#!?\//.test(u.hash) ? u.hash.split('?')[0]!.toLowerCase() : '';
+    return stableHash(
+      `${origin.toLowerCase()}|${u.origin.toLowerCase()}${cleanPath.toLowerCase()}${query ? `?${query}` : ''}${hashRoute}${titlePart}`,
+    );
   } catch {
-    return stableHash(`${origin.toLowerCase()}|${productUrl.trim().toLowerCase()}`);
+    return stableHash(`${origin.toLowerCase()}|${productUrl.trim().toLowerCase()}${titlePart}`);
   }
 }
 
@@ -110,23 +159,38 @@ export function buildItemFingerprint(origin: string, productUrl: string, variant
 }
 
 /** Static offline fallback FX rates relative to 1 USD (updated manually when online if desired). */
-export const DEFAULT_FX_RATES_PER_USD: Record<CurrencyCode, number> = {
+export const DEFAULT_FX_RATES_PER_USD: Record<CurrencyCode, number> & Record<string, number> = {
   USD: 1,
   INR: 84.5,
   EUR: 0.92,
   GBP: 0.79,
   AED: 3.67,
   JPY: 154,
+  // Store currencies that can't be picked for display but still have to add up in the totals
+  CAD: 1.38,
+  AUD: 1.52,
+  NZD: 1.68,
+  SGD: 1.33,
+  HKD: 7.8,
+  CHF: 0.87,
+  KRW: 1370,
+  PLN: 3.95,
+  SEK: 10.4,
+  NOK: 10.8,
+  DKK: 6.87,
+  SAR: 3.75,
+  QAR: 3.64,
+  KWD: 0.307,
 };
 
 export function convertMinor(
   amountMinor: number,
   fromCurrency: string,
-  toCurrency: CurrencyCode,
+  toCurrency: string,
   rates: Record<string, number> = DEFAULT_FX_RATES_PER_USD,
 ): number {
   const from = fromCurrency.toUpperCase();
-  const to = toCurrency.toUpperCase() as CurrencyCode;
+  const to = toCurrency.toUpperCase();
   if (from === to) return amountMinor;
   const fromRate = rates[from];
   const toRate = rates[to];
@@ -184,7 +248,7 @@ export function detectOverlaps(
 }
 
 export function computeCostPerWear(priceMinor: number, wears: number): number {
-  const safeWears = Math.max(1, Math.round(wears));
+  const safeWears = Number.isFinite(wears) ? Math.max(1, Math.round(wears)) : 1;
   return Math.round(priceMinor / safeWears);
 }
 
