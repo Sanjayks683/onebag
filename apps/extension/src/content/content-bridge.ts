@@ -619,7 +619,11 @@ function noteCartAction(certain: boolean, removing = false): void {
   const now = Date.now();
   if (removing) removePressedAt = now;
   if (canAskStore(detectedPlatform)) {
-    rememberRows(readCartRows(document, window.location.href));
+    const rows = readCartRows(document, window.location.href);
+    // A size chart or the "−" on a product page is not the bag. If the store has meanwhile forgotten the cart, looking
+    // it up because of such a click would empty OneBag.
+    if (rows.length === 0 && !removing && !isCartPagePath(window.location.pathname)) return;
+    rememberRows(rows);
     askSoon(certain ? [800, 2500, 6000] : [900], { removing: true });
     return;
   }
