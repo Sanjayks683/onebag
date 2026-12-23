@@ -2,9 +2,32 @@ import type { ExtractedProductCandidate } from '../schema.ts';
 import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
 import { resolveUrl } from './logo.ts';
 import { safeOrigin } from './jsonld.ts';
+import { wordsOf } from './cartUrls.ts';
 
-const ADD_VERBS_RE =
-  /\b(add\s+to\s+(?:bag|cart|tote|basket|wardrobe|shopping\s+bag)|add\s+item|in\s+den\s+warenkorb|ajouter\s+au\s+panier|a[ñn]adir\s+a\s+la\s+(?:cesta|bolsa)|aggiungi\s+al\s+carrello|bag\s+it|add\s+bag)\b/i;
+/** "Add to bag" in the languages stores are commonly shown in. \b only knows Latin letters, so the others go without. */
+const ADD_VERBS_RE = new RegExp(
+  [
+    String.raw`\b(?:add|move)\s+(?:(?:this|item|items|it|all|both|set|look|selected|\d{1,2})\s+){0,3}to\s+(?:(?:my|your|the)\s+)?(?:shopping\s+)?(?:bag|cart|tote|basket|trolley|wardrobe)\b`,
+    String.raw`\b(?:add\s+item|bag\s+it|add\s+bag|add\s*-?to\s*-?(?:cart|bag))\b`,
+    String.raw`\bin\s+(?:den\s+(?:warenkorb|einkaufswagen)|die\s+(?:einkaufstasche|tasche))\b`,
+    String.raw`\bajouter\s+(?:au|à\s+mon)\s+(?:panier|sac)\b`,
+    String.raw`\b(?:a[ñn]adir|agregar)\s+(?:al?|a\s+(?:la|tu|mi))\s+(?:cesta|carrito|bolsa)\b`,
+    String.raw`\badicionar\s+(?:ao|à|na)\s+(?:carrinho|sacola|cesto|saco)\b`,
+    String.raw`\baggiungi\s+al(?:la)?\s+(?:carrello|borsa|shopping\s+bag)\b`,
+    String.raw`\b(?:in|toevoegen\s+aan)\s+(?:de\s+|je\s+)?(?:winkelwagen|winkelmand(?:je)?|winkeltas|shopping\s+bag)\b`,
+    String.raw`\bdodaj\s+do\s+(?:koszyka|torby)\b`,
+    String.raw`\bl[äa]gg\s+(?:till\s+)?i\s+(?:varukorg|kundvagn|väska)`,
+    String.raw`\b(?:læg|legg|tilføj|føj)\s+(?:i|til)\s+\S*(?:kurv|vogn|taske)`,
+    String.raw`\bsepete\s+ekle\b`,
+    String.raw`\b(?:tambah(?:kan)?|masukkan)\s+ke\s+(?:keranjang|tas)\b`,
+    String.raw`thêm\s+vào\s+giỏ|(?:^|\s)в\s+корзину|(?:カート|バッグ|買い物かご)に(?:入れる|追加)|加入(?:购物车|購物車|购物袋|購物袋)|(?:장바구니|쇼핑백)에?\s*(?:담기|추가)`,
+    String.raw`(?:أضف|إضافة|اضف)\s+(?:إلى|الى)\s+(?:السلة|الحقيبة|عربة)|(?:कार्ट|बैग)\s+में\s+(?:जोड़ें|डालें)|(?:เพิ่ม|หยิบ)(?:ลง|ใส่)(?:ใน)?(?:ตะกร้า|รถเข็น|ถุง)`,
+  ].join('|'),
+  'i',
+);
+
+/** Labels that only sometimes mean "put it in my bag". They count once the store's bag shows the item. */
+const MAYBE_ADD_RE = /^\s*(?:\+\s*)?(?:add|quick\s+(?:add|buy|shop)|buy\s*(?:it\s*)?now|grab\s+(?:it|now)|order\s+now|i\s+want\s+this)\s*(?:\+)?\s*$/i;
 
 const NEGATIVE_VERBS_RE =
   /\b(wishlist|wish\s*list|save\s+for\s+later|favou?rite|compare|notify\s+me|address|promo|coupon|voucher|review|filter|gift\s+card\s+balance|sign\s*in|subscribe|newsletter|email)\b/i;
@@ -22,6 +45,13 @@ function isSingleControl(el: Element): boolean {
   if (tag === 'button' || tag === 'input') return true;
   if (el.querySelector('button, input, select, textarea, a[href], img')) return tag === 'a' && !el.querySelector('button, input, select');
   return (el.textContent ?? '').replace(/\s+/g, ' ').trim().length <= 60;
+}
+
+/** 'sure' for a plain "Add to bag", 'maybe' for labels like "Add" or "Buy now". */
+export function addButtonKind(el: Element | null): 'sure' | 'maybe' | null {
+  if (isAddToCartButton(el)) return 'sure';
+  if (!el || !/^(?:button|a|input|div|span)$/i.test(el.tagName) || (el as HTMLButtonElement).disabled || !isSingleControl(el)) return null;
+  return MAYBE_ADD_RE.test(el.textContent?.trim() || el.getAttribute('value') || el.getAttribute('aria-label') || '') ? 'maybe' : null;
 }
 
 export function isAddToCartButton(el: Element | null): boolean {
@@ -59,16 +89,54 @@ export function isAddToCartButton(el: Element | null): boolean {
 
 /** Traverse event.composedPath() so Shadow-DOM buttons are caught reliably. */
 export function findAddToCartElement(event: Event): Element | null {
+  return findAddButton(event)?.el ?? null;
+}
+
+export function findAddButton(event: Event): { el: Element; kind: 'sure' | 'maybe' } | null {
   const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
   for (const node of path) {
     if (node && typeof (node as Element).tagName === 'string') {
       const el = node as Element;
-      if (isAddToCartButton(el)) return el;
-      const closest = el.closest?.('button, a, input[type="submit"], [role="button"]');
-      if (closest && isAddToCartButton(closest)) return closest;
+      for (const candidate of [el, el.closest?.('button, a, input[type="submit"], [role="button"]')]) {
+        const kind = candidate ? addButtonKind(candidate) : null;
+        if (candidate && kind) return { el: candidate, kind };
+      }
     }
   }
   return null;
+}
+
+/** The button itself often tells when the add worked: "Add to bag" turns into "Added" or "Go to bag". */
+export function saysAdded(label: string): boolean {
+  return /^\W*(?:added\b(?!\s+tax)|(?:go|proceed)\s+to\s+(?:my\s+)?(?:bag|cart|basket)|view\s+(?:my\s+)?(?:bag|cart|basket)|(?:already\s+)?in\s+(?:your\s+|my\s+)?(?:bag|cart|basket)\b)/i.test(label.trim());
+}
+
+const ADDED_NOTICE_RE =
+  /\b(?:added|moved)\s+(?:\w+\s+){0,2}to\s+(?:your\s+|my\s+|the\s+)?(?:shopping\s+)?(?:bag|cart|basket|trolley)\b|\b(?:item|product)s?\s+(?:successfully\s+)?added\b|zum\s+warenkorb\s+hinzugefügt|ajouté\S*\s+(?:au|à)\s+(?:votre\s+)?panier|añadid[oa]\s+al?\s|aggiunt[oa]\s+al/i;
+const CHOOSE_FIRST_RE = /\b(?:please\s+)?(?:select|choose|pick)\s+(?:a|an|your|the|any)?\s*(?:size|colou?r|shade|option|variant)/i;
+const NOTICE_SEL =
+  '[role="status"], [role="alert"], [role="dialog"], [aria-live], [class*="toast" i], [class*="snack" i], [class*="notif" i], [class*="message" i], [class*="notice" i], [class*="added" i], [class*="success" i], [class*="error" i]';
+
+/** Short messages the page is showing right now, to compare with what it showed before a click. */
+export function readNotices(doc: Document): { added: number; chooseFirst: number } {
+  let added = 0;
+  let chooseFirst = 0;
+  for (const el of Array.from(doc.querySelectorAll(NOTICE_SEL)).slice(0, 60)) {
+    if (el.id === 'onebag-toast-host') continue;
+    const text = visibleText(el).replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 600) continue;
+    if (ADDED_NOTICE_RE.test(text)) added += 1;
+    else if (CHOOSE_FIRST_RE.test(text)) chooseFirst += 1;
+  }
+  return { added, chooseFirst };
+}
+
+/** A size or colour picked in the little window that opens after "Add". */
+export function readOptionLabel(el: Element | null): string | null {
+  const option = el?.closest('button, li, label, a, [role="option"], [role="radio"], [role="button"]');
+  if (!option || !isSingleControl(option)) return null;
+  const text = (option.textContent || option.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+  return /^(?:x{0,3}s|m|x{0,4}l|\d{1,2}xl|free\s?size|one\s?size|(?:uk|us|eu|ind?)?\s?\d{1,2}(?:\.5)?|\d{2}[a-h]{1,2}|\d{1,4}\s?(?:ml|g|gm|oz))$/i.test(text) ? text : null;
 }
 
 /** Walk up 6 ancestors / enclosing form to avoid firing on unrelated buttons (e.g. "Add item" in SaaS). */
@@ -135,15 +203,22 @@ function isScreenReaderOnly(el: Element): boolean {
 
 export function extractSelectedVariant(root: Element | Document): string | null {
   const parts: string[] = [];
+  for (const select of Array.from(root.querySelectorAll('select')).slice(0, 12)) {
+    const names = `${select.name} ${select.id} ${typeof select.className === 'string' ? select.className : ''} ${select.getAttribute('aria-label') ?? ''}`;
+    if (!/size|colou?r|shade|variant|variation|attribute/i.test(names) || select.closest('header, nav, footer')) continue;
+    const text = (select.selectedOptions[0]?.textContent ?? '').trim().replace(/\s+/g, ' ');
+    if (select.value && text && text.length <= 28 && !/^(?:-|choose|select|pick|please)/i.test(text) && !parts.includes(text)) parts.push(text);
+  }
   const activeSelectors = [
     'input[type="radio"]:checked + label',
+    'label:has(> input[type="radio"]:checked)',
     '.size-btn.selected, .swatch.selected, .variant.active, .is-selected',
     '[aria-checked="true"]',
     '[aria-pressed="true"]',
     '[aria-selected="true"]',
     '[data-selected="true"]',
   ];
-  for (const sel of activeSelectors) {
+  for (const sel of parts.length >= 2 ? [] : activeSelectors) {
     const nodes = Array.from(root.querySelectorAll(sel));
     for (const node of nodes.slice(0, 12)) {
       if (isScreenReaderOnly(node)) continue;
@@ -310,7 +385,13 @@ export function extractFromDom(
   imgCandidates.sort((a, b) => b.score - a.score);
   const bestImg = imgCandidates[0]?.url ?? null;
 
-  const quantityInput = scope.querySelector('input[name*="qty" i], input[name*="quantity" i]') as HTMLInputElement | null;
+  // The product's own quantity field, not one belonging to an item in a slide-out bag on the same page
+  const QTY_SEL = 'input[name*="qty" i], input[name*="quantity" i], select[name*="qty" i], select[name*="quantity" i]';
+  const quantityInput =
+    clickedButton?.closest('form')?.querySelector<HTMLInputElement | HTMLSelectElement>(QTY_SEL) ??
+    Array.from(scope.querySelectorAll<HTMLInputElement | HTMLSelectElement>(QTY_SEL)).find(
+      (el) => !el.closest(`${OUTSIDE_PRODUCT_SEL}, [role="dialog"], [class*="drawer" i], [class*="cart-item" i], [class*="line-item" i]`),
+    );
   const qtyVal = quantityInput ? parseInt(quantityInput.value, 10) : 1;
   const quantity = Number.isFinite(qtyVal) && qtyVal >= 1 && qtyVal <= 20 ? qtyVal : 1;
 
@@ -427,8 +508,11 @@ export function readCartBadgeCount(doc: Document): number | null {
     '[class*="cart-count" i]',
     '[class*="bag-count" i]',
     '[class*="cart-badge" i]',
+    '[class*="cartcount" i], [class*="cart_count" i], [class*="bagcount" i], [class*="cart-qty" i], [class*="cart-bubble" i], [data-cart-count]',
+    'a[href*="/cart" i] [class*="count" i], a[href*="/cart" i] [class*="badge" i], a[href*="/bag" i] [class*="count" i], a[href*="/bag" i] [class*="badge" i]',
     '[aria-label*="bag" i]',
     '[aria-label*="cart" i]',
+    'header a[href*="/cart" i], header a[href*="/bag" i], header a[href*="/basket" i]',
   ];
   for (const sel of selectors) {
     const nodes = Array.from(doc.querySelectorAll(sel));
@@ -462,12 +546,35 @@ export function findCartUrl(doc: Document, origin: string, platform: string): st
   return `${origin}/cart`;
 }
 
-const REMOVE_VERBS_RE = /\b(remove|delete|discard|clear\s+cart|empty\s+bag|empty\s+cart)\b/i;
+const REMOVE_WORDS = new Set(['remove', 'removeitem', 'delete', 'deleteitem', 'trash', 'discard']);
+const REMOVE_OTHER_LANGUAGES_RE =
+  /\b(?:entfernen|löschen|supprimer|retirer|eliminar|quitar|rimuovi|elimina|verwijder(?:en)?|remover|excluir|kaldır|usuń|ta\s+bort|fjern|hapus)\b|удалить|削除|删除|刪除|移除|삭제|إزالة|حذف|हटाएं|निकालें/i;
+const CLEAR_CART_RE = /\b(?:clear|empty)\s+(?:(?:my|your|the)\s+)?(?:shopping\s+)?(?:cart|bag|basket)\b|\bremove\s+all\b/i;
+const NOT_AN_ITEM_RE = /coupon|promo|voucher|code|discount|filter|address|gift|note|wishlist/i;
+
+/** A button or link that takes one item out of a list, wherever it is on the page. */
+export function isRemoveControl(el: Element): boolean {
+  if (!isSingleControl(el)) return false;
+  const label = `${el.textContent?.trim() ?? ''} ${['aria-label', 'title', 'value', 'data-testid', 'data-action'].map((a) => el.getAttribute(a) ?? '').join(' ')}`;
+  const names = `${typeof el.className === 'string' ? el.className : ''} ${el.id} ${el.getAttribute('name') ?? ''} ${el.getAttribute('href') ?? ''}`;
+  if (NOT_AN_ITEM_RE.test(`${label} ${names}`)) return false;
+  if (CLEAR_CART_RE.test(label)) return false;
+  return wordsOf(label).some((w) => REMOVE_WORDS.has(w)) || REMOVE_OTHER_LANGUAGES_RE.test(label) || wordsOf(names).some((w) => REMOVE_WORDS.has(w)) || /[?&]quantity=0\b/i.test(names);
+}
+
 const CART_CONTAINER_SEL =
   '[class*="cart" i], [class*="bag" i], [class*="basket" i], [class*="drawer" i], [class*="mini-cart" i], [role="dialog"]';
 
+const CART_PAGE_RE = new RegExp(
+  '^(?:/[a-z]{2}(?:[-_][a-z]{2,4})?){0,2}(?:/(?:shop|store|checkout|gp|web|app))*/(?:' +
+    'cart|bag|basket|trolley|(?:shopping|my|view)[-_]?(?:cart|bag|basket)|(?:cart|bag|basket)[-_/](?:view|show|page|index)|' +
+    'warenkorb|einkaufswagen|panier|mon-panier|carrito|cesta|carrello|winkelwagen|winkelmand|sepet(?:im)?|koszyk|varukorg|kundvagn|carrinho|sacola|handlekurv|kurv' +
+    ')(?:\\.(?:html?|php|aspx?|jsp))?/?$|/Cart-Show$',
+  'i',
+);
+
 export function isCartPagePath(pathname: string): boolean {
-  return /^(?:\/[a-z]{2}(?:[-_][a-z]{2})?){0,2}(?:\/shop)?\/(?:cart|bag|basket|shopping[-_]?bag|checkout\/cart)\/?$/i.test(pathname);
+  return CART_PAGE_RE.test(pathname);
 }
 
 export function isThankYouPath(pathname: string): boolean {
@@ -513,15 +620,14 @@ export function isExplicitEmptyCartPage(doc: Document, pathname: string): boolea
   const area = doc.querySelector('main, [class*="cart" i], [class*="bag" i]') ?? doc.body;
   // Many themes always ship the "cart is empty" text and hide it with CSS while there are items
   if (area?.querySelector(CART_LINE_SEL)) return false;
-  const text = visibleText(area).replace(/\s+/g, ' ').slice(0, 6000);
-  if (
-    /\b(?:your\s+(?:cart|bag|basket|shopping\s+bag)\s+is\s+(?:currently\s+)?empty|no\s+items\s+in\s+your\s+(?:cart|bag|basket)|0\s+items?\s+in\s+your\s+(?:cart|bag)|nothing\s+in\s+your\s+bag)\b/i.test(
-      text,
-    )
-  ) {
-    return true;
-  }
-  return false;
+  return saysCartIsEmpty(visibleText(area));
+}
+
+const EMPTY_CART_RE =
+  /\byour\s+(?:\w+\s+){0,2}(?:cart|bag|basket|trolley)\s+(?:is|looks|seems)\s+(?:\w+\s+){0,2}empty|\b(?:no|0)\s+(?:items?|products?)\s+in\s+your\s+(?:shopping\s+)?(?:cart|bag|basket)|\bnothing\s+in\s+your\s+(?:shopping\s+)?(?:cart|bag|basket)|\b(?:cart|bag|basket)\s+is\s+(?:currently\s+)?empty|warenkorb\s+ist\s+(?:\S+\s+)?leer|panier\s+est\s+(?:\S+\s+)?vide|(?:carrito|cesta|bolsa)\s+est[áa]\s+vac[íi][oa]|carrello\s+è\s+vuoto|winkel\S+\s+is\s+(?:nog\s+)?leeg|sepet\S*\s+boş|koszyk\s+jest\s+pusty|(?:carrinho|sacola)\s+est[áa]\s+vazi[oa]|(?:カート|バッグ)(?:は|に).{0,6}(?:空|ありません)|(?:购物车|購物車|购物袋|購物袋).{0,4}空|장바구니.{0,6}(?:비어|없습니다)/i;
+
+export function saysCartIsEmpty(text: string): boolean {
+  return EMPTY_CART_RE.test(text.replace(/\s+/g, ' ').slice(0, 6000));
 }
 
 export function isRemoveFromCartButton(el: Element | null, pathname: string): boolean {
@@ -530,23 +636,7 @@ export function isRemoveFromCartButton(el: Element | null, pathname: string): bo
   if (!['button', 'a', 'input', 'span'].includes(tag)) return false;
   const inCartContext = isCartPagePath(pathname) || Boolean(el.closest(CART_CONTAINER_SEL));
   if (!inCartContext) return false;
-
-  const label = [
-    el.textContent?.trim() ?? '',
-    el.getAttribute('aria-label') ?? '',
-    el.getAttribute('title') ?? '',
-    el.getAttribute('data-testid') ?? '',
-    typeof el.className === 'string' ? el.className : '',
-    el.getAttribute('href') ?? '',
-  ].join(' ');
-
-  if (
-    REMOVE_VERBS_RE.test(label) &&
-    !/remove[\s_-]?(?:coupon|promo|voucher|code|discount|filter|address|gift|note)/i.test(label)
-  ) {
-    return true;
-  }
-  return /\/cart\/change.*quantity=0|cart-remove|remove-item/i.test(label);
+  return isRemoveControl(el) || (isSingleControl(el) && CLEAR_CART_RE.test(`${el.textContent ?? ''} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('value') ?? ''}`));
 }
 
 export function isCartDecrementButton(el: Element | null, pathname: string): boolean {
@@ -589,7 +679,7 @@ export function extractCartRowHints(
 ): { title: string | null; variantLabel: string | null; productUrl: string | null; sku: string | null; removeAll: boolean } {
   const origin = safeOrigin(pageUrl);
   const fullLabel = `${el.textContent ?? ''} ${el.getAttribute('aria-label') ?? ''}`;
-  if (/\b(clear\s+cart|empty\s+(?:bag|cart)|remove\s+all)\b/i.test(fullLabel)) {
+  if (CLEAR_CART_RE.test(fullLabel)) {
     return { title: null, variantLabel: null, productUrl: null, sku: null, removeAll: true };
   }
 

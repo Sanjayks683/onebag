@@ -1,0 +1,245 @@
+import type { ExtractedProductCandidate } from '../schema.ts';
+import { parsePrice } from './price.ts';
+import { resolveUrl } from './logo.ts';
+
+/**
+ * Finds the shopper's cart inside whatever a store's server answered. Every shop names things its own way
+ * ("items", "entries", "lines.edges[].node.merchandise.product.title"), but a cart is always a list of things that
+ * each have a name and a quantity.
+ */
+export interface JsonCart {
+  lines: ExtractedProductCandidate[];
+  /** The answer also carried a total that agrees with the list, so what isn't listed isn't in the cart. */
+  complete: boolean;
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+const NOT_CART_KEY_RE =
+  /wish|saved|later|recommend|similar|related|upsell|cross|suggest|recent|trending|popular|coupon|offer|promo|gift(?!s?$)|unavailable|out_?of_?stock|removed|address|shipment|payment|filter|facet/i;
+const TOTAL_KEY_RE =
+  /^(?:(?:cart|bag|basket|total|num|sum|summary|products?|units?|items?|lines?)_?)+(?:count|qty|quantity|items|units)$|^(?:count|quantity_?total)$/i;
+
+const MAX_NODES = 6000;
+const MAX_DEPTH = 9;
+
+/** Lists come plain, wrapped as {edges:[{node}]} or {nodes:[]}, or keyed by id. */
+function asList(value: unknown, key: string): Obj[] | null {
+  if (Array.isArray(value)) {
+    const objects = value.filter(isObj);
+    return objects.length === value.length ? objects.map((o) => (isObj(o.node) ? o.node : o)) : null;
+  }
+  if (!isObj(value)) return null;
+  if (Array.isArray(value.edges)) return asList(value.edges, key);
+  if (Array.isArray(value.nodes)) return asList(value.nodes, key);
+  if (/^(?:items|lines|products|entries|line_?items)$/i.test(key)) {
+    const values = Object.values(value);
+    if (values.length > 0 && values.every((v) => isObj(v) && readQuantity(v) !== null)) return values as Obj[];
+  }
+  return null;
+}
+
+function readQuantity(o: Obj): number | null {
+  for (const key of ['quantity', 'qty', 'count', 'units', 'itemQuantity', 'item_quantity', 'selectedQuantity', 'orderedQuantity', 'cartQuantity', 'productQuantity']) {
+    const raw = isObj(o[key]) ? ((o[key] as Obj).value ?? (o[key] as Obj).selected) : o[key];
+    const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+(?:\.0+)?$/.test(raw.trim()) ? Number(raw) : Number.NaN;
+    if (Number.isInteger(n) && n >= 0 && n <= 999) return n;
+  }
+  return null;
+}
+
+function readText(o: Obj, keys: string[]): string | null {
+  for (const key of keys) {
+    const v = o[key];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  }
+  return null;
+}
+
+const TITLE_KEYS = ['product_title', 'productTitle', 'productName', 'product_name', 'title', 'name', 'displayName', 'styleName', 'itemName', 'item_name'];
+const PRODUCT_KEYS = ['product', 'item', 'details', 'productDetails', 'product_details', 'productInfo', 'productDetail', 'style', 'article', 'sku', 'variant', 'productVariant', 'merchandise'];
+const PRICE_KEYS = [
+  'sellingPrice', 'selling_price', 'discountedPrice', 'discounted_price', 'finalPrice', 'final_price', 'offerPrice', 'salePrice', 'sale_price', 'product_price_value',
+  'unitPrice', 'unit_price', 'price', 'basePrice', 'currentPrice', 'amount',
+];
+
+/** The objects that describe one cart line: the line itself, then the product or variant objects nested in it. */
+function partsOf(line: Obj): Obj[] {
+  const parts = [line];
+  for (let i = 0; i < parts.length && parts.length < 8; i += 1) {
+    for (const key of PRODUCT_KEYS) if (isObj(parts[i]![key])) parts.push(parts[i]![key] as Obj);
+  }
+  return parts;
+}
+
+function readPrice(parts: Obj[], fallbackCurrency: string): { priceMinor: number; currency: string } | null {
+  for (const part of parts) {
+    for (const key of PRICE_KEYS) {
+      let v = part[key];
+      if (isObj(v) && isObj(v.sales)) v = v.sales;
+      if (isObj(v) && isObj(v.selling)) v = v.selling;
+      let currency: string | null = readText(part, ['currency', 'currencyCode', 'currency_code', 'currencyIso']);
+      if (isObj(v)) {
+        currency = readText(v, ['currencyCode', 'currency', 'currencyIso', 'currency_code']) ?? currency;
+        v = v.amount ?? v.value ?? v.formatted ?? v.formattedValue ?? v.price;
+      }
+      if (typeof v !== 'string' && typeof v !== 'number') continue;
+      const parsed = parsePrice(v, currency, fallbackCurrency);
+      if (parsed) return parsed;
+    }
+  }
+  return null;
+}
+
+function readImage(parts: Obj[]): string | null {
+  for (const part of parts) {
+    for (const key of ['image', 'imageUrl', 'image_url', 'product_image', 'thumbnail', 'img', 'picture', 'images', 'featuredImage']) {
+      let v = part[key];
+      if (isObj(v) && Array.isArray(v.small)) v = v.small;
+      if (Array.isArray(v)) v = v[0];
+      if (isObj(v)) v = v.url ?? v.src ?? v.absURL ?? v.href;
+      if (typeof v === 'string' && v.length < 2048 && /[./]/.test(v)) return v;
+    }
+  }
+  return null;
+}
+
+function readVariant(line: Obj, parts: Obj[]): string | null {
+  // Chosen options as name/value pairs, however they are called
+  for (const part of parts) {
+    for (const key of ['selectedOptions', 'options', 'variation', 'variationAttributes', 'attributes', 'selectedAttributes', 'variantAttributes']) {
+      const list = part[key];
+      if (!Array.isArray(list)) continue;
+      const values = list
+        .filter(isObj)
+        .filter((o) => !/^(?:title|quantity|qty|brand|material|gift)/i.test(readText(o, ['name', 'label', 'displayName', 'attribute']) ?? ''))
+        .map((o) => readText(o, ['value', 'displayValue', 'optionValue', 'valueName']))
+        .filter((v): v is string => v !== null && v.length <= 40 && !/^default title$/i.test(v));
+      if (values.length > 0) return values.slice(0, 3).join(' / ');
+    }
+  }
+  const direct = readText(line, ['variant_title', 'variantTitle', 'variantLabel', 'variantName']);
+  if (direct) return /^default title$/i.test(direct) ? null : direct;
+  // A variant object that names its own product: its title is the size or colour
+  const variant = parts.find((p) => isObj(p.product) && readText(p, ['title', 'name']) && p !== line);
+  const title = variant && readText(variant, ['title', 'name']);
+  if (title) return /^default title$/i.test(title) ? null : title;
+  const found: string[] = [];
+  for (const keys of [['color', 'colour', 'colorName', 'shade'], ['size', 'selectedSize', 'sizeName', 'sizeLabel']]) {
+    for (const part of parts) {
+      const raw = keys.map((k) => part[k]).find((v) => v !== undefined && v !== null && v !== '');
+      const text = isObj(raw) ? readText(raw, ['name', 'label', 'value', 'displayName']) : typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : null;
+      if (text && text.length <= 40) {
+        found.push(text);
+        break;
+      }
+    }
+  }
+  if (found.length > 0) return found.join(' / ');
+  return typeof line.variant === 'string' && line.variant.trim().length <= 40 ? line.variant.trim() || null : null;
+}
+
+function readTitle(parts: Obj[]): string | null {
+  // The product's own name wins over the line's or the variant's ("M", "Linen Shirt - M")
+  const product = parts.find((p) => parts.some((q) => q.product === p));
+  for (const part of product ? [product, ...parts] : parts) {
+    const title = readText(part, TITLE_KEYS);
+    if (title && title.length >= 2 && !/^\d+$/.test(title)) return title;
+  }
+  return null;
+}
+
+function readLine(line: Obj, ctx: { origin: string; fallbackCurrency: string }): ExtractedProductCandidate | null {
+  const quantity = readQuantity(line);
+  if (quantity === null) return null;
+  const parts = partsOf(line);
+  const title = readTitle(parts);
+  if (!title) return null;
+  const price = readPrice(parts, ctx.fallbackCurrency);
+  let url: string | null = null;
+  for (const part of parts) {
+    url ??= readText(part, ['url', 'productUrl', 'product_url', 'permalink', 'pdpUrl', 'landingPageUrl', 'landing_page_url', 'link', 'href']);
+  }
+  if (!url) {
+    const handle = parts.map((p) => readText(p, ['handle'])).find(Boolean);
+    const slug = parts.map((p) => readText(p, ['slug'])).find((v) => v?.startsWith('/'));
+    url = slug ?? (handle ? `/products/${handle}` : null);
+  }
+  const image = readImage(parts);
+  return {
+    origin: ctx.origin,
+    // Empty when the store didn't say: better no link than a link to the wrong product
+    productUrl: (url && resolveUrl(url, ctx.origin)) || '',
+    title,
+    brand: parts.map((p) => (isObj(p.brand) ? readText(p.brand, ['name']) : readText(p, ['brand', 'brandName', 'brand_name', 'vendor']))).find(Boolean) ?? null,
+    imageUrl: image ? resolveUrl(image, ctx.origin) : null,
+    variantLabel: readVariant(line, parts),
+    priceMinor: price?.priceMinor ?? null,
+    currency: price?.currency ?? null,
+    quantity,
+    quantityIsTotal: true,
+    sku: parts.map((p) => readText(p, ['sku', 'product_sku', 'variantId', 'variant_id', 'skuId', 'code', 'productId', 'product_id', 'pid', 'styleId'])).find(Boolean) ?? readText(line, ['id']),
+    source: 'network',
+    confidence: 0.85,
+  };
+}
+
+export function findCartInJson(json: unknown, ctx: { origin: string; fallbackCurrency: string }): JsonCart | null {
+  if (!json || typeof json !== 'object') return null;
+  let best: { lines: ExtractedProductCandidate[]; owners: Obj[]; score: number } | null = null;
+  let seen = 0;
+  const queue: Array<{ value: unknown; key: string; owners: Obj[]; depth: number }> = [{ value: json, key: '', owners: [], depth: 0 }];
+
+  while (queue.length > 0 && seen < MAX_NODES) {
+    const { value, key, owners, depth } = queue.shift()!;
+    seen += 1;
+    if (NOT_CART_KEY_RE.test(key)) continue;
+
+    const list = asList(value, key);
+    if (list) {
+      const lines = list.map((o) => readLine(o, ctx));
+      const listy = /item|line|product|entr|cart|bag|basket|content/i.test(key);
+      if (list.length === 0 ? listy : lines.every((l) => l !== null)) {
+        // The biggest list wins; an empty one only counts when nothing else looks like a cart
+        const score = list.length * 10 + (listy ? 5 : 0) - depth;
+        if (!best || score > best.score) best = { lines: lines as ExtractedProductCandidate[], owners, score };
+        continue;
+      }
+    }
+    if (depth >= MAX_DEPTH) continue;
+    if (Array.isArray(value)) {
+      for (const v of value.slice(0, 50)) queue.push({ value: v, key: '', owners, depth: depth + 1 });
+    } else if (isObj(value)) {
+      const chain = [value, ...owners].slice(0, 2);
+      for (const [k, v] of Object.entries(value)) if (v && typeof v === 'object') queue.push({ value: v, key: k, owners: chain, depth: depth + 1 });
+    }
+  }
+  if (!best) return null;
+
+  const lines = best.lines.filter((l) => l.quantity !== 0);
+  const units = lines.reduce((s, l) => s + (l.quantity ?? 1), 0);
+  const totals = best.owners.flatMap((o) =>
+    Object.entries(o).flatMap(([k, v]) => {
+      const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,3}$/.test(v) ? Number(v) : Number.NaN;
+      return TOTAL_KEY_RE.test(k) && Number.isInteger(n) && n >= 0 && n < 1000 ? [n] : [];
+    }),
+  );
+  return { lines, complete: totals.some((n) => n === units || n === lines.length) && !totals.some((n) => n > units) };
+}
+
+/** Stores often answer "200 OK" to an add that didn't work, and say so in the message. */
+export function isRefusal(json: unknown): boolean {
+  if (!isObj(json)) return false;
+  const status = typeof json.status === 'string' ? json.status.toLowerCase() : json.status;
+  if (json.success === false || json.ok === false || status === 'error' || status === 'fail' || status === 'failed' || status === 'failure' || status === false) return true;
+  if (typeof json.status === 'number' && json.status >= 400) return true;
+  if (typeof json.statusCode === 'number' && json.statusCode >= 400) return true;
+  if (json.error && json.error !== 'false' && !(Array.isArray(json.error) && json.error.length === 0)) return true;
+  if (Array.isArray(json.errors) && json.errors.length > 0) return true;
+  if (isObj(json.data)) {
+    return Object.values(json.data).some((v) => isObj(v) && ['userErrors', 'user_errors', 'errors'].some((k) => Array.isArray(v[k]) && (v[k] as unknown[]).length > 0));
+  }
+  return false;
+}

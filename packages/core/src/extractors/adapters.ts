@@ -1,6 +1,8 @@
 import { decodeHtmlEntities, type ExtractedProductCandidate, type PlatformKind } from '../schema.ts';
 import { inferCurrencyFromOrigin, minorMultiplier, parsePrice, shopifyAmountToMinor } from './price.ts';
 import { resolveUrl } from './logo.ts';
+import { findCartInJson, isRefusal } from './cartJson.ts';
+import { isAddRequest } from './cartUrls.ts';
 
 export interface NetworkCartEvent {
   url: string;
@@ -12,33 +14,28 @@ export interface NetworkCartEvent {
   pageUrl: string;
   /** Currency the storefront says is active; Shopify's /cart/add.js omits it. */
   activeCurrency?: string | null;
+  /** Names of the GraphQL operation, when the store talks GraphQL: every request then has the same address. */
+  operation?: string | null;
 }
 
 export type CartSyncAction =
-  | { kind: 'snapshot'; platform: PlatformKind; items: ExtractedProductCandidate[]; totalCount: number }
+  | {
+      kind: 'snapshot';
+      platform: PlatformKind;
+      items: ExtractedProductCandidate[];
+      totalCount: number;
+      /** True when the list may leave things out: it can update what it names, but proves nothing about the rest. */
+      partial?: boolean;
+    }
   | { kind: 'remove'; sku?: string | null; title?: string | null; productUrl?: string | null; variantLabel?: string | null; removeAll?: boolean }
   | { kind: 'qty'; sku?: string | null; title?: string | null; productUrl?: string | null; variantLabel?: string | null; quantity: number }
   | { kind: 'none' };
 
-export const CART_MUTATION_URL_RE =
-  /(\/cart\/(add|change|update|remove|delete|clear)(\.js|\.json)?|wc-ajax=(?:add_to_cart|remove_from_cart)|\/wp-json\/wc\/store\/v1\/cart\/(items|add-item|remove-item|update-item)|\/remote\/v1\/cart\/(add|items)|\/api\/storefront\/carts|checkout\/cart\/(add|delete|remove|update)|\/V1\/(guest-)?carts\/.*\/items|Cart-(?:AddProduct|RemoveProductLineItem|UpdateQuantity)|\/b2c-carts\/.*\/items|\/(?:add|remove|delete)[-_]?(?:to|from)[-_]?(?:cart|bag|basket|tote)|\/(?:cart|bag|basket)\/(?:add|add-item|remove|remove-item|delete|update|update-item|clear|items|lines)|add[-_]cart|remove[-_]cart)/i;
-
-export const CART_SNAPSHOT_GET_URL_RE =
-  /(\/cart\.js(\?|$)|\/cart\.json(\?|$)|\/wp-json\/wc\/store\/v1\/cart(\?|$))/i;
-
-export function isCartMutationUrl(url: string): boolean {
-  return CART_MUTATION_URL_RE.test(url);
-}
-
-export function isCartSnapshotGetUrl(url: string): boolean {
-  return CART_SNAPSHOT_GET_URL_RE.test(url);
-}
-
 export function detectPlatformFromUrl(url: string): PlatformKind | null {
   // Specific platforms first: their cart URLs all contain "/cart/" too
-  if (/wc-ajax=(?:add_to_cart|remove_from_cart)|\/wp-json\/wc\/store\/v1\/cart/i.test(url)) return 'woocommerce';
+  if (/wc-ajax=(?:add_to_cart|remove_from_cart)|\/wc\/store(?:\/v1)?\/(?:cart|batch)/i.test(url)) return 'woocommerce';
   if (/\/remote\/v1\/cart\/|\/api\/storefront\/carts/i.test(url)) return 'bigcommerce';
-  if (/checkout\/cart\/|\/V1\/(guest-)?carts\/.*\/items/i.test(url)) return 'magento';
+  if (/checkout\/(?:cart|sidebar)\/(?:add|delete|update|remove)|\/customer\/section\/load|\/V1\/(guest-)?carts\/.*\/items/i.test(url)) return 'magento';
   if (/Cart-(?:AddProduct|RemoveProductLineItem|UpdateQuantity)|\/b2c-carts\/.*\/items/i.test(url)) return 'sfcc';
   if (/\/cart(?:\/(?:add|change|update|clear))?\.(?:js|json)(?:\?|$)/i.test(url)) return 'shopify';
   return null;
@@ -112,6 +109,16 @@ function objects(list: unknown): Record<string, unknown>[] {
   return Array.isArray(list) ? list.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object') : [];
 }
 
+const countUnits = (items: ExtractedProductCandidate[]): number => items.reduce((sum, i) => sum + (i.quantity ?? 1), 0);
+
+/** The cart in a WooCommerce answer. Its cart blocks send changes in batches, answered one by one: the last is current. */
+function wooCartOf(data: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!data) return null;
+  if (Array.isArray(data.items)) return data;
+  const bodies = objects(data.responses).flatMap((r) => (r.body && typeof r.body === 'object' && Array.isArray((r.body as Record<string, unknown>).items) ? [r.body as Record<string, unknown>] : []));
+  return bodies[bodies.length - 1] ?? null;
+}
+
 /** Parse authoritative full-cart snapshots, removals, clear-cart, and qty updates from intercepted network events. */
 export function parseCartSyncEvent(event: NetworkCartEvent): CartSyncAction {
   const { url, method, origin, pageUrl, responseJson, requestBody } = event;
@@ -140,25 +147,54 @@ export function parseCartSyncEvent(event: NetworkCartEvent): CartSyncAction {
   }
 
   // 2. WooCommerce Store API authoritative cart snapshot
-  if (/\/wp-json\/wc\/store\/v1\/cart(\/(?:remove-item|update-item|items))?/i.test(url) && !/add-item/i.test(url)) {
-    if (data && Array.isArray(data.items)) {
-      const items = objects(data.items)
+  if (/\/wc\/store(?:\/v1)?\/(?:cart|batch)/i.test(url) && !/add-item/i.test(url)) {
+    const woo = wooCartOf(data);
+    if (woo) {
+      const items = objects(woo.items)
         .map((r) => parseWooLine(r, { origin, pageUrl, fallbackCurrency, confidence: 0.96 }))
         .filter((x): x is ExtractedProductCandidate => x !== null && x.quantity !== 0);
       const totalCount =
-        typeof data.items_count === 'number'
-          ? Math.max(0, Math.round(data.items_count))
+        typeof woo.items_count === 'number'
+          ? Math.max(0, Math.round(woo.items_count))
           : items.reduce((s, i) => s + (i.quantity ?? 1), 0);
       return { kind: 'snapshot', platform: 'woocommerce', items, totalCount };
     }
   }
 
-  // 3. Explicit clear-cart endpoints
+  // 3. BigCommerce lists its carts without a total, but always in full
+  if (/\/api\/storefront\/carts/i.test(url) && Array.isArray(responseJson)) {
+    const cart = objects(responseJson)[0];
+    const lineItems = cart?.lineItems && typeof cart.lineItems === 'object' ? (cart.lineItems as Record<string, unknown>) : {};
+    const code = currencyCode((cart?.currency as Record<string, unknown> | undefined)?.code) ?? fallbackCurrency;
+    const rows = ['physicalItems', 'digitalItems', 'customItems'].flatMap((k) => objects(lineItems[k])).map((r) => ({ ...r, parentId: undefined }));
+    const items = findCartInJson({ items: rows }, { origin, fallbackCurrency: code })?.lines ?? [];
+    if (items.length === rows.length) return { kind: 'snapshot', platform: 'bigcommerce', items, totalCount: countUnits(items) };
+  }
+
+  // 4. Any other store whose answer contains the cart
+  if (data && !isRefusal(data) && !/\/cart\/(?:add|clear)(?:\.js|\.json)/i.test(url) && !/\/wc\/store/i.test(url)) {
+    const cart = findCartInJson(data, { origin, fallbackCurrency: currencyCode(event.activeCurrency) ?? fallbackCurrency });
+    if (cart && (cart.complete || cart.lines.length > 0)) {
+      const adding = upperMethod !== 'GET' && isAddRequest(url, upperMethod, event.operation);
+      // An add is often answered with just the new line and its own quantity: only a list with a matching total is the cart
+      if (cart.complete || !adding) {
+        return {
+          kind: 'snapshot',
+          platform: detectPlatformFromUrl(url) ?? 'custom',
+          items: cart.lines,
+          totalCount: countUnits(cart.lines),
+          partial: !cart.complete,
+        };
+      }
+    }
+  }
+
+  // 5. Explicit clear-cart endpoints
   if (/\/(?:cart|bag|basket)\/clear\b/i.test(url)) {
     return { kind: 'remove', removeAll: true };
   }
 
-  // 4. Generic DELETE or remove-from-cart endpoints using sanitized requestBody / URL hints
+  // 6. Generic DELETE or remove-from-cart endpoints using sanitized requestBody / URL hints
   const isRemoveUrl =
     upperMethod === 'DELETE' ||
     /(?:remove[-_]?from[-_]?(?:cart|bag|basket)|\/(?:remove|delete)[-_]?(?:item|line)?\b|Cart-RemoveProductLineItem|wc-ajax=remove_from_cart)/i.test(url);
@@ -173,7 +209,7 @@ export function parseCartSyncEvent(event: NetworkCartEvent): CartSyncAction {
     }
   }
 
-  // 5. Generic quantity update (PATCH/PUT or /update endpoint with explicit quantity)
+  // 7. Generic quantity update (PATCH/PUT or /update endpoint with explicit quantity)
   if ((upperMethod === 'PATCH' || upperMethod === 'PUT' || /\/(?:update|change|UpdateQuantity)/i.test(url)) && req) {
     const rawQty = req.quantity ?? req.qty;
     const parsedQty = typeof rawQty === 'number' ? rawQty : typeof rawQty === 'string' && rawQty.trim() !== '' ? Number(rawQty) : Number.NaN;
@@ -202,6 +238,7 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
   const fallbackCurrency = inferCurrencyFromOrigin(origin);
   if (!responseJson || typeof responseJson !== 'object') return [];
   const data = responseJson as Record<string, unknown>;
+  if (isRefusal(data)) return [];
 
   // Shopify /cart/add.js (single item or { items: [...] }) — guard against non-Shopify major-unit APIs
   if (/\/cart\/add(\.js|\.json)?/i.test(url)) {
@@ -216,7 +253,7 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
   }
 
   // WooCommerce Store API (/wp-json/wc/store/v1/cart/items or add-item)
-  if (/\/wp-json\/wc\/store\/v1\/cart/i.test(url)) {
+  if (/\/wc\/store(?:\/v1)?\/cart/i.test(url)) {
     // add-item answers with the WHOLE cart: pick the line that was added, or take every line's total quantity
     const lines = Array.isArray(data.items) ? objects(data.items) : [data];
     const addedId = (event.requestBody as Record<string, unknown> | null | undefined)?.id;

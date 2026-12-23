@@ -1,0 +1,332 @@
+import type { ExtractedProductCandidate } from '../schema.ts';
+import { doesVariantLabelMatch } from './adapters.ts';
+import { isCartPagePath, isRemoveControl } from './domHeuristics.ts';
+import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
+import { resolveUrl } from './logo.ts';
+
+/**
+ * Reads the bag the way the shopper sees it: the rows on a store's cart page or slide-out bag. This is what keeps
+ * OneBag in step on stores whose own requests can't be understood.
+ */
+export interface CartRow {
+  title: string;
+  productUrl: string | null;
+  variantLabel: string | null;
+  /** Null when the row doesn't show a readable quantity. */
+  quantity: number | null;
+  /** Price of one unit, or null when the row only shows an amount for several. */
+  priceMinor: number | null;
+  currency: string | null;
+  imageUrl: string | null;
+  /** Everything written in the row, to tell which of several sizes it is when the size isn't labelled. */
+  text: string;
+}
+
+const QTY_WORD = '(?:qty|quantity|quantité|quantità|cantidad|quantidade|anzahl|menge|aantal|antal|ilość|adet|jumlah|数量|數量|수량)';
+const QTY_NAME_RE = new RegExp(`${QTY_WORD}|^updates\\b`, 'i');
+const QTY_TEXT_RE = new RegExp(`${QTY_WORD}\\s*[:.\\-]?\\s*(\\d{1,2})(?!\\d)`, 'i');
+const QTY_ONLY_RE = new RegExp(`^${QTY_WORD}\\s*[:.\\-]?\\s*\\d{1,2}$`, 'i');
+const MINUS_RE = /\b(?:decrease|decrement|minus|reduce|less|subtract)\b|(?:^|[-_])(?:minus|decrease|decrement)(?:[-_]|$)/i;
+const SAVED_ROW_RE = /\bmove\s+(?:back\s+)?to\s+(?:my\s+)?(?:bag|cart|basket)\b|\badd\s+to\s+(?:bag|cart|basket)\b/i;
+const SUMMARY_RE = /\b(?:sub\s?total|order\s+(?:summary|total)|grand\s+total|proceed\s+to\s+checkout)\b/i;
+const ACTION_TEXT_RE =
+  /^(?:edit|remove|delete|update|change|save(?:\s+for\s+later)?|move\s+to\b.*|add\s+to\b.*|view\b.*|see\b.*|share|details?|compare\b.*|×|x|\+|-|−|qty.*|size\s+guide.*|in\s+stock.*|free\s.*)$/i;
+const SIZE_LABEL_RE = /^(?:size|colou?r|shade|variant|option|style|taille|größe|farbe|talla|taglia|maat)\s*[:\-–]?\s+?(\S.{0,38})$/i;
+const BARE_SIZE_RE = /^(?:x{0,3}s|m|x{0,4}l|\d{1,2}xl|free\s?size|one\s?size|(?:uk|us|eu)\s?\d{1,2}(?:\.5)?|\d{1,4}\s?(?:ml|g|gm|oz))$/i;
+const ASIDE_SEL =
+  '[class*="recommend" i], [class*="upsell" i], [class*="related" i], [class*="recently" i], [class*="wishlist" i], [class*="saved" i], [id*="saved" i], [class*="cross-sell" i]';
+
+const TITLE_SEL = '[class*="title" i], [class*="name" i], [data-testid*="title" i], [data-testid*="name" i], h2, h3, h4, h5';
+
+const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
+
+/** Text with a space between elements: "Linen Shirt" and "Remove" next to each other are not "Linen ShirtRemove". */
+function spacedText(el: Element): string {
+  const walker = el.ownerDocument.createTreeWalker(el, 4 /* text nodes */);
+  const parts: string[] = [];
+  while (walker.nextNode()) {
+    if (!/^(?:SCRIPT|STYLE|OPTION)$/.test(walker.currentNode.parentElement?.tagName ?? '')) parts.push(walker.currentNode.textContent ?? '');
+  }
+  return clean(parts.join(' '));
+}
+
+/** Themes ship the phone and desktop version of a row side by side and hide one of them. */
+function isShown(el: Element): boolean {
+  const check = (el as Element & { checkVisibility?: (o?: object) => boolean }).checkVisibility;
+  return typeof check === 'function' ? check.call(el) : !el.closest('[hidden], [aria-hidden="true"]');
+}
+
+const namesOf = (el: Element): string =>
+  [el.getAttribute('aria-label'), el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('data-testid'), el.id, typeof el.className === 'string' ? el.className : '']
+    .filter(Boolean)
+    .join(' ');
+
+type MarkerKind = 'field' | 'minus' | 'remove';
+
+function markerKind(el: Element): MarkerKind | null {
+  const tag = el.tagName.toLowerCase();
+  // "Qty: 2", which opens a list of numbers when pressed
+  if (/^(?:div|span|p|button)$/.test(tag) && el.childElementCount <= 2 && (el.textContent ?? '').length <= 24 && QTY_ONLY_RE.test(clean(el.textContent))) return 'field';
+  if (tag === 'select') {
+    const options = Array.from((el as HTMLSelectElement).options, (o) => clean(o.textContent));
+    const counting = options.length > 0 && options.every((o, i) => !o || new RegExp(`^${i}$|^${i + 1}$|^\\d{1,2}\\+?$|remove|delete`, 'i').test(o)) && /^[01]?$|remove|delete/i.test(options[0]!);
+    return counting || QTY_NAME_RE.test(namesOf(el)) ? 'field' : null;
+  }
+  if (tag === 'input') {
+    const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+    if (/^(?:text|number|tel)$/.test(type)) {
+      return (type === 'number' || QTY_NAME_RE.test(namesOf(el))) && /^\d{0,3}$/.test((el as HTMLInputElement).value.trim()) ? 'field' : null;
+    }
+    if (type === 'hidden' || type === 'checkbox' || type === 'radio') return null;
+  }
+  if (isRemoveControl(el)) return 'remove';
+  if (/^[-−–]$/.test(clean(el.textContent)) || (MINUS_RE.test(namesOf(el)) && clean(el.textContent).length <= 24)) return 'minus';
+  return null;
+}
+
+/** Number shown next to a − button. */
+function stepperNumber(minus: Element, row: Element): number | null {
+  let cur: Element | null = minus.parentElement;
+  for (let i = 0; i < 4 && cur && row.contains(cur); i += 1, cur = cur.parentElement) {
+    for (const leaf of Array.from(cur.querySelectorAll('*'))) {
+      if (leaf.childElementCount === 0 && !leaf.closest('option') && /^\d{1,2}$/.test(clean(leaf.textContent))) return Number(clean(leaf.textContent));
+    }
+    const own = clean(Array.from(cur.childNodes, (n) => (n.nodeType === 3 ? n.textContent : ' ')).join(' '));
+    if (/^\d{1,2}$/.test(own)) return Number(own);
+  }
+  return null;
+}
+
+/** On pages with an "Update bag" button, a typed number means nothing until that button is pressed. */
+function waitsForUpdate(field: HTMLInputElement): boolean {
+  return Array.from(field.form?.querySelectorAll('button, input[type="submit"]') ?? []).some((b) =>
+    /\b(?:update|refresh|recalculate|aktualisieren|actualiser|actualizar|aggiorna)\b/i.test(`${b.textContent ?? ''} ${b.getAttribute('value') ?? ''} ${b.getAttribute('name') ?? ''}`),
+  );
+}
+
+function readQuantity(row: Element, markers: Array<{ el: Element; kind: MarkerKind }>): number | null {
+  const toCount = (raw: string | null | undefined): number | null => (/^\d{1,3}$/.test(clean(raw)) ? Number(clean(raw)) : null);
+  const inside = markers.filter((m) => row.contains(m.el));
+  const field = inside.find((m) => m.kind === 'field')?.el;
+  if (field) {
+    if (field.tagName.toLowerCase() === 'select') {
+      const select = field as HTMLSelectElement;
+      return toCount(select.selectedOptions[0]?.textContent) ?? toCount(select.value);
+    }
+    if (field.tagName.toLowerCase() !== 'input') return toCount(clean(field.textContent).match(QTY_TEXT_RE)?.[1]);
+    const input = field as HTMLInputElement;
+    return toCount(waitsForUpdate(input) ? input.defaultValue : input.value);
+  }
+  const minus = inside.find((m) => m.kind === 'minus')?.el;
+  const holder = row.matches('[data-quantity], [data-qty]') ? row : row.querySelector('[data-quantity], [data-qty]');
+  return (
+    (minus ? stepperNumber(minus, row) : null) ??
+    toCount(holder?.getAttribute('data-quantity') ?? holder?.getAttribute('data-qty')) ??
+    toCount(spacedText(row).match(QTY_TEXT_RE)?.[1]) ??
+    toCount(spacedText(row).match(/(?:^|\s)[x×]\s?(\d{1,2})(?!\S)/i)?.[1])
+  );
+}
+
+function productLinks(row: Element): HTMLAnchorElement[] {
+  return Array.from(row.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((a) => {
+    const href = a.getAttribute('href') ?? '';
+    return href.length > 1 && !/^(?:#|javascript:|mailto:|tel:)/i.test(href) && !/remove|delete|wishlist|cart\/change|\/cart\b|\/bag\b|[?&]action=/i.test(href);
+  });
+}
+
+function readTitle(row: Element): string | null {
+  const usable = (raw: string | null | undefined) => {
+    const text = clean(raw);
+    return text.length >= 3 && text.length <= 200 && !ACTION_TEXT_RE.test(text) && /\p{L}{2}/u.test(text) && !/^(?:₹|rs\.?|\$|€|£)\s?\d/i.test(text) ? text : null;
+  };
+  const links = productLinks(row);
+  const named = Array.from(row.querySelectorAll(TITLE_SEL)).filter((el) => !el.closest('label, select, button'));
+  for (const el of named) {
+    // A cell called "product-name" often holds the size as well: the link or innermost name is the name itself
+    if (named.some((inner) => inner !== el && el.contains(inner) && usable(inner.textContent))) continue;
+    const link = links.find((a) => el.contains(a) && usable(a.textContent));
+    const text = usable((link ?? el).textContent);
+    if (text && !SIZE_LABEL_RE.test(text)) return text;
+  }
+  for (const a of links) {
+    const text = usable(a.textContent);
+    if (text) return text;
+  }
+  for (const img of Array.from(row.querySelectorAll('img[alt]'))) {
+    const text = usable(img.getAttribute('alt'));
+    if (text) return text;
+  }
+  return null;
+}
+
+function readVariant(row: Element, title: string): string | null {
+  const found: string[] = [];
+  const push = (raw: string | null | undefined) => {
+    const text = clean(raw).replace(/^(?:size|colou?r|shade|variant|option)\s*[:\-–]?\s+/i, '').replace(/[,;|]$/, '');
+    if (text && text.length <= 40 && text.toLowerCase() !== title.toLowerCase() && !found.some((f) => f.toLowerCase() === text.toLowerCase())) found.push(text);
+  };
+  for (const dd of Array.from(row.querySelectorAll('dl dd'))) {
+    const label = clean(dd.previousElementSibling?.textContent);
+    if (!label || !/price|total|qty|quantity|sku|delivery|seller|sold/i.test(label)) push(dd.textContent);
+  }
+  if (found.length === 0) {
+    for (const el of Array.from(row.querySelectorAll('*'))) {
+      if (el.closest('select, option, button, script, style, svg') || isRowNoise(el)) continue;
+      const text = clean(el.textContent);
+      if (!text || text.length > 60) continue;
+      const labelled = text.match(SIZE_LABEL_RE);
+      if (labelled && !/guide|chart/i.test(text)) push(labelled[1]);
+      else if (el.childElementCount === 0 && BARE_SIZE_RE.test(text)) push(text);
+    }
+  }
+  if (found.length === 0) {
+    const el = row.querySelector('[class*="variant" i], [class*="variation" i], [class*="option" i]');
+    if (el && !el.querySelector('button, input, select, a')) push(el.textContent);
+  }
+  // An outer "Size: M Colour: Red" repeats what its parts already said
+  const parts = found.filter((f) => !found.some((g) => g !== f && f.toLowerCase().includes(g.toLowerCase()) && f.length > g.length + 3));
+  return parts.length > 0 ? parts.slice(0, 3).join(' / ') : null;
+}
+
+const isRowNoise = (el: Element): boolean => /price|total|amount|qty|quantity|delivery|seller/i.test(typeof el.className === 'string' ? el.className : '');
+
+function readUnitPrice(row: Element, quantity: number | null, fallbackCurrency: string): { priceMinor: number; currency: string } | null {
+  const prices: Array<{ priceMinor: number; currency: string }> = [];
+  for (const el of Array.from(row.querySelectorAll('*'))) {
+    if (el.childElementCount > 1 || el.closest('del, s, strike, option, [class*="strike" i], [class*="compare" i], [class*="mrp" i], [class*="original" i]')) continue;
+    const text = clean(el.textContent);
+    if (text.length > 24 || !/\d/.test(text) || !/₹|\bRs\.?|\$|€|£|¥|\bAED\b|\bINR\b/i.test(text) || /save|off|%/i.test(text)) continue;
+    const parsed = parsePrice(text, null, fallbackCurrency);
+    if (parsed) prices.push(parsed);
+  }
+  if (prices.length === 0) return null;
+  const lowest = prices.reduce((a, b) => (b.priceMinor < a.priceMinor ? b : a));
+  // With several units a lone amount may be for all of them
+  return quantity === 1 || prices.some((p) => p.priceMinor > lowest.priceMinor) ? lowest : null;
+}
+
+/** Everything that could be showing the bag right now: the cart page itself, or slide-out bags on any other page. */
+export function findCartAreas(doc: Document, pathname: string, evenEmpty = false): Element[] {
+  if (isCartPagePath(pathname)) {
+    const page = doc.querySelector('main, [role="main"]') ?? doc.body;
+    // Some stores keep the list outside <main>
+    return page ? [page.querySelector('button, input, a') ? page : doc.body] : [];
+  }
+  const areas = Array.from(
+    doc.querySelectorAll(
+      '[role="dialog"], dialog, [class*="cart" i], [class*="basket" i], [class*="drawer" i], [class*="bag" i], [id*="cart" i], [id*="bag" i]',
+    ),
+  ).filter((el) => el !== doc.body && isShown(el) && (evenEmpty || el.querySelector('button, input, select, a')));
+  // Only the outermost of nested matches
+  return areas.filter((el) => !areas.some((other) => other !== el && other.contains(el))).slice(0, 6);
+}
+
+export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
+  const page = new URL(pageUrl);
+  const fallbackCurrency = inferCurrencyFromOrigin(page.origin);
+  const rows: CartRow[] = [];
+  for (const area of findCartAreas(doc, page.pathname)) {
+    const markers = Array.from(
+      area.querySelectorAll('button, a, input, select, div, span, p, [role="button"], [class*="remove" i], [class*="delete" i], [class*="trash" i], [class*="minus" i], [class*="decre" i]'),
+    ).flatMap((el) => {
+      if (/^(?:DIV|SPAN|P)$/.test(el.tagName) && (el.textContent ?? '').length > 60) return [];
+      const kind = markerKind(el);
+      return kind && isShown(el) && !el.closest(`footer, nav, ${ASIDE_SEL}`) ? [{ el, kind }] : [];
+    });
+    // An icon inside its own button is one control, not two
+    const single = markers.filter((m) => !markers.some((o) => o !== m && o.kind === m.kind && o.el.contains(m.el)));
+    const crowded = (el: Element) => (['field', 'minus', 'remove'] as const).some((k) => single.filter((m) => m.kind === k && el.contains(m.el)).length > 1);
+
+    const found: Element[] = [];
+    for (const { el } of single) {
+      if (found.some((r) => r.contains(el))) continue;
+      let row: Element | null = null;
+      for (let cur = el.parentElement; cur && cur !== area && !crowded(cur); cur = cur.parentElement) {
+        if (!readTitle(cur)) continue;
+        row = cur;
+        // The name and the quantity often sit in neighbouring columns
+        for (let up: Element | null = cur, i = 0; up && up !== area && i < 5 && !crowded(up) && !SUMMARY_RE.test(spacedText(up)); up = up.parentElement, i += 1) {
+          if (single.some((m) => m.kind !== 'remove' && up!.contains(m.el)) || readQuantity(up, single) !== null) {
+            row = up;
+            break;
+          }
+        }
+        break;
+      }
+      if (row && !isOfferedRow(row)) found.push(row);
+    }
+    for (const el of found.filter((r) => !found.some((o) => o !== r && o.contains(r)))) {
+      const title = readTitle(el)!;
+      const quantity = readQuantity(el, single);
+      const price = readUnitPrice(el, quantity, fallbackCurrency);
+      const href = productLinks(el)[0]?.getAttribute('href');
+      const img = el.querySelector('img');
+      const src = img?.currentSrc || img?.getAttribute('src') || img?.getAttribute('data-src');
+      rows.push({
+        title,
+        productUrl: href ? resolveUrl(href, page.href) : null,
+        variantLabel: readVariant(el, title),
+        quantity,
+        priceMinor: price?.priceMinor ?? null,
+        currency: price?.currency ?? null,
+        imageUrl: src && !src.startsWith('data:') ? resolveUrl(src, page.href) : null,
+        text: spacedText(el).slice(0, 300),
+      });
+    }
+  }
+  return rows;
+}
+
+/** Not in the bag but offered next to it: the saved-for-later list, suggestions. */
+function isOfferedRow(row: Element): boolean {
+  return SAVED_ROW_RE.test(spacedText(row)) || Array.from(row.querySelectorAll('input[value]')).some((i) => SAVED_ROW_RE.test(i.getAttribute('value') ?? ''));
+}
+
+const sameRow = (a: CartRow, b: CartRow): boolean =>
+  a.title.toLowerCase() === b.title.toLowerCase() &&
+  (a.variantLabel === b.variantLabel || (Boolean(a.variantLabel) && doesVariantLabelMatch(a.variantLabel, b.variantLabel)));
+
+export interface CartRowChanges {
+  removed: CartRow[];
+  changed: CartRow[];
+}
+
+/** What the shopper changed between two looks at the same bag. */
+export function compareCartRows(before: CartRow[], after: CartRow[]): CartRowChanges {
+  const left = [...after];
+  const removed: CartRow[] = [];
+  const changed: CartRow[] = [];
+  for (const row of before) {
+    const i = left.findIndex((r) => sameRow(row, r));
+    if (i < 0) {
+      removed.push(row);
+      continue;
+    }
+    const [now] = left.splice(i, 1);
+    if (now!.quantity !== null && now!.quantity !== row.quantity) (now!.quantity === 0 ? removed : changed).push(now!);
+  }
+  return { removed, changed };
+}
+
+/** Rows as cart lines, leaving out any whose quantity can't be read. */
+export function cartRowsToLines(rows: CartRow[], origin: string): ExtractedProductCandidate[] {
+  return rows.flatMap((r) =>
+    r.quantity
+      ? [
+          {
+            origin,
+            productUrl: r.productUrl ?? '',
+            title: r.title,
+            variantLabel: r.variantLabel,
+            priceMinor: r.priceMinor,
+            currency: r.currency,
+            imageUrl: r.imageUrl,
+            quantity: r.quantity,
+            quantityIsTotal: true,
+            source: 'dom' as const,
+            confidence: 0.6,
+          },
+        ]
+      : [],
+  );
+}

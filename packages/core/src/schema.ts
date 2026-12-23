@@ -160,6 +160,8 @@ export interface StoreRecord {
   ignored?: boolean;
   /** Last order-confirmation page already applied, so reopening it never re-marks newer items as bought. */
   lastOrderKey?: string | null;
+  /** Lines the shopper took out of OneBag while this store's cart still had them, so the cart can't bring them back. */
+  dismissed?: string[];
   updatedAt: number;
 }
 

@@ -15,12 +15,14 @@ import {
   isListingLikeUrl,
   isPlausiblePriceUpdate,
   makeId,
+  mergeCandidates,
   parseFabric,
   parseUnitSize,
   pickMonogramColor,
   safeHttpUrl,
   sanitizeImportedItem,
   sanitizeImportedStore,
+  sharesProductNumber,
   splitVariantTitleSuffix,
   variantLabelsOverlap,
   type CaptureLogEntry,
@@ -161,6 +163,8 @@ function activeStoreItems(origin: string): Promise<CartItemRecord[]> {
 }
 
 interface CartEntry {
+  /** The line as the store described it, for adding it to the bag. */
+  source: ExtractedProductCandidate;
   sku: string;
   groupKey: string;
   baseTitle: string;
@@ -192,6 +196,51 @@ const lineKey = (groupKey: string, label: string): string => `${groupKey}|${norm
 
 const sameVariant = (a: string, b: string): boolean =>
   a === norm(STANDARD) || b === norm(STANDARD) ? a === b : doesVariantLabelMatch(a, b) || doesVariantLabelMatch(b, a);
+
+/** Two names for one product: the product page may leave the brand out where the cart puts it in front. */
+function sameTitle(a: string, b: string, brand?: string | null): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const prefix = brand ? `${norm(brand)} ` : '';
+  const plain = (t: string) => (prefix && t.startsWith(prefix) ? t.slice(prefix.length) : t);
+  return plain(a) === plain(b);
+}
+
+const baseTitleOf = (item: Pick<CartItemRecord, 'title' | 'variantLabel'>): string => norm(splitVariantTitleSuffix(item.title, item.variantLabel).baseTitle);
+
+const MAX_DISMISSED = 200;
+
+/** How a line is remembered once the shopper took it out of OneBag: by product link and by name, plus its size. */
+function dismissKeys(item: CartItemRecord, label: string): string[] {
+  return [`g:${groupKeyOf(item)}|${norm(label)}`, `t:${baseTitleOf(item)}|${norm(label)}`];
+}
+
+function isDismissedEntry(key: string, entry: Pick<CartEntry, 'groupKey' | 'baseTitle' | 'variantLabel'>): boolean {
+  const cut = key.lastIndexOf('|');
+  const product = key.slice(0, cut);
+  if (product !== `g:${entry.groupKey}` && product !== `t:${entry.baseTitle}`) return false;
+  // A cart that doesn't name the size could mean any of them
+  return entry.variantLabel === norm(STANDARD) || sameVariant(key.slice(cut + 1), entry.variantLabel);
+}
+
+/** Has to run in a transaction that includes the stores table. */
+async function updateDismissed(origin: string, change: (current: string[]) => string[]): Promise<void> {
+  const store = await db.stores.get(origin);
+  if (!store) return;
+  const current = store.dismissed ?? [];
+  const next = Array.from(new Set(change(current))).slice(-MAX_DISMISSED);
+  if (next.length !== current.length || next.some((k, i) => k !== current[i])) await db.stores.update(origin, { dismissed: next });
+}
+
+/** The shopper decided about these lines inside OneBag: `gone` when they took them out, otherwise they are back. */
+async function noteDecision(items: CartItemRecord[], gone: boolean, which: (label: string) => boolean = () => true): Promise<void> {
+  for (const item of items) {
+    const keys = linesOf(item)
+      .filter((v) => which(v.label))
+      .flatMap((v) => dismissKeys(item, v.label));
+    if (keys.length > 0) await updateDismissed(item.origin, (current) => (gone ? [...current, ...keys] : current.filter((k) => !keys.includes(k))));
+  }
+}
 
 async function announceChange(): Promise<void> {
   notifySync();
@@ -240,6 +289,13 @@ async function upsertInTransaction(
     throw new Error('Store is paused by user.');
   }
 
+  const undismissed = (dismissed: string[] | undefined): string[] | undefined => {
+    if (!dismissed?.length || !payload.inStoreCart) return dismissed;
+    const split = splitVariantTitleSuffix(c.title?.trim() || '', c.variantLabel);
+    const entry = { groupKey: buildProductGroupKey(origin, c.productUrl, split.baseTitle), baseTitle: norm(split.baseTitle), variantLabel: norm(split.extractedVariant || STANDARD) };
+    return dismissed.filter((k) => !isDismissedEntry(k, entry));
+  };
+
   const displayName = payload.storeName?.trim() || existingStore?.displayName || domainToDisplayName(origin);
   await db.stores.put({
     ...existingStore,
@@ -250,6 +306,7 @@ async function upsertInTransaction(
     platform: payload.platform || existingStore?.platform || 'custom',
     syncMode: (payload.platform || existingStore?.platform) === 'shopify' ? 'live-api' : 'capture-only',
     cartUrl: safeHttpUrl(payload.cartUrl) ?? safeHttpUrl(existingStore?.cartUrl) ?? safeHttpUrl(`${origin}/cart`),
+    dismissed: undismissed(existingStore?.dismissed),
     updatedAt: now,
   });
 
@@ -450,7 +507,7 @@ export async function undoCapturedItem(
   merged = false,
   previousQty?: number,
 ): Promise<void> {
-  await db.transaction('rw', db.items, async () => {
+  await db.transaction('rw', db.items, db.stores, async () => {
     const item = await db.items.get(itemId);
     if (!item) return;
     const now = Date.now();
@@ -464,10 +521,12 @@ export async function undoCapturedItem(
         const price = undo.previousPriceMinor && undo.previousPriceMinor > 0 ? Math.round(undo.previousPriceMinor) : v.priceMinor;
         return [{ ...v, quantity: Math.min(99, Math.round(restoreQty)), priceMinor: price }];
       });
+      if (restoreQty <= 0) await noteDecision([item], true, (label) => norm(label) === key);
       await db.items.update(itemId, lines.length > 0 ? { ...fieldsFromLines(lines), updatedAt: now } : { deletedAt: now, updatedAt: now });
     } else if (merged && typeof previousQty === 'number' && previousQty >= 1) {
       await setSingleLineQty(item, previousQty);
     } else {
+      await noteDecision([item], true);
       await db.items.update(itemId, { deletedAt: now, updatedAt: now });
     }
   });
@@ -492,12 +551,13 @@ export async function updateItemQty(itemId: string, nextQty: number): Promise<vo
 
 /** Update or remove one specific size/variant inside a multi-size product card. */
 export async function updateItemVariantQty(itemId: string, variantLabel: string, nextQty: number): Promise<void> {
-  await db.transaction('rw', db.items, async () => {
+  await db.transaction('rw', db.items, db.stores, async () => {
     const item = await db.items.get(itemId);
     if (!item) return;
     const lines = linesOf(item);
     const idx = lines.findIndex((v) => norm(v.label) === norm(variantLabel));
     if (idx < 0) return;
+    if (nextQty <= 0) await noteDecision([item], true, (label) => norm(label) === norm(variantLabel));
     if (nextQty <= 0) lines.splice(idx, 1);
     else lines[idx] = { ...lines[idx]!, quantity: Math.min(99, Math.round(nextQty)) };
     const now = Date.now();
@@ -581,24 +641,37 @@ function detachFromStoreCart(item: CartItemRecord): CartItemRecord {
 
 /** Move items between bag, saved and bought, or bring removed ones back. */
 export async function setItemsStatus(ids: string[], status: CartItemRecord['status']): Promise<void> {
-  await db.items
-    .where('id')
-    .anyOf(ids)
-    .modify((item, ref) => {
-      ref.value = { ...detachFromStoreCart(item), status, deletedAt: null, updatedAt: Date.now() };
-    });
+  await db.transaction('rw', db.items, db.stores, async () => {
+    const items = (await db.items.bulkGet(ids)).filter((i): i is CartItemRecord => Boolean(i));
+    await noteDecision(items, status !== 'in_bag');
+    await db.items.bulkPut(items.map((item) => ({ ...detachFromStoreCart(item), status, deletedAt: null, updatedAt: Date.now() })));
+  });
   await announceChange();
 }
 
 export async function softDeleteItems(ids: string[]): Promise<void> {
   const now = Date.now();
-  await db.items.where('id').anyOf(ids).modify({ deletedAt: now, updatedAt: now });
+  await db.transaction('rw', db.items, db.stores, async () => {
+    const items = (await db.items.bulkGet(ids)).filter((i): i is CartItemRecord => Boolean(i));
+    await noteDecision(items, true);
+    await db.items.bulkPut(items.map((item) => ({ ...item, deletedAt: now, updatedAt: now })));
+  });
   await announceChange();
 }
 
+/** Undo: put `records` back as they were, and take away cards the undone change had created. */
 export async function restoreItemRecords(records: CartItemRecord[], createdIds: string[] = []): Promise<void> {
   const clean = records.filter((r) => Boolean(r && typeof r.id === 'string'));
-  await db.transaction('rw', db.items, async () => {
+  await db.transaction('rw', db.items, db.stores, async () => {
+    // What is in the bag now but not in the records was picked up from the store's cart: don't pick it up again
+    for (const record of clean) {
+      const now = await db.items.get(record.id);
+      const before = new Set(linesOf(record).map((v) => norm(v.label)));
+      if (now) await noteDecision([now], true, (label) => !before.has(norm(label)));
+    }
+    const created = (await db.items.bulkGet(createdIds)).filter((i): i is CartItemRecord => i?.status === 'in_bag');
+    await noteDecision(created, true);
+    await noteDecision(clean.filter((r) => r.status === 'in_bag' && !r.deletedAt), false);
     if (clean.length > 0) await db.items.bulkPut(clean.map(detachFromStoreCart));
     if (createdIds.length > 0) await db.items.bulkDelete(createdIds);
   });
@@ -652,6 +725,9 @@ export interface SyncChangeResult {
   changedCount: number;
   removedItems: number;
   updatedQty: number;
+  addedItems?: number;
+  /** Items picked up from the store's cart, whose photos still have to be saved. */
+  addedRecords?: CartItemRecord[];
   restoreRecords: CartItemRecord[];
   /** Cards this change split off; Undo has to take them away again. */
   createdIds?: string[];
@@ -659,6 +735,10 @@ export interface SyncChangeResult {
 }
 
 const NO_CHANGE: SyncChangeResult = { changedCount: 0, removedItems: 0, updatedQty: 0, restoreRecords: [], summary: null };
+
+function onlyOne<T>(list: T[]): T | undefined {
+  return list.length === 1 ? list[0] : undefined;
+}
 
 function plural(n: number): string {
   return `${n} item${n === 1 ? '' : 's'}`;
@@ -669,6 +749,8 @@ interface CartTarget {
   title?: string | null;
   productUrl?: string | null;
   variantLabel?: string | null;
+  /** Everything written in the store's cart row, for rows that don't label the size. */
+  text?: string | null;
 }
 
 /** Index of the size/variant line a store-cart change refers to, or null when it isn't this item (or is ambiguous). */
@@ -684,13 +766,13 @@ function findTargetLine(item: CartItemRecord, target: CartTarget): number | null
 
   // 2. Same product page (URL ignoring ?variant=) or exact normalized base title
   // (avoids colliding "Classic Hoodie" against "Classic Hoodie Zip")
-  const itemBase = norm(splitVariantTitleSuffix(item.title, item.variantLabel).baseTitle);
+  const itemBase = baseTitleOf(item);
   const tBase = target.title ? norm(splitVariantTitleSuffix(target.title, target.variantLabel).baseTitle) : '';
   const sameUrl =
     Boolean(target.productUrl) &&
     !isListingLikeUrl(target.productUrl!) &&
-    buildProductGroupKey(item.origin, target.productUrl!) === groupKeyOf(item);
-  if (!sameUrl && !(tBase && tBase === itemBase)) return null;
+    (buildProductGroupKey(item.origin, target.productUrl!) === groupKeyOf(item) || sharesProductNumber(item.productUrl, target.productUrl!));
+  if (!sameUrl && !sameTitle(tBase, itemBase, item.brand)) return null;
 
   if (norm(target.variantLabel)) {
     const byLabel = lines.findIndex(
@@ -701,8 +783,11 @@ function findTargetLine(item: CartItemRecord, target: CartTarget): number | null
     const only = lines.length === 1 ? lines[0]! : null;
     return only && (only.label === STANDARD || variantLabelsOverlap(only.label, target.variantLabel)) ? 0 : null;
   }
-  // Never guess which size was meant when several are on the card
-  return lines.length === 1 ? 0 : null;
+  if (lines.length === 1) return 0;
+  // Never guess which size was meant when several are on the card, unless the row names exactly one of them
+  const words = ` ${norm(target.text).replace(/[^\p{L}\p{N}.]+/gu, ' ')} `;
+  const named = lines.flatMap((v, i) => (words.includes(` ${norm(v.label).replace(/[^\p{L}\p{N}.]+/gu, ' ').trim()} `) ? [i] : []));
+  return named.length === 1 ? named[0]! : null;
 }
 
 /**
@@ -716,10 +801,23 @@ export async function reconcileStoreCartSnapshot(
   origin: string,
   snapshotItems: ExtractedProductCandidate[],
   expectedTotalCount?: number,
-  options: { allowRemovals?: boolean; sentAt?: number } = {},
+  options: {
+    allowRemovals?: boolean;
+    sentAt?: number;
+    /** The list may leave things out: use what it names, and conclude nothing from what it doesn't. */
+    partial?: boolean;
+    /** Also put cart lines into the bag that OneBag hasn't got yet. */
+    addMissing?: boolean;
+    /** What the product page said about the item just added: the cart itself knows less about it. */
+    details?: ExtractedProductCandidate | null;
+    storeName?: string | null;
+    platform?: PlatformKind;
+    cartUrl?: string | null;
+  } = {},
 ): Promise<SyncChangeResult> {
   if (!isAuthoritativeFullSnapshot(snapshotItems, expectedTotalCount)) return NO_CHANGE;
-  const allowRemovals = options.allowRemovals ?? true;
+  const partial = options.partial ?? false;
+  const allowRemovals = !partial && (options.allowRemovals ?? true);
   const askedAt = options.sentAt ?? Date.now();
   const state = cartState(origin);
 
@@ -727,14 +825,17 @@ export async function reconcileStoreCartSnapshot(
   const snapEntries: CartEntry[] = [];
   for (const s of snapshotItems) {
     const split = splitVariantTitleSuffix(s.title ?? '', s.variantLabel);
-    const entry = {
+    // A cart page or an unknown store's answer may quote a line total or whole cents: fine for a new item, not for updates
+    const exactPrice = s.confidence >= 0.9;
+    const entry: CartEntry = {
+      source: s,
       sku: norm(s.sku),
       groupKey: buildProductGroupKey(origin, s.productUrl, split.baseTitle),
       baseTitle: norm(split.baseTitle),
       variantLabel: norm(split.extractedVariant || STANDARD),
       quantity: Math.max(0, Math.round(s.quantity ?? 1)),
-      priceMinor: s.priceMinor && Number.isFinite(s.priceMinor) && s.priceMinor > 0 ? Math.round(s.priceMinor) : 0,
-      currency: s.currency?.trim().toUpperCase() || null,
+      priceMinor: exactPrice && s.priceMinor && Number.isFinite(s.priceMinor) && s.priceMinor > 0 ? Math.round(s.priceMinor) : 0,
+      currency: (exactPrice && s.currency?.trim().toUpperCase()) || null,
     };
     const same = snapEntries.find(
       (e) => e.sku === entry.sku && e.groupKey === entry.groupKey && e.baseTitle === entry.baseTitle && e.variantLabel === entry.variantLabel,
@@ -743,7 +844,7 @@ export async function reconcileStoreCartSnapshot(
     else snapEntries.push(entry);
   }
   if (state.askedAt > askedAt) {
-    if (state.askedAt - askedAt < TOO_CLOSE_MS) {
+    if (!partial && state.askedAt - askedAt < TOO_CLOSE_MS) {
       const listed = new Set(snapEntries.map((e) => lineKey(e.groupKey, e.variantLabel)));
       for (const e of state.entries) {
         const key = lineKey(e.groupKey, e.variantLabel);
@@ -752,10 +853,12 @@ export async function reconcileStoreCartSnapshot(
     }
     return NO_CHANGE;
   }
-  state.askedAt = askedAt;
-  state.entries = snapEntries;
+  if (!partial) {
+    state.askedAt = askedAt;
+    state.entries = snapEntries;
+  }
 
-  const result = await db.transaction('rw', db.items, db.logs, async (): Promise<SyncChangeResult> => {
+  const result = await db.transaction('rw', db.items, db.stores, db.settings, db.logs, async (): Promise<SyncChangeResult> => {
     const active = await activeStoreItems(origin);
     const now = Date.now();
     const restoreRecords: CartItemRecord[] = [];
@@ -763,13 +866,15 @@ export async function reconcileStoreCartSnapshot(
     let removedItems = 0;
     let updatedQty = 0;
     const used = new Set<number>();
+    const isProduct = (item: CartItemRecord, s: CartEntry) =>
+      s.groupKey === groupKeyOf(item) || sameTitle(s.baseTitle, baseTitleOf(item), item.brand) || sharesProductNumber(item.productUrl, s.source.productUrl);
+    /** Bag lines the cart didn't mention, or not in a way that could be told apart. */
+    const unmatched: CartItemRecord[] = [];
 
     for (const item of active) {
       const itemGroup = groupKeyOf(item);
-      const itemBase = norm(splitVariantTitleSuffix(item.title, item.variantLabel).baseTitle);
       let lines = linesOf(item);
-      const sameProduct = (s: (typeof snapEntries)[number]) =>
-        s.groupKey === itemGroup || Boolean(itemBase && s.baseTitle === itemBase);
+      const sameProduct = (s: CartEntry) => isProduct(item, s);
       const free = () => snapEntries.map((s, idx) => ({ s, idx })).filter(({ idx }) => !used.has(idx));
 
       // Lines the store has reported on since this snapshot was asked for keep what they have
@@ -791,10 +896,14 @@ export async function reconcileStoreCartSnapshot(
           // Pass 3: one side has no label, and there is only one line it could be
           (lines.length === 1 && open.filter(({ s }) => sameProduct(s)).length === 1
             ? open.find(({ s }) => sameProduct(s) && (label === standard || s.variantLabel === standard))
-            : undefined);
+            : undefined) ||
+          // Pass 4: the page and the cart call the same choice differently, but agree on part of it
+          onlyOne(open.filter(({ s }) => sameProduct(s) && variantLabelsOverlap(label, s.variantLabel)));
         if (hit) used.add(hit.idx);
         return hit ? hit.s : null;
       });
+
+      if (matches.some((m) => !m)) unmatched.push(item);
 
       // The store may now quote another currency (region switch): never put its numbers under the old currency
       const currency = matches.find((m) => m?.currency && m.priceMinor > 0)?.currency ?? item.currency;
@@ -812,7 +921,7 @@ export async function reconcileStoreCartSnapshot(
           kept.push(line);
           return;
         }
-        const wasUnsure = state.unsure.delete(key);
+        const wasUnsure = !partial && state.unsure.delete(key);
         if (!match || match.quantity <= 0) {
           if ((allowRemovals || wasUnsure) && wasInStoreCart(item, line)) {
             visibleChange = true;
@@ -851,22 +960,74 @@ export async function reconcileStoreCartSnapshot(
     }
 
     if (toPut.length > 0) await db.items.bulkPut(toPut);
-    if (restoreRecords.length === 0) return NO_CHANGE;
+
+    // Forget "taken out of OneBag" once the line has left the store's cart too: adding it again is a new decision
+    if (allowRemovals) await updateDismissed(origin, (keys) => keys.filter((k) => snapEntries.some((e) => isDismissedEntry(k, e))));
+
+    const added: CapturedItem[] = [];
+    if (options.addMissing) {
+      const store = await db.stores.get(origin);
+      for (const [idx, entry] of snapEntries.entries()) {
+        if (used.has(idx) || entry.quantity <= 0 || !entry.baseTitle || store?.ignored) continue;
+        if (store?.dismissed?.some((k) => isDismissedEntry(k, entry))) continue;
+        // Rows read off a page need a product link and a price to be trusted as something new
+        const { source } = entry;
+        if (source.source === 'dom' && (!source.productUrl || (!source.priceMinor && entry.quantity === 1))) continue;
+        // The same product is in the bag under a size that couldn't be matched up: that is this line, not another one
+        const twins = active.filter((i) => isProduct(i, entry));
+        if (twins.length > 0 && (entry.variantLabel === norm(STANDARD) || (!allowRemovals && twins.some((i) => unmatched.includes(i))))) continue;
+
+        const { details } = options;
+        const described =
+          details &&
+          (buildProductGroupKey(origin, details.productUrl) === entry.groupKey || sameTitle(norm(details.title), entry.baseTitle, details.brand)) &&
+          (!details.variantLabel || entry.variantLabel === norm(STANDARD) || variantLabelsOverlap(details.variantLabel, entry.variantLabel));
+        const candidate = (described && mergeCandidates([source, details])) || source;
+        const res = await upsertInTransaction({
+          candidate: { ...candidate, quantity: entry.quantity, quantityIsTotal: true },
+          storeName: options.storeName,
+          platform: options.platform,
+          cartUrl: options.cartUrl,
+          inStoreCart: true,
+          sentAt: askedAt,
+        });
+        if (res.item && res.changed) added.push(res);
+      }
+    }
+    const createdIds = added.filter((r) => !r.merged).map((r) => r.item.id);
+    for (const { previousItemSnapshot: before } of added) {
+      if (before && !createdIds.includes(before.id) && !restoreRecords.some((r) => r.id === before.id)) restoreRecords.push(before);
+    }
+
+    if (restoreRecords.length === 0 && createdIds.length === 0) return NO_CHANGE;
     await appendLog({
       origin,
       source: 'network',
       status: 'merged',
-      detail: `Cart synced: ${removedItems} removed, ${updatedQty} updated`,
+      detail: `Cart synced: ${added.length} added, ${removedItems} removed, ${updatedQty} updated`,
     });
 
     const storeName = domainToDisplayName(origin);
     const summary =
-      removedItems > 0 && updatedQty === 0
+      added.length > 0 && removedItems === 0 && updatedQty === 0
+        ? added.length === 1
+          ? `Added · ${added[0]!.item.title}`
+          : `Added ${plural(added.length)} from your ${storeName} bag`
+        : removedItems > 0 && updatedQty === 0
         ? snapshotItems.length === 0
           ? `Cleared ${plural(removedItems)} from ${storeName}`
           : `Removed ${plural(removedItems)} from OneBag`
         : `Synced ${storeName} cart`;
-    return { changedCount: restoreRecords.length, removedItems, updatedQty, restoreRecords, summary };
+    return {
+      changedCount: restoreRecords.length + createdIds.length,
+      removedItems,
+      updatedQty,
+      addedItems: added.length,
+      addedRecords: added.map((r) => r.item),
+      restoreRecords,
+      createdIds,
+      summary,
+    };
   });
   if (result.changedCount > 0) await announceChange();
   return result;
@@ -964,6 +1125,8 @@ export async function markStorePurchasedOnThankYou(origin: string, orderKey?: st
       const boughtLines = lines.filter(isBought);
       const others = lines.filter((v) => !isBought(v));
       if (boughtLines.length === 0) continue;
+      // The store's cart can still list the order for a moment
+      await noteDecision([item], true, (label) => boughtLines.some((v) => v.label === label));
       restoreRecords.push(structuredClone(item));
       if (others.length === 0) {
         toPut.push({ ...item, status: 'purchased', updatedAt: now });

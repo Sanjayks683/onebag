@@ -12,7 +12,8 @@ OneBag runs locally in your browser (Chrome/Edge **Manifest V3** Side Panel + fu
 ## Features
 
 - **Universal Auto-Capture** — 4-tier detection across Shopify, WooCommerce, BigCommerce, Magento, SFCC, Next.js/React SPAs, and marketplaces (JSON-LD `Product`/`ProductGroup`, OpenGraph, `world: "MAIN"` `fetch`/`XHR` interception incl. `Request` bodies, Shadow-DOM-safe clicks, and Quick-Add card scoping).
-- **Bidirectional Cart Sync** — Removing items, changing quantities, clearing the bag, or completing checkout (`/thank_you`) on supported stores syncs back to OneBag automatically (with batch **Undo** and guards against partial snapshots). Only items that were really in the store's cart are ever removed, and never because of a stale page (browser Back, cached cart).
+- **Stays in Step With the Store** — Add, remove, or change a quantity on the store's own site and your OneBag follows, whether the store updates quietly, reloads the page, uses a slide-out bag, or asks for a size first. It uses the best source each store offers: the store's own cart requests, its current cart (Shopify, WooCommerce, Magento, BigCommerce), or the bag as shown on the page. Opening the store's bag also picks up anything OneBag missed. Every change has an **Undo**.
+- **Never Loses Things by Accident** — Only items that were really in the store's cart are ever removed, never because of a stale page (browser Back, cached or expired cart), and what you take out of OneBag doesn't come back by itself.
 - **Price-Drop Notices** — Reopen a product you've added and OneBag notices if it got cheaper, right on the page and in your bag. No background checks, nothing leaves your browser.
 - **Notes, Fixes & Sharing** — Add a note ("gift for Mum"), correct a category or price, and share your bag as a simple list with links.
 - **History** — Bought items with what you spent, plus everything removed in the last 30 days, each one click away from going back in the bag.
@@ -70,6 +71,7 @@ Open `http://localhost:5173`.
 - **Optional hosts:** `world.openbeautyfacts.org`, `serpapi.com`, `google.serper.dev`, and local `127.0.0.1:1234` sit in `optional_host_permissions` and are never contacted unless you opt in.
 - **Safe exports:** exported JSON backups automatically strip any saved API keys.
 - **Sanitized network relay:** cookies, headers, and PII are stripped before leaving the page context.
+- **Only the store you're on:** to see what is in your cart, OneBag may ask that same store for it, exactly like the store's own pages do. Nobody else is contacted.
 
 ---
 
@@ -78,7 +80,6 @@ Open `http://localhost:5173`.
 OneBag is in active **v0.1** development and we'd love help with:
 
 - **Store compatibility** — test and improve extractors for your favorite local/indie D2C stores, WooCommerce, BigCommerce, Magento, and SFCC (see the [Store Compatibility issue template](.github/ISSUE_TEMPLATE/store_compatibility.yml)).
-- **On-demand "Verify carts" reconciliation** — cross-device cart checks when logged into the same store account on mobile and desktop.
 - **Live FX rates** — replace static default currency conversion rates with an optional cached open rate source.
 - **Cross-browser support** — Firefox and Safari Web Extension builds.
 - **Phase 2 mobile app** — React Native Share-Sheet companion with optional E2EE sync.

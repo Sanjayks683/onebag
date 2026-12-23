@@ -111,7 +111,12 @@ export function buildProductGroupKey(origin: string, productUrl: string, title?:
   try {
     const u = new URL(productUrl);
     // "/collections/sale/products/tee" and "/products/tee" are the same product
-    const cleanPath = u.pathname.replace(/\/collections\/[^/]+\/products\//i, '/products/').replace(/\/+$/, '') || '/';
+    const cleanPath =
+      u.pathname
+        .replace(/\/collections\/[^/]+\/products\//i, '/products/')
+        // Marketplace links put the product's name or a tracking part around its code
+        .replace(/^.*\/(?:dp|gp\/product|gp\/aw\/d)\/([a-z0-9]{10})(?:\/.*)?$/i, '/dp/$1')
+        .replace(/\/+$/, '') || '/';
     const query = identityQuery(u);
     const hashRoute = /^#!?\//.test(u.hash) ? u.hash.split('?')[0]!.toLowerCase() : '';
     return stableHash(
@@ -120,6 +125,24 @@ export function buildProductGroupKey(origin: string, productUrl: string, title?:
   } catch {
     return stableHash(`${origin.toLowerCase()}|${productUrl.trim().toLowerCase()}${titlePart}`);
   }
+}
+
+/** The store's own product number in a product link: marketplaces write one product's address in many ways. */
+function productNumber(rawUrl: string): string | null {
+  try {
+    const path = new URL(rawUrl).pathname;
+    const code = path.match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([a-z0-9]{10})(?:\/|$)/i)?.[1];
+    if (code) return code.toUpperCase();
+    const numbers = path.match(/(?<!\d)\d{6,}(?!\d)/g);
+    return numbers?.[numbers.length - 1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function sharesProductNumber(urlA: string, urlB: string): boolean {
+  const a = productNumber(urlA);
+  return a !== null && a === productNumber(urlB);
 }
 
 /** Strip trailing Shopify/D2C variant suffix from title (e.g. "Hoodie - UK 6" -> { baseTitle: "Hoodie", extractedVariant: "UK 6" }). */

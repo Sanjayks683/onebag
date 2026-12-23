@@ -134,6 +134,7 @@ export function sanitizeImportedStore(raw: unknown): StoreRecord | null {
     allowlisted: raw.allowlisted === true ? true : undefined,
     ignored: raw.ignored === true ? true : undefined,
     lastOrderKey: text(raw.lastOrderKey),
+    dismissed: Array.isArray(raw.dismissed) ? raw.dismissed.filter((d): d is string => typeof d === 'string' && d.length < 400).slice(-200) : undefined,
     updatedAt: time(raw.updatedAt, Date.now()),
   };
 }

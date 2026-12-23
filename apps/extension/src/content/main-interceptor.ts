@@ -1,15 +1,9 @@
 /**
- * MV3 world:"MAIN" network interceptor (zero external imports; bundled as self-contained IIFE).
- * Watches cart-mutation endpoints (add, update, change, remove, delete, clear) AND
- * authoritative GET cart snapshots (/cart.js, /wp-json/wc/store/v1/cart).
+ * MV3 world:"MAIN" network interceptor (bundled as one self-contained IIFE).
+ * Watches the store's own requests that change or read the shopper's cart, whatever shop system it runs on.
  * Strips cookies/headers/PII and forwards only a strict whitelisted requestBody summary.
  */
-
-const CART_RE =
-  /(\/cart\/(add|change|update|remove|delete|clear)(\.js|\.json)?|wc-ajax=(?:add_to_cart|remove_from_cart)|\/wp-json\/wc\/store\/v1\/cart\/(items|add-item|remove-item|update-item)|\/remote\/v1\/cart\/(add|items)|\/api\/storefront\/carts|checkout\/cart\/(add|delete|remove|update)|\/V1\/(guest-)?carts\/.*\/items|Cart-(?:AddProduct|RemoveProductLineItem|UpdateQuantity)|\/b2c-carts\/.*\/items|\/(?:add|remove|delete)[-_]?(?:to|from)[-_]?(?:cart|bag|basket|tote)|\/(?:cart|bag|basket)\/(?:add|add-item|remove|remove-item|delete|update|update-item|clear|items|lines)|add[-_]cart|remove[-_]cart)/i;
-
-const CART_GET_SNAPSHOT_RE =
-  /(\/cart\.js(\?|$)|\/cart\.json(\?|$)|\/wp-json\/wc\/store\/v1\/cart(\?|$))/i;
+import { classifyCartRequest, graphqlOperation, type CartRequestKind } from '../../../../packages/core/src/extractors/cartUrls.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const ALLOWED_REQ_KEYS = new Set([
@@ -36,12 +30,28 @@ const ALLOWED_REQ_KEYS = new Set([
   'permalink',
 ]);
 
-function shouldIntercept(url: string, method: string): boolean {
-  if (!url) return false;
-  const m = (method || 'GET').toUpperCase();
-  const absolute = toAbsolute(url);
-  if (m === 'GET') return CART_GET_SNAPSHOT_RE.test(absolute);
-  return CART_RE.test(absolute);
+/** Stores with their bag in a frame of its own: the script that keeps OneBag in step runs in the page around it. */
+function findHost(): Window | null {
+  if (window === window.top) return window;
+  try {
+    // Throws for frames of other sites (ads, payment), which are none of our business
+    return window.top && window.top.location.origin === window.location.origin ? window.top : null;
+  } catch {
+    return null;
+  }
+}
+const host = findHost();
+
+interface CartRequest {
+  kind: Exclude<CartRequestKind, null>;
+  operation: string | null;
+}
+
+function cartRequest(url: string, method: string, body: unknown): CartRequest | null {
+  if (!url) return null;
+  const operation = typeof body === 'string' && /graphql|gql/i.test(url) ? graphqlOperation(body) : null;
+  const kind = classifyCartRequest(url, method, document.baseURI, operation);
+  return kind ? { kind, operation } : null;
 }
 
 /** Wall-clock time with sub-millisecond steps, so two quick clicks still have an order. */
@@ -103,6 +113,18 @@ function sanitizeRequestBody(rawBody: unknown): Record<string, string | number> 
 let describedProduct: unknown;
 let describedPath = '';
 
+/** Where the shop starts: "/" for most, "/en-in/" for some regions, "/shop/" when it lives in a folder. */
+function storeRoot(w: Record<string, unknown>): string {
+  const shopifyRoot = (w.Shopify as { routes?: { root?: unknown } } | undefined)?.routes?.root;
+  const raw = typeof shopifyRoot === 'string' ? shopifyRoot : typeof w.BASE_URL === 'string' ? w.BASE_URL : '/';
+  try {
+    const u = new URL(raw, window.location.origin);
+    return u.origin === window.location.origin ? u.pathname.replace(/\/*$/, '/') : '/';
+  } catch {
+    return '/';
+  }
+}
+
 function emitPlatformHint(): void {
   const w = window as unknown as Record<string, unknown>;
   const shopifyObj = w.Shopify as { currency?: { active?: string } } | undefined;
@@ -129,6 +151,7 @@ function emitPlatformHint(): void {
     magento: Boolean(w.require && typeof document !== 'undefined' && document.querySelector('[data-mage-init]')),
     sfcc: Boolean(w.CQuotient || w.dw),
     currency: activeCurrency,
+    root: storeRoot(w),
   };
   window.postMessage({ __onebag: true, type: 'ONEBAG_PLATFORM_HINTS', hints }, '*');
 }
@@ -140,16 +163,17 @@ function relay(
   text: string,
   requestBody: Record<string, string | number> | null,
   sentAt: number,
+  { kind, operation }: CartRequest,
 ): void {
-  if (text.length > MAX_BODY_BYTES) return;
   const absoluteUrl = toAbsolute(url);
   let parsed: unknown = null;
   try {
-    parsed = JSON.parse(text);
+    parsed = text.length > MAX_BODY_BYTES ? null : JSON.parse(text);
   } catch {
-    if (method !== 'DELETE' && !/remove|clear/i.test(absoluteUrl)) return;
+    // Many stores answer a change with a piece of page. That it worked is still worth knowing.
   }
-  window.postMessage(
+  if (kind === 'read' && (!parsed || typeof parsed !== 'object')) return;
+  host?.postMessage(
     {
       __onebag: true,
       type: 'ONEBAG_CART_NETWORK',
@@ -157,19 +181,22 @@ function relay(
         url: absoluteUrl,
         method,
         status,
+        kind,
+        operation,
         sentAt,
         fromCache: method === 'GET' && servedFromCache(absoluteUrl),
         responseJson: parsed,
         requestBody,
         origin: window.location.origin,
-        pageUrl: window.location.href,
+        pageUrl: (host ?? window).location.href,
       },
     },
-    '*',
+    window.location.origin,
   );
 }
 
 (function init() {
+  if (!host) return;
   if ((window as unknown as Record<string, boolean>).__onebagMainInstalled) return;
   (window as unknown as Record<string, boolean>).__onebagMainInstalled = true;
 
@@ -187,7 +214,16 @@ function relay(
             ? req.url
             : '';
     const method = (initCfg?.method || (typeof Request !== 'undefined' && req instanceof Request ? req.method : 'GET')).toUpperCase();
-    const matched = shouldIntercept(url, method);
+    let matched: CartRequest | null = null;
+    try {
+      matched = cartRequest(url, method, initCfg?.body);
+      // GraphQL sent as a Request object: its name has to be read from a copy first
+      if (!matched && req instanceof Request && method === 'POST' && /graphql|gql/i.test(url)) {
+        matched = cartRequest(url, method, await req.clone().text());
+      }
+    } catch {
+      // Never break host site fetch behavior
+    }
     const directReqSummary = matched ? sanitizeRequestBody(initCfg?.body) : null;
     let requestBodyPromise: Promise<Record<string, string | number> | null> = Promise.resolve(directReqSummary);
     if (matched && !directReqSummary && typeof Request !== 'undefined' && req instanceof Request && method !== 'GET' && method !== 'HEAD') {
@@ -205,10 +241,12 @@ function relay(
     const res = await origFetch.apply(this, args);
 
     try {
-      if (res.ok && res.status >= 200 && res.status < 300 && matched) {
+      if (matched && !res.ok) relay(url, method, res.status, '', null, sentAt, matched);
+      if (res.ok && matched) {
+        const request = matched;
         const clone = res.clone();
         Promise.all([clone.text(), requestBodyPromise])
-          .then(([body, reqSummary]) => relay(url, method, res.status, body, reqSummary, sentAt))
+          .then(([body, reqSummary]) => relay(url, method, res.status, body, reqSummary, sentAt, request))
           .catch(() => {});
       }
     } catch {
@@ -236,17 +274,18 @@ function relay(
   ) {
     const url = this.__obUrl || '';
     const method = this.__obMethod || 'GET';
-    if (shouldIntercept(url, method)) {
+    const request = cartRequest(url, method, body);
+    if (request) {
       const reqSummary = sanitizeRequestBody(body);
       const sentAt = clock();
       this.addEventListener(
         'load',
         () => {
           try {
-            if (this.status < 200 || this.status >= 300) return;
+            if (this.status < 200 || this.status >= 300) return relay(url, method, this.status, '', null, sentAt, request);
             // Reading responseText throws when the store asked for parsed JSON
             const body = this.responseType === 'json' ? JSON.stringify(this.response) : this.responseText;
-            if (typeof body === 'string') relay(url, method, this.status, body, reqSummary, sentAt);
+            if (typeof body === 'string') relay(url, method, this.status, body, reqSummary, sentAt, request);
           } catch {
             // Ignore binary/non-text responses
           }
@@ -256,6 +295,8 @@ function relay(
     }
     return origSend.call(this, body);
   };
+
+  if (window !== host) return;
 
   // The bridge script starts later than DOMContentLoaded, so it asks for the hints once it is listening
   window.addEventListener('message', (event) => {

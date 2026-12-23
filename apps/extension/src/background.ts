@@ -145,15 +145,29 @@ const handlers: Record<string, Handler> = {
     return {};
   },
 
-  ONEBAG_SYNC_CART_SNAPSHOT: async (msg) =>
-    withToastSetting(
-      reconcileStoreCartSnapshot(
-        String(msg.origin),
-        Array.isArray(msg.items) ? (msg.items as ExtractedProductCandidate[]) : [],
-        typeof msg.totalCount === 'number' ? msg.totalCount : undefined,
-        { allowRemovals: msg.allowRemovals === true, sentAt: typeof msg.sentAt === 'number' ? msg.sentAt : undefined },
-      ),
-    ),
+  ONEBAG_SYNC_CART_SNAPSHOT: async (msg) => {
+    const details = (msg.details ?? null) as ExtractedProductCandidate | null;
+    const res = await reconcileStoreCartSnapshot(
+      String(msg.origin),
+      Array.isArray(msg.items) ? (msg.items as ExtractedProductCandidate[]) : [],
+      typeof msg.totalCount === 'number' ? msg.totalCount : undefined,
+      {
+        allowRemovals: msg.allowRemovals === true,
+        partial: msg.partial === true,
+        addMissing: msg.addMissing === true,
+        sentAt: typeof msg.sentAt === 'number' ? msg.sentAt : undefined,
+        details,
+        storeName: msg.storeName as string | undefined,
+        platform: msg.platform as PlatformKind | undefined,
+        cartUrl: msg.cartUrl as string | undefined,
+      },
+    );
+    const settings = await getSettings();
+    for (const item of res.addedRecords ?? []) {
+      void cacheMediaInBackground(item, { imageUrl: item.imageUrl }, Array.isArray(msg.logoUrls) ? msg.logoUrls : [], settings.cacheThumbnails);
+    }
+    return { ...res, addedRecords: undefined, showToast: settings.showCaptureToast };
+  },
 
   ONEBAG_REMOVE_FROM_CART: async (msg) => withToastSetting(removeFromStoreCart(String(msg.origin), msg.target ?? {})),
 
@@ -188,7 +202,7 @@ async function withToastSetting(change: Promise<SyncChangeResult>): Promise<Reco
 /** Runs after the capture has been saved and confirmed, so slow image servers never delay or lose an item. */
 async function cacheMediaInBackground(
   item: CartItemRecord,
-  candidate: ExtractedProductCandidate,
+  candidate: Pick<ExtractedProductCandidate, 'imageUrl'>,
   logoUrls: string[],
   cacheThumbnails: boolean,
 ): Promise<void> {

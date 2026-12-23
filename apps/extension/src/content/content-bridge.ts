@@ -1,10 +1,12 @@
 /**
- * MV3 world:"ISOLATED" bridge script.
- * Runs Stage A site classification, listens for Tier 1 MAIN-world cart events,
- * handles Tier 2 Shadow-DOM-safe click/submit fallback + Tier 3 1.8s badge-delta confirmation,
- * and shows a subtle Shadow-DOM-isolated 3-second undo toast on capture.
+ * MV3 world:"ISOLATED" bridge script. Keeps OneBag in step with the store's own cart, using the best source there is:
+ *  1. the store's answers to its own cart requests, passed on by the MAIN-world script;
+ *  2. the store's current cart, asked for directly on shop systems that offer it;
+ *  3. what the page shows: the bag's rows, its counter, and messages such as "Added to your bag".
  */
 import {
+  cartRowsToLines,
+  compareCartRows,
   detectPlatformFromUrl,
   domainToDisplayName,
   extractCartRowHints,
@@ -15,12 +17,15 @@ import {
   extractLogoCandidatesFromDom,
   extractSelectedVariant,
   extractSiteNameFromMeta,
-  findAddToCartElement,
+  findAddButton,
   findCartActionElement,
+  findCartAreas,
   findCartUrl,
   formatMoney,
+  isAddRequest,
   isCartPagePath,
   isExplicitEmptyCartPage,
+  isRefusal,
   isThankYouPath,
   mergeCandidates,
   orderKeyFromUrl,
@@ -28,11 +33,21 @@ import {
   parseNetworkCartEvent,
   passesProximityGuard,
   readCartBadgeCount,
+  readCartRows,
+  readNotices,
+  readOptionLabel,
+  saysAdded,
+  saysCartIsEmpty,
   scoreLifestyleStore,
   type CartItemRecord,
+  type CartRow,
+  type CartSyncAction,
   type ExtractedProductCandidate,
+  type NetworkCartEvent,
   type PlatformKind,
 } from '@onebag/core';
+import { askStoreForCart, canAskStore } from './store-cart.ts';
+import { showToast } from './toast.ts';
 
 let platformHints: {
   shopify?: boolean;
@@ -41,16 +56,16 @@ let platformHints: {
   magento?: boolean;
   sfcc?: boolean;
   currency?: string | null;
+  root?: string;
   variantPath?: string;
   selectedVariantId?: string | null;
   variants?: Array<{ id: string; title: string; sku: string }>;
 } = {};
 
 let detectedPlatform: PlatformKind = 'custom';
-let lastNetworkCaptureAt = 0;
-let lastNetworkSyncAt = 0;
+/** When the store itself last told what is in the cart. */
+let lastStoreWordAt = 0;
 let siteActive = false;
-const TOAST_MS = 5000;
 let lastObservedHref = window.location.href;
 let checkedEmptyForHref = '';
 let checkedThankYouForHref = '';
@@ -144,29 +159,29 @@ function runClassification(): void {
 function readAddedProduct(button: Element): { candidate: ExtractedProductCandidate; orgName: string | null; orgLogo: string | null } | null {
   const { jsonLd, dom, candidates } = readPage(button);
   const candidate = dom.productUrl !== window.location.href ? dom : mergeCandidates(candidates);
+  // Only the page knows how many the shopper chose
+  if (candidate) candidate.quantity = dom.quantity;
   return candidate ? { candidate, orgName: jsonLd.orgName, orgLogo: jsonLd.orgLogo } : null;
 }
 
-function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null, quiet = false, sentAt?: number): void {
-  const storeName = orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin);
-  const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, orgLogo);
-  const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
+function describeStore(orgName?: string | null, orgLogo?: string | null) {
+  const logoUrls = extractLogoCandidatesFromDom(document, window.location.origin, orgLogo);
   // Inline SVG is strictly a fallback behind real apple-touch-icon / Organization.logo / favicon
-  if (inlineLogoSvg) logoCandidates.push(inlineLogoSvg);
-  const cartUrl = findCartUrl(document, window.location.origin, detectedPlatform);
+  const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
+  if (inlineLogoSvg) logoUrls.push(inlineLogoSvg);
+  return {
+    storeName: orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin),
+    logoUrls,
+    platform: detectedPlatform,
+    cartUrl: findCartUrl(document, window.location.origin, detectedPlatform),
+  };
+}
 
+function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null, quiet = false, sentAt?: number): void {
   chrome.runtime.sendMessage(
     {
       type: 'ONEBAG_CAPTURE_ITEM',
-      payload: {
-        candidate,
-        storeName,
-        logoUrls: logoCandidates,
-        platform: detectedPlatform,
-        cartUrl,
-        quiet,
-        sentAt,
-      },
+      payload: { candidate, ...describeStore(orgName, orgLogo), quiet, sentAt },
     },
     (res: {
       ok?: boolean;
@@ -198,89 +213,6 @@ function showUndoToast(
   undo?: { mode?: string; variantLabel?: string; previousQty?: number },
 ): void {
   showToast(`Added · ${title}`, '#C9975A', { type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty, undo });
-}
-
-function showBatchUndoToast(summary: string, restoreRecords: CartItemRecord[], createdIds: string[] = []): void {
-  showToast(summary, '#B44A2C', { type: 'ONEBAG_RESTORE_ITEMS', records: restoreRecords, createdIds });
-}
-
-/** Small Shadow-DOM-isolated toast, with an Undo button when there is an `undoMessage` to send. Stays while hovered or focused. */
-function showToast(text: string, dotColor: string, undoMessage?: Record<string, unknown>): void {
-  document.getElementById('onebag-toast-host')?.remove();
-
-  const host = document.createElement('div');
-  host.id = 'onebag-toast-host';
-  const shadow = host.attachShadow({ mode: 'open' });
-
-  const style = document.createElement('style');
-  style.textContent = `
-    .toast {
-      position: fixed;
-      bottom: 22px;
-      right: 22px;
-      z-index: 2147483647;
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      max-width: min(420px, calc(100vw - 44px));
-      box-sizing: border-box;
-      padding: 10px 14px;
-      border-radius: 999px;
-      background: #1F1B16;
-      color: #FFFDF9;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      font-size: 13px;
-      line-height: 1.3;
-      font-weight: 500;
-      box-shadow: 0 12px 32px rgba(31,27,22,0.28);
-      border: 1px solid rgba(255,253,249,0.12);
-    }
-    .dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; }
-    .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    button {
-      flex-shrink: 0;
-      border: 0;
-      background: rgba(255,253,249,0.16);
-      color: #FFFDF9;
-      padding: 5px 11px;
-      border-radius: 999px;
-      font: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover { background: rgba(255,253,249,0.26); }
-    button:focus-visible { outline: 2px solid #FFFDF9; outline-offset: 2px; }
-  `;
-  const toastEl = document.createElement('div');
-  toastEl.className = 'toast';
-  toastEl.setAttribute('role', 'status');
-  const dot = document.createElement('span');
-  dot.className = 'dot';
-  dot.style.background = dotColor;
-  const label = document.createElement('span');
-  label.className = 'label';
-  label.textContent = text;
-  const undoBtn = document.createElement('button');
-  undoBtn.textContent = undoMessage ? 'Undo' : 'OK';
-  undoBtn.addEventListener('click', () => {
-    if (undoMessage) void chrome.runtime.sendMessage(undoMessage).catch(() => {});
-    host.remove();
-  });
-  toastEl.append(dot, label, undoBtn);
-  shadow.append(style, toastEl);
-  document.documentElement.appendChild(host);
-
-  let timer = window.setTimeout(() => host.remove(), TOAST_MS);
-  const hold = () => window.clearTimeout(timer);
-  const release = () => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => host.remove(), TOAST_MS / 2);
-  };
-  toastEl.addEventListener('mouseenter', hold);
-  toastEl.addEventListener('mouseleave', release);
-  undoBtn.addEventListener('focus', hold);
-  undoBtn.addEventListener('blur', release);
 }
 
 /**
@@ -320,32 +252,349 @@ function takePendingAdd(): PendingAdd | null {
 
 let previousPageAdd: PendingAdd | null = null;
 
+const plain = (text: string | null | undefined): string => (text ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** The page after an "Add to bag" that loaded a new page: does it show that the item is in? */
 function confirmPendingAdd(): void {
   const pending = previousPageAdd;
-  if (!pending?.candidate.title) return;
-  const title = pending.candidate.title.toLowerCase().replace(/\s+/g, ' ').slice(0, 24);
-  const pageText = (document.body?.innerText ?? '').toLowerCase().replace(/\s+/g, ' ');
-  const inCart = isCartPagePath(window.location.pathname) && !isExplicitEmptyCartPage(document, window.location.pathname) && pageText.includes(title);
+  if (!pending?.candidate.title || canAskStore(detectedPlatform)) return;
+  const done = () => {
+    previousPageAdd = null;
+  };
+  const title = plain(pending.candidate.title);
+  const rows = isCartPagePath(window.location.pathname) ? readCartRows(document, window.location.href) : [];
+  if (rows.some((r) => r.quantity && plain(r.title).includes(title.slice(0, 24)))) {
+    // The bag shows how many there are, which is better than adding one to whatever OneBag has
+    done();
+    sendRows(rows, pending.candidate);
+    return;
+  }
+  const inCart =
+    isCartPagePath(window.location.pathname) &&
+    !isExplicitEmptyCartPage(document, window.location.pathname) &&
+    plain(document.body?.innerText).includes(title.slice(0, 24));
   const counted = (readCartBadgeCount(document) ?? 0) > (pending.badge ?? 0);
-  if (!inCart && !counted) return;
-  previousPageAdd = null;
+  if (!inCart && !counted && readNotices(document).added === 0) return;
+  done();
   sendCapture(pending.candidate, pending.orgName, pending.orgLogo);
 }
 
-function handleSyncResponse(
-  res: { ok?: boolean; changedCount?: number; summary?: string | null; restoreRecords?: CartItemRecord[]; createdIds?: string[]; showToast?: boolean } | undefined,
+interface SyncResponse {
+  ok?: boolean;
+  changedCount?: number;
+  addedItems?: number;
+  summary?: string | null;
+  restoreRecords?: CartItemRecord[];
+  createdIds?: string[];
+  showToast?: boolean;
+}
+
+function handleSyncResponse(res: SyncResponse | undefined): void {
+  if (chrome.runtime.lastError || !res?.ok || !res.changedCount) return;
+  lastStoreWordAt = Date.now();
+  const records = res.restoreRecords ?? [];
+  const createdIds = res.createdIds ?? [];
+  if (!res.showToast || !res.summary || records.length + createdIds.length === 0) return;
+  showToast(res.summary, res.addedItems ? '#C9975A' : '#B44A2C', { type: 'ONEBAG_RESTORE_ITEMS', records, createdIds });
+}
+
+/** Bring OneBag in line with a store's cart. */
+function sendCart(
+  cart: { items: ExtractedProductCandidate[]; totalCount?: number; partial?: boolean },
+  options: { sentAt?: number; allowRemovals: boolean; addMissing: boolean; details?: ExtractedProductCandidate | null },
+  done?: (res: SyncResponse | undefined) => void,
 ): void {
-  if (chrome.runtime.lastError || !res?.ok) return;
-  if (
-    res.changedCount &&
-    res.changedCount > 0 &&
-    res.showToast &&
-    res.summary &&
-    Array.isArray(res.restoreRecords) &&
-    res.restoreRecords.length > 0
-  ) {
-    showBatchUndoToast(res.summary, res.restoreRecords, res.createdIds);
+  const addMissing = options.addMissing && siteActive;
+  chrome.runtime.sendMessage(
+    {
+      type: 'ONEBAG_SYNC_CART_SNAPSHOT',
+      origin: window.location.origin,
+      items: cart.items,
+      totalCount: cart.partial ? undefined : cart.totalCount,
+      partial: cart.partial,
+      ...options,
+      addMissing,
+      ...(addMissing ? describeStore() : {}),
+    },
+    (res: SyncResponse | undefined) => {
+      handleSyncResponse(res);
+      done?.(res);
+    },
+  );
+}
+
+/** Rows on the page say what is there, but one that couldn't be read is not proof that something is gone. */
+function sendRows(rows: CartRow[], details?: ExtractedProductCandidate | null): void {
+  const items = cartRowsToLines(rows, window.location.origin);
+  if (items.length > 0) sendCart({ items, partial: true }, { allowRemovals: false, addMissing: true, details });
+}
+
+function sendRemoval(target: Record<string, unknown>): void {
+  chrome.runtime.sendMessage({ type: 'ONEBAG_REMOVE_FROM_CART', origin: window.location.origin, target }, handleSyncResponse);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Asking the store for its cart
+// ---------------------------------------------------------------------------------------------------------------
+
+let askTimers: number[] = [];
+/** A removal still waiting to be looked up; a later add must not make us forget it. */
+let askRemoving = false;
+
+/**
+ * Ask the store for its cart a moment after something changed. Later tries are for slow stores, and are dropped as
+ * soon as the store has told us by itself or an earlier try showed the change.
+ */
+function askSoon(delays: number[], options: { removing: boolean; details?: ExtractedProductCandidate | null }): void {
+  const since = Date.now();
+  askTimers.forEach((t) => window.clearTimeout(t));
+  askRemoving ||= options.removing;
+  askTimers = delays.map((delay, i) =>
+    window.setTimeout(async () => {
+      if (lastStoreWordAt >= since || isThankYouPath(window.location.pathname)) return;
+      const cart = await askStoreForCart(detectedPlatform, platformHints.root ?? '/', platformHints.currency ?? null);
+      if (!cart) {
+        // It has no such address after all: go by what the page shows
+        if (!canAskStore(detectedPlatform)) {
+          if (previousPageAdd) confirmPendingAdd();
+          rowsUntil = Date.now() + ROWS_WAIT_MS;
+          watchPage();
+        }
+        return;
+      }
+      sendCart(cart, {
+        sentAt: cart.askedAt,
+        // Adding something is no reason to take other things away: a cart that expired would empty the bag
+        allowRemovals: askRemoving || isCartPagePath(window.location.pathname),
+        addMissing: true,
+        details: options.details ?? null,
+      }, (res) => {
+        if (res?.changedCount) finishAdds();
+      });
+      if (i === delays.length - 1) askRemoving = false;
+    }, delay),
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Watching the page after a click, for stores that can't be asked
+// ---------------------------------------------------------------------------------------------------------------
+
+interface WaitingAdd extends PendingAdd {
+  button: Element;
+  path: string;
+  label: string;
+  notices: ReturnType<typeof readNotices>;
+  windows: number;
+  /** Product page without a counter to watch: assume it worked unless the page asks for something first. */
+  assume: boolean;
+  /** The store answered an add request with "OK". */
+  answered?: boolean;
+  /** First sign that it worked: when, and how many units. Messages come and go, so once is enough. */
+  seen?: { at: number; units: number };
+}
+
+const LOOK_EVERY_MS = 400;
+const ADD_WAIT_MS = 20_000;
+const ROWS_WAIT_MS = 12_000;
+const ROWS_KEY = 'onebag-bag-rows';
+
+let waitingAdds: WaitingAdd[] = [];
+let rowsUntil = 0;
+/** The bag's rows as last settled, to notice what the shopper changes. */
+let bagRows: CartRow[] = [];
+let bagRowsPath = '';
+/** The store's counter before the change. */
+let bagBadge = 0;
+let actedAt = 0;
+let lastDifference = '';
+let sentRowsFor = '';
+let lastLook = '';
+let lookTimer: number | undefined;
+
+const openWindows = (): number =>
+  Array.from(document.querySelectorAll('[role="dialog"], dialog[open], [class*="modal" i], [class*="popup" i], [class*="bottom-sheet" i]')).filter((el) =>
+    (el as HTMLElement).checkVisibility?.(),
+  ).length;
+
+function watchPage(): void {
+  lookTimer ??= window.setInterval(() => {
+    const now = Date.now();
+    if (waitingAdds.length > 0) lookForAdds(now);
+    if (now < rowsUntil) lookAtRows();
+    if (waitingAdds.length === 0 && now >= rowsUntil) {
+      window.clearInterval(lookTimer);
+      lookTimer = undefined;
+    }
+  }, LOOK_EVERY_MS);
+}
+
+function finishAdds(): void {
+  waitingAdds = [];
+  setPendingAdd(null);
+}
+
+/** Has the page given any sign that the oldest waiting add worked? Returns how many units it seems to be, or 0. */
+function signOfAdd(add: WaitingAdd, now: number): number {
+  const units = add.candidate.quantity ?? 1;
+  const badge = readCartBadgeCount(document);
+  // Many stores only render the counter once the bag has something in it
+  const gained = badge === null ? 0 : badge - (add.badge ?? 0);
+  if (gained > 0) return add.badge !== null && waitingAdds.length === 1 && gained <= 10 ? Math.max(gained, units) : units;
+  if (add.answered) return units;
+  if (add.button.isConnected && !saysAdded(add.label) && saysAdded(add.button.textContent ?? '')) return units;
+  const notices = readNotices(document);
+  if (notices.added > add.notices.added) return units;
+  // The message from an earlier add went away; the next one is ours
+  add.notices.added = notices.added;
+  const asked = notices.chooseFirst > add.notices.chooseFirst || openWindows() > add.windows;
+  return add.assume && !asked && now - add.at > 1800 ? units : 0;
+}
+
+function lookForAdds(now: number): void {
+  waitingAdds = waitingAdds.filter((a) => now - a.at < ADD_WAIT_MS);
+  const add = waitingAdds[0];
+  // The store's own cart says it better
+  if (!add || canAskStore(detectedPlatform)) return;
+  if (!add.seen) {
+    const units = signOfAdd(add, now);
+    // The store's answer to the add may be a moment behind the counter, and is more exact: act on the next look
+    if (units > 0) add.seen = { at: now, units };
+    return;
   }
+  const { units } = add.seen;
+
+  waitingAdds.shift();
+  if (waitingAdds.length === 0) setPendingAdd(null);
+  for (const next of waitingAdds) {
+    next.badge = (next.badge ?? 0) + (add.candidate.quantity ?? 1);
+    next.notices = { ...next.notices, added: next.notices.added + 1 };
+  }
+  // A size picked after the click is still selected on the page
+  const samePage = add.path === window.location.pathname && add.button.isConnected;
+  const variantLabel = add.candidate.variantLabel ?? (samePage ? readAddedProduct(add.button)?.candidate.variantLabel : null) ?? null;
+  sendCapture({ ...add.candidate, quantity: units, variantLabel }, add.orgName, add.orgLogo);
+}
+
+function rememberRows(rows: CartRow[]): void {
+  try {
+    if (rows.length > 0) sessionStorage.setItem(ROWS_KEY, JSON.stringify({ rows, at: Date.now() }));
+    else sessionStorage.removeItem(ROWS_KEY);
+  } catch {
+    // Only stores that reload the page after a change need this
+  }
+}
+
+/** The bag as it was before a change that loaded this page. */
+function recallRows(): CartRow[] {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(ROWS_KEY) ?? 'null') as { rows: CartRow[]; at: number } | null;
+    sessionStorage.removeItem(ROWS_KEY);
+    return saved && Date.now() - saved.at < 30_000 && Array.isArray(saved.rows) && !cameFromHistory() ? saved.rows : [];
+  } catch {
+    return [];
+  }
+}
+
+function bagLooksEmpty(): boolean {
+  if (isExplicitEmptyCartPage(document, window.location.pathname)) return true;
+  if (bagBadge > 0 && (readCartBadgeCount(document) ?? 0) === 0) return true;
+  return findCartAreas(document, window.location.pathname, true).some((el) => saysCartIsEmpty((el as HTMLElement).innerText ?? ''));
+}
+
+function lookAtRows(): void {
+  const { pathname } = window.location;
+  const rows = readCartRows(document, window.location.href);
+  const look = JSON.stringify(rows.map((r) => [r.title, r.variantLabel, r.quantity]));
+  const steady = look === lastLook;
+  lastLook = look;
+  const settle = () => {
+    lastDifference = '';
+    if (rows.length === 0) return;
+    bagRows = rows;
+    bagRowsPath = pathname;
+    // Once per visit to the cart page: pick up quantities, and anything OneBag missed
+    if (steady && isCartPagePath(pathname) && sentRowsFor !== window.location.href && !cameFromHistory()) {
+      sentRowsFor = window.location.href;
+      if (lastStoreWordAt < pageStartedAt) sendRows(rows, previousPageAdd?.candidate);
+    }
+  };
+  // The store has already told what changed
+  if (bagRows.length === 0 || lastStoreWordAt > actedAt) return settle();
+
+  const { removed, changed } = compareCartRows(bagRows, rows);
+  if (removed.length + changed.length === 0) return settle();
+  // A list being redrawn is briefly incomplete: only believe what two looks in a row agree on
+  const difference = JSON.stringify([removed.map((r) => [r.title, r.variantLabel]), changed.map((r) => [r.title, r.variantLabel, r.quantity])]);
+  if (difference !== lastDifference) {
+    lastDifference = difference;
+    return;
+  }
+  if (removed.length === bagRows.length) {
+    if (rows.length === 0) {
+      // Closed, or really empty?
+      if (!bagLooksEmpty()) return;
+      bagRows = [];
+      lastDifference = '';
+      sendRemoval({ removeAll: true });
+      return;
+    }
+    // Something else altogether is on screen now
+    if (!isCartPagePath(pathname) || bagRowsPath !== pathname) return settle();
+  }
+  for (const row of removed) sendRemoval({ title: row.title, productUrl: row.productUrl, variantLabel: row.variantLabel, text: row.text });
+  for (const row of changed) {
+    chrome.runtime.sendMessage(
+      {
+        type: 'ONEBAG_UPDATE_CART_QTY',
+        origin: window.location.origin,
+        target: { title: row.title, productUrl: row.productUrl, variantLabel: row.variantLabel, text: row.text },
+        quantity: row.quantity,
+      },
+      handleSyncResponse,
+    );
+  }
+  bagRows = rows;
+  settle();
+}
+
+/** The shopper used something in the bag: a button, a quantity field, a "Remove?" question. */
+function noteCartAction(certain: boolean): void {
+  const now = Date.now();
+  if (canAskStore(detectedPlatform)) {
+    rememberRows(readCartRows(document, window.location.href));
+    askSoon(certain ? [800, 2500, 6000] : [900], { removing: true });
+    return;
+  }
+  // Runs before the store's own code, so this is still the bag from before the change
+  if (now >= rowsUntil || bagRows.length === 0) {
+    const rows = readCartRows(document, window.location.href);
+    if (rows.length > 0) {
+      bagRows = rows;
+      bagRowsPath = window.location.pathname;
+      lastDifference = '';
+    }
+  }
+  bagBadge = readCartBadgeCount(document) || bagBadge;
+  actedAt = now;
+  rememberRows(bagRows);
+  rowsUntil = now + ROWS_WAIT_MS;
+  watchPage();
+}
+
+const pageStartedAt = Date.now();
+let openedCartFor = '';
+
+/** On the cart page: make OneBag match it, whatever happened before. */
+function openCartPage(): void {
+  if (!isCartPagePath(window.location.pathname) || openedCartFor === window.location.href) return;
+  openedCartFor = window.location.href;
+  if (canAskStore(detectedPlatform)) {
+    askSoon([0], { removing: false, details: previousPageAdd?.candidate });
+    return;
+  }
+  rowsUntil = Date.now() + ROWS_WAIT_MS;
+  watchPage();
 }
 
 /** Runs once per order page, and never for one reopened with Back: newer items are not part of that order. */
@@ -398,7 +647,8 @@ function checkCartLifecyclePages(): void {
 
 // Listen for MAIN-world messages
 window.addEventListener('message', (event) => {
-  if (event.source !== window || !event.data || event.data.__onebag !== true) return;
+  // Same-site frames pass on what they see too: some stores keep the bag in one
+  if (event.origin !== window.location.origin || !event.data || event.data.__onebag !== true) return;
 
   if (event.data.type === 'ONEBAG_PLATFORM_HINTS') {
     platformHints = event.data.hints || {};
@@ -406,169 +656,196 @@ window.addEventListener('message', (event) => {
     return;
   }
 
-  if (event.data.type === 'ONEBAG_CART_NETWORK') {
-    const net = event.data.payload;
-    if (!net || typeof net.url !== 'string' || net.url.length > 2048) return;
-    if (net.origin !== window.location.origin) return;
-    const plat = detectPlatformFromUrl(net.url);
-    if (plat) detectedPlatform = plat;
-    net.activeCurrency = platformHints.currency ?? null;
-    // Answers can overtake each other; when the request was sent tells which one is the latest word
-    const sentAt = typeof net.sentAt === 'number' && Math.abs(Date.now() - net.sentAt) < 120_000 ? net.sentAt : undefined;
-
-    // A GET only re-reads the cart. After Back, or when answered from the HTTP cache, it can be out of date.
-    const isReread = String(net.method).toUpperCase() === 'GET';
-    if (isReread && (net.fromCache === true || cameFromHistory())) return;
-
-    const syncAction = parseCartSyncEvent(net);
-    if (syncAction.kind !== 'none') {
-      if (isThankYouPath(window.location.pathname)) {
-        markPurchased();
-        return;
-      }
-      if (!isReread) lastNetworkSyncAt = Date.now();
-      if (syncAction.kind === 'snapshot') {
-        chrome.runtime.sendMessage(
-          {
-            type: 'ONEBAG_SYNC_CART_SNAPSHOT',
-            origin: window.location.origin,
-            items: syncAction.items,
-            totalCount: syncAction.totalCount,
-            sentAt,
-            // Items go away when the shopper changes the cart, or opens the cart page and they are not in it.
-            // A theme re-reading the cart on some other page is not a reason to remove anything.
-            allowRemovals: !isReread || isCartPagePath(window.location.pathname),
-          },
-          handleSyncResponse,
-        );
-      } else if (syncAction.kind === 'remove') {
-        chrome.runtime.sendMessage(
-          { type: 'ONEBAG_REMOVE_FROM_CART', origin: window.location.origin, target: syncAction },
-          handleSyncResponse,
-        );
-      } else if (syncAction.kind === 'qty') {
-        chrome.runtime.sendMessage(
-          { type: 'ONEBAG_UPDATE_CART_QTY', origin: window.location.origin, target: syncAction, quantity: syncAction.quantity, sentAt },
-          handleSyncResponse,
-        );
-      }
-      return;
-    }
-
-    if (!/add|create|items|lines/i.test(net.url)) return;
-    const parsed = parseNetworkCartEvent(net);
-    if (parsed.length === 0) return;
-
-    lastNetworkCaptureAt = Date.now();
-    setPendingAdd(null);
-    const { jsonLd, candidates } = readPage();
-    const cleanCurrent = window.location.href.split('?')[0]!.replace(/\/+$/, '');
-    for (const netItem of parsed) {
-      const cleanNetUrl = netItem.productUrl.split('?')[0]!.replace(/\/+$/, '');
-      const withCurrency = { ...netItem, currency: netItem.currency || platformHints.currency || null };
-      const merged = cleanNetUrl === cleanCurrent ? mergeCandidates([withCurrency, ...candidates]) : withCurrency;
-      if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo, parsed.length > 1, sentAt);
-    }
-  }
+  if (event.data.type === 'ONEBAG_CART_NETWORK') onCartRequest(event.data.payload);
 });
 
-// Tier 2: Shadow-DOM-safe capture click fallback (Add-to-Bag AND Remove/Decrement inside Cart!)
+type CartRequestMessage = NetworkCartEvent & { kind?: 'change' | 'read'; sentAt?: number; fromCache?: boolean };
+
+function onCartRequest(net: CartRequestMessage | null | undefined): void {
+  if (!net || typeof net.url !== 'string' || net.url.length > 2048 || net.origin !== window.location.origin) return;
+  const plat = detectPlatformFromUrl(net.url);
+  if (plat) detectedPlatform = plat;
+  net.activeCurrency = platformHints.currency ?? null;
+  // Answers can overtake each other; when the request was sent tells which one is the latest word
+  const sentAt = typeof net.sentAt === 'number' && Math.abs(Date.now() - net.sentAt) < 120_000 ? net.sentAt : undefined;
+
+  // A read only looks at the cart. After Back, or when answered from the HTTP cache, it can be out of date.
+  const reading = net.kind === 'read';
+  if (reading && (net.fromCache === true || cameFromHistory())) return;
+  const adding = !reading && isAddRequest(net.url, net.method, net.operation);
+  if (net.status >= 400 || isRefusal(net.responseJson)) {
+    // Sold out, or a size still to choose: don't take silence for success
+    if (adding) for (const add of waitingAdds) add.assume = false;
+    return;
+  }
+
+  const action = parseCartSyncEvent(net);
+  if (action.kind !== 'none') {
+    if (isThankYouPath(window.location.pathname)) {
+      markPurchased();
+      return;
+    }
+    applyCartAnswer(action, { reading, adding, sentAt });
+    if (action.kind === 'snapshot' && !action.partial) return;
+  }
+  if (reading) return;
+
+  if (adding) {
+    const parsed = parseNetworkCartEvent(net);
+    // Other stores' answers are guesswork: only trust one that names a product and its price, or that follows a click
+    const known = parsed.length > 0 && parsed.every((p) => p.confidence >= 0.9);
+    const told = parsed.length > 0 && parsed.every((p) => p.title && p.priceMinor) && /add/i.test(net.url);
+    if (known || (told && waitingAdds.length === 0)) {
+      captureAnswer(parsed, sentAt);
+      return;
+    }
+  }
+  // It worked, but the answer doesn't say what is in the cart now
+  if (canAskStore(detectedPlatform)) {
+    askSoon([200, 1500], { removing: !adding, details: waitingAdds[0]?.candidate });
+  } else if (adding) {
+    const add = waitingAdds.find((w) => !w.answered && w.at <= (sentAt ?? Date.now()) + 100);
+    if (add) add.answered = true;
+  } else {
+    rowsUntil = Math.max(rowsUntil, Date.now() + ROWS_WAIT_MS / 2);
+    watchPage();
+  }
+}
+
+function applyCartAnswer(
+  action: Exclude<CartSyncAction, { kind: 'none' }>,
+  { reading, adding, sentAt }: { reading: boolean; adding: boolean; sentAt?: number },
+): void {
+  const onCartPage = isCartPagePath(window.location.pathname);
+  if (action.kind === 'snapshot') {
+    if (!action.partial && (!reading || onCartPage)) lastStoreWordAt = Date.now();
+    const details = adding ? (waitingAdds[0]?.candidate ?? mergeCandidates(readPage().candidates)) : null;
+    if (adding && !action.partial) finishAdds();
+    sendCart(action, {
+      sentAt,
+      // Items go away when the shopper changes the cart, or opens the cart page and they are not in it.
+      // A theme re-reading the cart on some other page is not a reason to remove anything.
+      allowRemovals: reading || adding ? onCartPage : true,
+      addMissing: adding || onCartPage,
+      details,
+    });
+  } else if (action.kind === 'remove') {
+    sendRemoval({ ...action });
+  } else {
+    chrome.runtime.sendMessage(
+      { type: 'ONEBAG_UPDATE_CART_QTY', origin: window.location.origin, target: action, quantity: action.quantity, sentAt },
+      handleSyncResponse,
+    );
+  }
+}
+
+/** The store's answer to an add names what was added. */
+function captureAnswer(parsed: ExtractedProductCandidate[], sentAt?: number): void {
+  lastStoreWordAt = Date.now();
+  finishAdds();
+  const { jsonLd, candidates } = readPage();
+  const bare = (url: string) => url.split('?')[0]!.replace(/\/+$/, '');
+  for (const netItem of parsed) {
+    const withCurrency = { ...netItem, currency: netItem.currency || platformHints.currency || null };
+    const merged = bare(netItem.productUrl) === bare(window.location.href) ? mergeCandidates([withCurrency, ...candidates]) : withCurrency;
+    if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo, parsed.length > 1, sentAt);
+  }
+}
+
+/** True for a control inside the bag: the cart page, or a slide-out bag on any other page. */
+function isInBag(target: Element): boolean {
+  // Questions and quantity pickers often open outside the page's main part
+  if (isCartPagePath(window.location.pathname)) return !target.closest('header, footer');
+  return findCartAreas(document, window.location.pathname).some((area) => area.contains(target));
+}
+
+// Capture phase, so this sees the page as it was before the store reacts
 document.addEventListener(
   'click',
   (event) => {
     if (!siteActive && !isCartPagePath(window.location.pathname)) return;
+    const target = event.composedPath()[0];
+    if (!(target instanceof Element) || target.closest('#onebag-toast-host')) return;
 
     const cartAction = findCartActionElement(event, window.location.pathname);
-    if (cartAction) {
-      const hints = extractCartRowHints(cartAction.el, window.location.href);
-      const preBadge = readCartBadgeCount(document);
-      const clickTime = Date.now();
-      const targetRow = cartAction.el.closest(
-        'li, tr, [class*="cart-item" i], [class*="cart__item" i], [class*="line-item" i], [class*="bag-item" i]',
-      );
-
-      window.setTimeout(() => {
-        if (lastNetworkSyncAt >= clickTime - 100) return;
-        const postBadge = readCartBadgeCount(document);
-        const badgeDropped = preBadge !== null && postBadge !== null && postBadge < preBadge;
-        const rowGone = Boolean(targetRow && !document.contains(targetRow));
-        const becameEmpty = isExplicitEmptyCartPage(document, window.location.pathname);
-        // "Clear cart" often asks for confirmation: with a readable badge that didn't move, the shopper said no
-        const clearedUnseen = hints.removeAll && preBadge === null;
-        if (!badgeDropped && !rowGone && !becameEmpty && !clearedUnseen) return;
-
-        if (hints.removeAll || becameEmpty) {
-          chrome.runtime.sendMessage(
-            { type: 'ONEBAG_REMOVE_FROM_CART', origin: window.location.origin, target: { removeAll: true } },
-            handleSyncResponse,
-          );
-        } else if (hints.sku || hints.productUrl || hints.title) {
-          chrome.runtime.sendMessage(
-            {
-              type: 'ONEBAG_REMOVE_FROM_CART',
-              origin: window.location.origin,
-              target: {
-                sku: hints.sku,
-                productUrl: hints.productUrl,
-                title: hints.title,
-                variantLabel: hints.variantLabel,
-                decrementOnly: cartAction.action === 'decrement',
-              },
-            },
-            handleSyncResponse,
-          );
-        }
-      }, 1800);
+    const add = cartAction ? null : findAddButton(event);
+    if (!add) {
+      // "Add" first asks for a size on many stores; the choice is what adds it
+      const option = readOptionLabel(target);
+      const last = waitingAdds[waitingAdds.length - 1];
+      if (option && last) {
+        last.candidate = { ...last.candidate, variantLabel: option };
+        last.at = Date.now();
+        if (canAskStore(detectedPlatform)) askSoon([1200, 3000, 7000], { removing: false, details: last.candidate });
+      }
+      if (cartAction || isInBag(target)) noteCartAction(Boolean(cartAction) || /^[-+−–]$/.test(target.textContent?.trim() ?? ''));
+      if (cartAction && bagRows.length === 0 && !canAskStore(detectedPlatform)) watchUnreadableRow(cartAction);
       return;
     }
-
-    if (!siteActive) return;
-    const btn = findAddToCartElement(event);
-    if (!btn) return;
-
-    const jsonLd = extractFromJsonLd(document, window.location.href);
-    if (!passesProximityGuard(btn, jsonLd.hasProductSchema)) return;
-
-    const preBadge = readCartBadgeCount(document);
-    const clickTime = Date.now();
-    const atClick = readAddedProduct(btn);
-    if (atClick?.candidate.title) setPendingAdd({ ...atClick, badge: preBadge, at: clickTime });
-
-    window.setTimeout(() => {
-      // Still on the same page, so there is no next page to leave a note for
-      setPendingAdd(null);
-      // Tier 1 server AJAX response always wins if it fired within 1.8s
-      if (lastNetworkCaptureAt >= clickTime - 100) return;
-
-      const postBadge = readCartBadgeCount(document);
-      // Many stores only render the badge once the cart has something in it
-      const badgeConfirmed = postBadge !== null && postBadge > (preBadge ?? 0);
-      const confidentPdp = jsonLd.hasProductSchema && preBadge === null;
-
-      if (!badgeConfirmed && !confidentPdp) return;
-
-      const added = readAddedProduct(btn);
-      if (added && (added.candidate.title || added.candidate.priceMinor)) sendCapture(added.candidate, added.orgName, added.orgLogo);
-    }, 1800);
+    if (siteActive) noteAddClick(add.el, add.kind === 'sure');
   },
   true,
 );
+
+document.addEventListener(
+  'change',
+  (event) => {
+    const target = event.composedPath()[0];
+    if (!(target instanceof Element) || !/^(?:select|input)$/i.test(target.tagName)) return;
+    if ((siteActive || isCartPagePath(window.location.pathname)) && isInBag(target)) noteCartAction(true);
+  },
+  true,
+);
+
+function noteAddClick(button: Element, sure: boolean): void {
+  const jsonLd = extractFromJsonLd(document, window.location.href);
+  if (!passesProximityGuard(button, sure && jsonLd.hasProductSchema)) return;
+  const product = readAddedProduct(button);
+  if (!product?.candidate.title && !product?.candidate.priceMinor) return;
+
+  const badge = readCartBadgeCount(document);
+  const add: WaitingAdd = {
+    ...product,
+    badge: waitingAdds.length > 0 ? waitingAdds[0]!.badge : badge,
+    at: Date.now(),
+    button,
+    path: window.location.pathname,
+    label: button.textContent ?? '',
+    notices: readNotices(document),
+    windows: openWindows(),
+    assume: sure && jsonLd.hasProductSchema && badge === null,
+  };
+  waitingAdds.push(add);
+  const { candidate, orgName, orgLogo, at } = add;
+  setPendingAdd({ candidate, orgName, orgLogo, badge, at });
+  if (canAskStore(detectedPlatform)) askSoon([1500, 3500, 8000, 15_000], { removing: false, details: candidate });
+  watchPage();
+}
+
+/** Bags whose rows can't be read: go by what the button says, and only once something visibly changed. */
+function watchUnreadableRow(cartAction: { el: Element; action: 'remove' | 'decrement' }): void {
+  const hints = extractCartRowHints(cartAction.el, window.location.href);
+  const before = readCartBadgeCount(document);
+  const clickedAt = Date.now();
+  const row = cartAction.el.closest('li, tr, [class*="cart-item" i], [class*="cart__item" i], [class*="line-item" i], [class*="bag-item" i]');
+  window.setTimeout(() => {
+    if (lastStoreWordAt >= clickedAt) return;
+    const after = readCartBadgeCount(document);
+    const dropped = before !== null && after !== null && after < before;
+    const rowGone = Boolean(row && !document.contains(row));
+    const becameEmpty = isExplicitEmptyCartPage(document, window.location.pathname);
+    // "Clear cart" often asks for confirmation: with a readable counter that didn't move, the shopper said no
+    if (!dropped && !rowGone && !becameEmpty && !(hints.removeAll && before === null)) return;
+    if (hints.removeAll || becameEmpty) sendRemoval({ removeAll: true });
+    else if (hints.sku || hints.productUrl || hints.title) sendRemoval({ ...hints, removeAll: undefined, decrementOnly: cartAction.action === 'decrement' });
+  }, 1800);
+}
 
 // Support manual "Add current page" from Side Panel
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'ONEBAG_EXTRACT_CURRENT_PAGE') {
     const { jsonLd, candidates } = readPage();
-    const merged = mergeCandidates(candidates);
-    const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, jsonLd.orgLogo);
-    const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
-    if (inlineLogoSvg) logoCandidates.push(inlineLogoSvg);
-    sendResponse({
-      candidate: merged,
-      storeName: jsonLd.orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin),
-      logoUrls: logoCandidates,
-      platform: detectedPlatform,
-      cartUrl: findCartUrl(document, window.location.origin, detectedPlatform),
-    });
+    sendResponse({ candidate: mergeCandidates(candidates), ...describeStore(jsonLd.orgName, jsonLd.orgLogo) });
     return true;
   }
   return false;
@@ -583,6 +860,7 @@ const recheckRoute = () => {
       runClassification();
       checkCartLifecyclePages();
       checkSeenPrice();
+      openCartPage();
     }, 500);
   }
 };
@@ -594,8 +872,21 @@ checkCartLifecyclePages();
 // A moment later, once the store's own size names have arrived
 window.setTimeout(checkSeenPrice, 800);
 previousPageAdd = takePendingAdd();
-window.setTimeout(confirmPendingAdd, 500);
-// Some cart pages fill in their list a little later
-window.setTimeout(confirmPendingAdd, 2200);
+if (isCartPagePath(window.location.pathname)) bagRows = recallRows();
+bagRowsPath = window.location.pathname;
 // The MAIN-world script announces platform and currency before this one is listening, so ask for a repeat
 window.postMessage({ __onebag: true, type: 'ONEBAG_REQUEST_HINTS' }, '*');
+window.setTimeout(() => {
+  if (previousPageAdd && canAskStore(detectedPlatform)) askSoon([0, 2000], { removing: false, details: previousPageAdd.candidate });
+  else confirmPendingAdd();
+  openCartPage();
+}, 400);
+// Some cart pages fill in their list a little later
+window.setTimeout(confirmPendingAdd, 2200);
+// Back to a cart page kept in memory: what it shows may be old, but the store can be asked again
+window.addEventListener('pageshow', (e) => {
+  if (!e.persisted) return;
+  openedCartFor = '';
+  waitingAdds = [];
+  if (canAskStore(detectedPlatform)) openCartPage();
+});
