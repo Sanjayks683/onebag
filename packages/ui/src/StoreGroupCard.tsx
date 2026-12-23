@@ -34,7 +34,13 @@ interface StoreGroupCardProps {
   onIgnoreStore?: (origin: string) => void;
 }
 
-export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
+/** Same props, looking inside `items`: the list is rebuilt on every change even when this store's items are not. */
+function sameProps(a: StoreGroupCardProps, b: StoreGroupCardProps): boolean {
+  if (a.items.length !== b.items.length || a.items.some((item, i) => item !== b.items[i])) return false;
+  return (Object.keys(b) as Array<keyof StoreGroupCardProps>).every((k) => k === 'items' || a[k] === b[k]);
+}
+
+export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGroupCard({
   origin,
   cardId,
   store,
@@ -50,7 +56,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
   onMarkStoreBought,
   onClearStore,
   onIgnoreStore,
-}) => {
+}) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -226,7 +232,7 @@ export const StoreGroupCard: React.FC<StoreGroupCardProps> = ({
       </div>
     </section>
   );
-};
+}, sameProps);
 
 function safeHost(origin: string): string {
   try {

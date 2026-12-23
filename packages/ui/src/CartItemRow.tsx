@@ -30,7 +30,8 @@ interface CartItemRowProps {
   hasConflict?: boolean;
 }
 
-export const CartItemRow: React.FC<CartItemRowProps> = ({
+/** Memoized: in a large bag, changing one item must not redraw all the others. */
+export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
   item,
   displayCurrency,
   compact = false,
@@ -43,7 +44,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
   onSaveToggle,
   onRemove,
   hasConflict = false,
-}) => {
+}) {
   // Remember which photo failed, not just that one did: the cached copy arrives later under a new URL
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
@@ -234,7 +235,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
       </div>
     </article>
   );
-};
+});
 
 function capitalize(s: string): string {
   return s.replace(/\b\w/g, (c) => c.toUpperCase());

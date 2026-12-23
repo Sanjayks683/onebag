@@ -1019,11 +1019,24 @@ export async function deleteAllData(): Promise<void> {
   await updateExtensionBadge();
 }
 
+let badgeTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Counting means reading the whole bag, so a burst of changes is counted once, after it settles. */
 export async function updateExtensionBadge(): Promise<void> {
   if (typeof chrome === 'undefined' || !chrome.action?.setBadgeText) return;
-  const active = await db.items.filter((i) => i.status === 'in_bag' && !i.deletedAt).toArray();
-  const total = active.reduce((s, i) => s + i.quantity, 0);
-  await chrome.action.setBadgeText({ text: total > 0 ? String(total) : '' });
+  clearTimeout(badgeTimer);
+  badgeTimer = setTimeout(() => void refreshBadge().catch(() => {}), 250);
+}
+
+async function refreshBadge(): Promise<void> {
+  let total = 0;
+  await db.items
+    .where('status')
+    .equals('in_bag')
+    .each((i) => {
+      if (!i.deletedAt) total += i.quantity;
+    });
+  await chrome.action.setBadgeText({ text: total > 999 ? '999+' : total > 0 ? String(total) : '' });
   await chrome.action.setBadgeBackgroundColor({ color: '#1F1B16' });
 }
 

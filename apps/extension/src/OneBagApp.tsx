@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   DEFAULT_SETTINGS,
@@ -121,6 +121,45 @@ const BagSkeleton: React.FC<{ rows: number }> = ({ rows }) => (
   </div>
 );
 
+const NO_CONFLICTS: Set<string> = new Set();
+
+/** Reading the bag returns fresh objects every time; hand back the previous one for every item that didn't change. */
+function useStableItems(items: CartItemRecord[] | undefined): CartItemRecord[] | undefined {
+  const previous = useRef(new Map<string, CartItemRecord>());
+  return useMemo(() => {
+    if (!items) return undefined;
+    const next = new Map<string, CartItemRecord>();
+    for (const item of items) {
+      const old = previous.current.get(item.id);
+      const same =
+        old &&
+        old.updatedAt === item.updatedAt &&
+        old.quantity === item.quantity &&
+        old.priceMinor === item.priceMinor &&
+        old.status === item.status &&
+        old.deletedAt === item.deletedAt &&
+        old.imageUrl === item.imageUrl &&
+        old.estimatedWears === item.estimatedWears;
+      next.set(item.id, same ? old : item);
+    }
+    previous.current = next;
+    return Array.from(next.values());
+  }, [items]);
+}
+
+/** Functions whose identity never changes but which always run the latest version, so memoized rows stay memoized. */
+function useStableHandlers<T extends Record<string, (...args: any[]) => unknown>>(handlers: T): T {
+  const latest = useRef(handlers);
+  latest.current = handlers;
+  return useMemo(
+    () =>
+      Object.fromEntries(
+        Object.keys(handlers).map((name) => [name, (...args: unknown[]) => void latest.current[name]!(...args)]),
+      ) as T,
+    [],
+  );
+}
+
 function groupItemsByStore(items: CartItemRecord[]): Array<[string, CartItemRecord[]]> {
   const map = new Map<string, CartItemRecord[]>();
   for (const item of items) {
@@ -144,7 +183,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const [addNotice, setAddNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
-  const itemsQuery = useLiveQuery(async () => db.items.toArray(), []);
+  const itemsQuery = useStableItems(useLiveQuery(async () => db.items.toArray(), []));
   const storesQuery = useLiveQuery(async () => db.stores.toArray(), []);
   const logsQuery = useLiveQuery(async () => db.logs.orderBy('timestamp').reverse().toArray(), []);
 
@@ -664,6 +703,27 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     }
   };
 
+  const on = useStableHandlers({
+    qty: handleQtyChange,
+    variantQty: handleVariantQtyChange,
+    open: (item: CartItemRecord) => setInspectItemId(item.id),
+    save: handleSaveToggle,
+    remove: handleRemove,
+    ignoreStore: handleIgnoreStore,
+    // Scoped to the department the card is shown in: the same store can have a card in two of them
+    boughtWardrobe: (o: string) => handleMarkStoreBought(o, 'wardrobe'),
+    boughtBeauty: (o: string) => handleMarkStoreBought(o, 'beauty'),
+    boughtAccessories: (o: string) => handleMarkStoreBought(o, 'accessories'),
+    clearWardrobe: (o: string) => handleClearStore(o, 'wardrobe'),
+    clearBeauty: (o: string) => handleClearStore(o, 'beauty'),
+    clearAccessories: (o: string) => handleClearStore(o, 'accessories'),
+  });
+  const storeActions: Record<DepartmentId, { bought: (o: string) => void; clear: (o: string) => void }> = {
+    wardrobe: { bought: on.boughtWardrobe, clear: on.clearWardrobe },
+    beauty: { bought: on.boughtBeauty, clear: on.clearBeauty },
+    accessories: { bought: on.boughtAccessories, clear: on.clearAccessories },
+  };
+
   const renderDepartmentTabs = () => {
     if (populatedDepts.length <= 1) return null;
     return (
@@ -774,14 +834,14 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             items={storeItems}
             displayCurrency={displayCurrency}
             compact={compactView}
-            conflictItemIds={deptId === 'beauty' ? conflictItemIds : new Set()}
-            onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
-            onVariantQtyChange={(id, vl, qty) => void handleVariantQtyChange(id, vl, qty)}
-            onOpenInsights={(item) => setInspectItemId(item.id)}
-            onSaveToggle={(id) => void handleSaveToggle(id)}
-            onMarkStoreBought={(o) => void handleMarkStoreBought(o, deptId)}
-            onClearStore={(o) => void handleClearStore(o, deptId)}
-            onIgnoreStore={(o) => void handleIgnoreStore(o)}
+            conflictItemIds={deptId === 'beauty' ? conflictItemIds : NO_CONFLICTS}
+            onQtyChange={on.qty}
+            onVariantQtyChange={on.variantQty}
+            onOpenInsights={on.open}
+            onSaveToggle={on.save}
+            onMarkStoreBought={storeActions[deptId].bought}
+            onClearStore={storeActions[deptId].clear}
+            onIgnoreStore={on.ignoreStore}
           />
         ))}
       </section>
@@ -1114,10 +1174,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                         storeLogoDataUrl={storesMap.get(item.origin)?.logoDataUrl ?? null}
                         storeOrigin={item.origin}
                         hasConflict={conflictItemIds.has(item.id)}
-                        onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
-                        onVariantQtyChange={(id, vl, qty) => void handleVariantQtyChange(id, vl, qty)}
-                        onOpenInsights={(i) => setInspectItemId(i.id)}
-                        onSaveToggle={(id) => void handleSaveToggle(id)}
+                        onQtyChange={on.qty}
+                        onVariantQtyChange={on.variantQty}
+                        onOpenInsights={on.open}
+                        onSaveToggle={on.save}
                       />
                     ))}
                   </section>
@@ -1310,10 +1370,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                           storeBadgeName={storesMap.get(item.origin)?.displayName || domainToDisplayName(item.origin)}
                           storeLogoDataUrl={storesMap.get(item.origin)?.logoDataUrl ?? null}
                           storeOrigin={item.origin}
-                          onQtyChange={(id, qty) => void handleQtyChange(id, qty)}
-                          onVariantQtyChange={(id, vl, qty) => void handleVariantQtyChange(id, vl, qty)}
-                          onOpenInsights={(i) => setInspectItemId(i.id)}
-                          onSaveToggle={(id) => void handleSaveToggle(id)}
+                          onQtyChange={on.qty}
+                          onVariantQtyChange={on.variantQty}
+                          onOpenInsights={on.open}
+                          onSaveToggle={on.save}
                           onRemove={(id) => void handleRemove(id)}
                         />
                       ))}
@@ -1350,7 +1410,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               items={allItems}
               settings={localSettings}
               initialDepartment={effectiveDept}
-              onOpenInsights={(item) => setInspectItemId(item.id)}
+              onOpenInsights={on.open}
               onSaveForLater={(id) => void handleSaveToggle(id)}
               onSwitchCheaper={(itemId) => {
                 const item = allItems.find((i) => i.id === itemId);

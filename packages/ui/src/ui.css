@@ -759,6 +759,9 @@
   padding: 16px 18px;
   border-bottom: 1px solid var(--ob-border);
   transition: background-color var(--ob-dur-fast) var(--ob-ease);
+  /* The browser skips drawing rows that are off screen, which keeps very large bags quick */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
 }
 
 .ob-item:last-child {
