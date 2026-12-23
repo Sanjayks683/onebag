@@ -2,19 +2,13 @@
   "manifest_version": 3,
   "name": "OneBag — Universal Lifestyle Cart",
   "version": "0.1.0",
-  "description": "One clean, private bag across every clothing, footwear, skincare, and makeup store you shop. Zero accounts, zero tracking.",
+  "description": "See your clothing, shoe and beauty shopping bags together in one private place. No account, no ads, no tracking.",
   "permissions": [
     "sidePanel",
     "favicon"
   ],
   "host_permissions": [
     "<all_urls>"
-  ],
-  "optional_host_permissions": [
-    "http://127.0.0.1:1234/*",
-    "https://world.openbeautyfacts.org/*",
-    "https://serpapi.com/*",
-    "https://google.serper.dev/*"
   ],
   "background": {
     "service_worker": "background.js",

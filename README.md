@@ -68,10 +68,11 @@ Open `http://localhost:5173`.
 
 - **Permissions:** strictly `["sidePanel", "favicon"]`.
 - **Storage:** 100% local in browser IndexedDB (`onebag_local_v1`) — persists after closing the browser.
-- **Optional hosts:** `world.openbeautyfacts.org`, `serpapi.com`, `google.serper.dev`, and local `127.0.0.1:1234` sit in `optional_host_permissions` and are never contacted unless you opt in.
+- **Outside services:** ingredient lookup, price search and the assistant are contacted only when you press their button; the last two also need your own setup first.
 - **Safe exports:** exported JSON backups automatically strip any saved API keys.
 - **Sanitized network relay:** cookies, headers, and PII are stripped before leaving the page context.
-- **Only the store you're on:** to see what is in your cart, OneBag may ask that same store for it, exactly like the store's own pages do. Nobody else is contacted.
+- **Only the store you're on:** to see what is in your cart, OneBag may ask that same store for it, exactly like the store's own pages do.
+- **Full details:** see the [Privacy Policy](PRIVACY.md).
 
 ---
 
