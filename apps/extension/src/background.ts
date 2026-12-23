@@ -3,6 +3,7 @@ import {
   db,
   getSettings,
   markStorePurchasedOnThankYou,
+  notePriceSeen,
   reconcileStoreCartSnapshot,
   removeFromStoreCart,
   restoreItemRecords,
@@ -158,6 +159,14 @@ const handlers: Record<string, Handler> = {
 
   ONEBAG_MARK_PURCHASED: async (msg) =>
     withToastSetting(markStorePurchasedOnThankYou(String(msg.origin), typeof msg.orderKey === 'string' ? msg.orderKey : null)),
+
+  ONEBAG_PRICE_SEEN: async (msg) => {
+    const [drop, settings] = await Promise.all([
+      notePriceSeen(String(msg.origin), msg.candidate as ExtractedProductCandidate),
+      getSettings(),
+    ]);
+    return { drop: settings.showCaptureToast ? drop : null };
+  },
 
   ONEBAG_RESTORE_ITEMS: async (msg) => {
     await restoreItemRecords(Array.isArray(msg.records) ? (msg.records as CartItemRecord[]) : []);

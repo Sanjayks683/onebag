@@ -48,7 +48,7 @@ export function sanitizeImportedItem(raw: unknown): CartItemRecord | null {
   const variants: ItemVariantLine[] = (Array.isArray(raw.variants) ? raw.variants : []).filter(isObject).flatMap((v) => {
     const label = text(v.label);
     return label
-      ? [{ label, quantity: quantity(v.quantity), priceMinor: money(v.priceMinor), sku: text(v.sku), inStoreCart: v.inStoreCart === true }]
+      ? [{ label, quantity: quantity(v.quantity), priceMinor: money(v.priceMinor), sku: text(v.sku), inStoreCart: v.inStoreCart === true, addedPriceMinor: money(v.addedPriceMinor) || undefined }]
       : [];
   });
 
@@ -90,6 +90,7 @@ export function sanitizeImportedItem(raw: unknown): CartItemRecord | null {
     sku: text(raw.sku),
     inStoreCart: typeof raw.inStoreCart === 'boolean' ? raw.inStoreCart : undefined,
     priceMinor: money(raw.priceMinor),
+    addedPriceMinor: money(raw.addedPriceMinor) || undefined,
     mrpMinor: money(raw.mrpMinor) || null,
     currency: text(raw.currency)?.toUpperCase() ?? 'INR',
     quantity: variants.length > 1 ? variants.reduce((s, v) => s + v.quantity, 0) : quantity(raw.quantity),

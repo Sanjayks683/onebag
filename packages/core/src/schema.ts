@@ -174,6 +174,8 @@ export interface ItemVariantLine {
   label: string;
   quantity: number;
   priceMinor: number;
+  /** Unit price when the shopper added it, for "price dropped since you added it". */
+  addedPriceMinor?: number;
   sku?: string | null;
   /** True once this line was seen in (or added to) the store's own cart. */
   inStoreCart?: boolean;
@@ -194,6 +196,8 @@ export interface CartItemRecord {
   /** True once this item was seen in (or added to) the store's own cart. Only those are removed by cart sync. */
   inStoreCart?: boolean;
   priceMinor: number;
+  /** Unit price when the shopper added it (single-size items; sized ones keep it per line). */
+  addedPriceMinor?: number;
   mrpMinor: number | null;
   currency: string;
   quantity: number;
@@ -294,6 +298,8 @@ export interface ExtractedProductCandidate {
   imageUrl?: string | null;
   variantLabel?: string | null;
   priceMinor?: number | null;
+  /** The price depends on the size and this one may not be the shopper's size. */
+  priceVaries?: boolean;
   mrpMinor?: number | null;
   currency?: string | null;
   quantity?: number;

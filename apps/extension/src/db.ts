@@ -11,7 +11,9 @@ import {
   domainToDisplayName,
   formatVariantSummary,
   isAuthoritativeFullSnapshot,
+  getPriceChangeMinor,
   isListingLikeUrl,
+  isPlausiblePriceUpdate,
   makeId,
   parseFabric,
   parseUnitSize,
@@ -23,6 +25,7 @@ import {
   variantLabelsOverlap,
   type CaptureLogEntry,
   type CartItemRecord,
+  type CategoryId,
   type ExtractedProductCandidate,
   type ItemVariantLine,
   type OneBagSettings,
@@ -101,6 +104,7 @@ function linesOf(item: CartItemRecord): ItemVariantLine[] {
         only?.label || splitVariantTitleSuffix(item.title, item.variantLabel).extractedVariant || item.variantLabel || STANDARD,
       quantity: item.quantity,
       priceMinor: only?.priceMinor ?? item.priceMinor,
+      addedPriceMinor: only?.addedPriceMinor ?? item.addedPriceMinor,
       sku: only?.sku ?? item.sku ?? null,
       inStoreCart: only?.inStoreCart ?? item.inStoreCart,
     },
@@ -110,7 +114,7 @@ function linesOf(item: CartItemRecord): ItemVariantLine[] {
 /** The item fields derived from its lines, kept in step so quantity, price and totals can never disagree. */
 function fieldsFromLines(
   lines: ItemVariantLine[],
-): Pick<CartItemRecord, 'variants' | 'variantLabel' | 'quantity' | 'priceMinor' | 'sku' | 'inStoreCart'> {
+): Pick<CartItemRecord, 'variants' | 'variantLabel' | 'quantity' | 'priceMinor' | 'addedPriceMinor' | 'sku' | 'inStoreCart'> {
   const single = lines.length === 1 ? lines[0]! : null;
   const plain = single?.label === STANDARD;
   return {
@@ -118,6 +122,7 @@ function fieldsFromLines(
     variantLabel: plain ? null : formatVariantSummary(lines),
     quantity: lines.reduce((s, v) => s + v.quantity, 0),
     priceMinor: lines[0]!.priceMinor,
+    addedPriceMinor: single?.addedPriceMinor,
     sku: single ? (single.sku ?? null) : null,
     inStoreCart: lines.some((v) => v.inStoreCart),
   };
@@ -126,7 +131,17 @@ function fieldsFromLines(
 /** Re-express an item's prices in another currency (the store switched region, or the shopper did). */
 function linesInCurrency(lines: ItemVariantLine[], from: string, to: string): ItemVariantLine[] {
   if (from.toUpperCase() === to.toUpperCase()) return lines;
-  return lines.map((v) => ({ ...v, priceMinor: convertMinor(v.priceMinor, from, to) }));
+  return lines.map((v) => ({
+    ...v,
+    priceMinor: convertMinor(v.priceMinor, from, to),
+    addedPriceMinor: v.addedPriceMinor ? convertMinor(v.addedPriceMinor, from, to) : undefined,
+  }));
+}
+
+/** Give a line its new price while remembering what it cost when the shopper added it. */
+function repriced(line: ItemVariantLine, priceMinor: number): ItemVariantLine {
+  if (priceMinor <= 0) return line;
+  return { ...line, priceMinor, addedPriceMinor: line.addedPriceMinor ?? (line.priceMinor > 0 ? line.priceMinor : priceMinor) };
 }
 
 /**
@@ -240,9 +255,8 @@ async function upsertInTransaction(
     let undo: CaptureUndoInfo;
     if (prev) {
       lines[matchIdx] = {
-        ...prev,
+        ...repriced(prev, priceMinor),
         quantity: c.quantityIsTotal ? quantity : Math.min(99, prev.quantity + quantity),
-        priceMinor: priceMinor > 0 ? priceMinor : prev.priceMinor,
         sku: c.sku || prev.sku || null,
         inStoreCart: inStoreCart || wasInStoreCart(existing, prev),
       };
@@ -257,6 +271,7 @@ async function upsertInTransaction(
         label: variantText,
         quantity,
         priceMinor: priceMinor > 0 ? priceMinor : lines[0]!.priceMinor,
+        addedPriceMinor: priceMinor > 0 ? priceMinor : undefined,
         sku: c.sku ?? null,
         inStoreCart,
       });
@@ -307,7 +322,9 @@ async function upsertInTransaction(
     title: resolvedTitle,
     brand: c.brand || null,
     imageUrl: safeImageUrl,
-    ...fieldsFromLines([{ label: variantText, quantity, priceMinor, sku: c.sku ?? null, inStoreCart }]),
+    ...fieldsFromLines([
+      { label: variantText, quantity, priceMinor, addedPriceMinor: priceMinor || undefined, sku: c.sku ?? null, inStoreCart },
+    ]),
     mrpMinor: c.mrpMinor && Number.isFinite(c.mrpMinor) && c.mrpMinor > priceMinor ? Math.round(c.mrpMinor) : null,
     currency,
     category,
@@ -424,6 +441,70 @@ export async function updateItemVariantQty(itemId: string, variantLabel: string,
     await db.items.update(itemId, lines.length > 0 ? { ...fieldsFromLines(lines), updatedAt: now } : { deletedAt: now, updatedAt: now });
   });
   await announceChange();
+}
+
+/** Details the shopper can correct by hand. A price they type becomes the new starting point for price drops. */
+export async function updateItemDetails(
+  itemId: string,
+  patch: { category?: CategoryId; priceMinor?: number; note?: string | null },
+): Promise<void> {
+  await db.transaction('rw', db.items, async () => {
+    const item = await db.items.get(itemId);
+    if (!item) return;
+    const lines = linesOf(item);
+    const price = patch.priceMinor ?? 0;
+    const newPrice = lines.length === 1 && price > 0 && price !== lines[0]!.priceMinor;
+    if (newPrice) lines[0] = { ...lines[0]!, priceMinor: Math.round(price), addedPriceMinor: Math.round(price) };
+    await db.items.update(itemId, {
+      ...(newPrice ? fieldsFromLines(lines) : {}),
+      ...(newPrice && item.mrpMinor && item.mrpMinor <= price ? { mrpMinor: null } : {}),
+      ...(patch.category ? { category: patch.category } : {}),
+      ...(patch.note !== undefined ? { note: patch.note?.trim().slice(0, 280) || null } : {}),
+      updatedAt: Date.now(),
+    });
+  });
+  await announceChange();
+}
+
+/**
+ * The shopper is looking at a product they already have in their bag or saved list: pick up its current price.
+ * Returns the item when it is now cheaper than when they added it and this visit is what revealed that.
+ */
+export async function notePriceSeen(
+  origin: string,
+  seen: ExtractedProductCandidate,
+): Promise<{ title: string; dropMinor: number; currency: string } | null> {
+  const price = seen.priceMinor;
+  // Without a selected size, a price that depends on the size could be anyone's
+  if (!price || price <= 0 || !seen.currency || seen.priceVaries || isListingLikeUrl(seen.productUrl)) return null;
+  const currency = seen.currency.toUpperCase();
+  const key = buildProductGroupKey(origin, seen.productUrl);
+
+  const result = await db.transaction('rw', db.items, async () => {
+    const item = await db.items
+      .where('origin')
+      .equals(origin)
+      .filter((i) => !i.deletedAt && !i.isSample && i.status !== 'purchased' && i.currency.toUpperCase() === currency && groupKeyOf(i) === key)
+      .first();
+    if (!item) return null;
+
+    const before = getPriceChangeMinor(item) ?? 0;
+    let changed = false;
+    const lines = linesOf(item).map((line) => {
+      const sameSize = !seen.variantLabel || line.label === STANDARD || doesVariantLabelMatch(line.label, seen.variantLabel);
+      if (!sameSize || price === line.priceMinor || !isPlausiblePriceUpdate(line.priceMinor, price)) return line;
+      changed = true;
+      return repriced(line, price);
+    });
+    if (!changed) return null;
+
+    const next: CartItemRecord = { ...item, ...fieldsFromLines(lines), updatedAt: Date.now() };
+    await db.items.put(next);
+    const after = getPriceChangeMinor(next) ?? 0;
+    return { drop: after < 0 && after < before ? { title: next.title, dropMinor: -after, currency } : null };
+  });
+  if (result) await announceChange();
+  return result?.drop ?? null;
 }
 
 /** Forget that an item was in the store's cart, so a later cart sync can't take away what the shopper just put back. */
@@ -667,7 +748,7 @@ export async function reconcileStoreCartSnapshot(
           updatedQty += 1;
         }
         if (!line.inStoreCart) confirmedNow = true;
-        kept.push({ ...line, quantity, priceMinor, sku: line.sku || match.sku || null, inStoreCart: true });
+        kept.push({ ...repriced(line, priceMinor), quantity, sku: line.sku || match.sku || null, inStoreCart: true });
       });
 
       if (!visibleChange) {

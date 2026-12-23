@@ -6,6 +6,7 @@ import {
   DEPARTMENT_ORDER,
   analyzeSkincareBag,
   buildOfferSwitchPatch,
+  buildShareText,
   convertMinor,
   detectActives,
   detectOverlaps,
@@ -64,6 +65,7 @@ import {
   softDeleteItems,
   undoCapturedItem,
   updateExtensionBadge,
+  updateItemDetails,
   updateItemQty,
   updateItemVariantQty,
   upsertCapturedProduct,
@@ -79,7 +81,8 @@ type SortMode = 'store' | 'price-desc' | 'price-asc' | 'recent';
 
 interface UndoToastState {
   message: string;
-  restore: () => Promise<void>;
+  /** Missing for confirmations with nothing to undo. */
+  restore?: () => Promise<void>;
 }
 
 interface OneBagAppProps {
@@ -262,7 +265,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     const q = search.trim().toLowerCase();
     const list = deptItems.filter((i) => {
       if (categoryFilter !== 'all' && i.category !== categoryFilter) return false;
-      if (q && !`${i.title} ${i.brand ?? ''} ${i.variantLabel ?? ''} ${i.origin}`.toLowerCase().includes(q)) {
+      if (q && !`${i.title} ${i.brand ?? ''} ${i.variantLabel ?? ''} ${i.note ?? ''} ${i.origin}`.toLowerCase().includes(q)) {
         return false;
       }
       return true;
@@ -408,6 +411,25 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         notifySync();
       },
     });
+  };
+
+  /** Phones and tablets get the system share sheet; on a computer the list goes to the clipboard, ready to paste. */
+  const handleShare = async () => {
+    const text = buildShareText(deptItems, displayCurrency);
+    if (window.matchMedia('(pointer: coarse)').matches && navigator.share) {
+      try {
+        await navigator.share({ title: 'My bag', text });
+      } catch {
+        // Closed without sharing
+      }
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setToast({ message: 'List copied. Paste it into a message to share it.' });
+    } catch {
+      setToast({ message: "Your browser didn't allow copying the list." });
+    }
   };
 
   const handleUpdateWears = async (id: string, wears: number) => {
@@ -895,6 +917,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           onSaveToggle={(id) => void handleSaveToggle(id)}
           onMarkBought={(id) => void handleMarkBought(id)}
           onRemove={(id) => void handleRemove(id)}
+          onUpdateDetails={updateItemDetails}
           onRunPriceCheck={handleRunPriceCheck}
           onFetchInci={handleFetchInci}
         />
@@ -910,10 +933,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         {toast && (
           <UndoToast
             message={toast.message}
-            onUndo={() => {
-              void toast.restore();
-              setToast(null);
-            }}
+            onUndo={
+              toast.restore &&
+              (() => {
+                void toast.restore?.();
+                setToast(null);
+              })
+            }
             onDismiss={() => setToast(null)}
           />
         )}
@@ -1226,13 +1252,16 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     <span className="ob-arrow">→</span>
                   </button>
 
-                  {!localSettings.monthlyBudgetMinor && (
-                    <div style={{ display: 'flex', justifyContent: 'center' }}>
+                  <div style={{ display: 'flex', justifyContent: 'center', gap: 20, flexWrap: 'wrap' }}>
+                    <button type="button" className="ob-text-btn" onClick={() => void handleShare()}>
+                      Share this list
+                    </button>
+                    {!localSettings.monthlyBudgetMinor && (
                       <button type="button" className="ob-text-btn" onClick={() => setTab('settings')}>
                         Set a monthly budget
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               </aside>
             </div>
@@ -1364,6 +1393,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         onSaveToggle={(id) => void handleSaveToggle(id)}
         onMarkBought={(id) => void handleMarkBought(id)}
         onRemove={(id) => void handleRemove(id)}
+        onUpdateDetails={updateItemDetails}
         onRunPriceCheck={handleRunPriceCheck}
         onFetchInci={handleFetchInci}
         onApplyOffer={(id, offer) => {
@@ -1383,10 +1413,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       {toast && (
           <UndoToast
             message={toast.message}
-            onUndo={() => {
-              void toast.restore();
-              setToast(null);
-            }}
+            onUndo={
+              toast.restore &&
+              (() => {
+                void toast.restore?.();
+                setToast(null);
+              })
+            }
             onDismiss={() => setToast(null)}
           />
         )}

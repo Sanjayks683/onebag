@@ -8,16 +8,28 @@ import {
   formatUnitPrice,
   formatUnitSize,
   getItemLineTotalMinor,
+  getPriceChangeMinor,
   isPlaceholderOrigin,
   safeHttpUrl,
   type ActiveKey,
   type CartItemRecord,
   type CurrencyCode,
+  type MatchStatus,
   type OneBagSettings,
   type RoutineConflict,
 } from '@onebag/core';
 import { IconArrowUpRight, IconCheck, IconClose, IconRefresh, IconTrash } from './Icons.tsx';
+import { EditDetails, type ItemDetailsPatch } from './EditDetails.tsx';
 import { useDialog } from './useDialog.ts';
+
+const MATCH_LABELS: Record<MatchStatus, string> = {
+  exact_match: 'same product',
+  better_pack: 'bigger pack',
+  different_size: 'different size',
+  possible_dupe: 'different product',
+  possible_counterfeit: 'suspiciously cheap',
+  unverified: 'price not checked',
+};
 
 interface ItemInsightsDrawerProps {
   item: CartItemRecord | null;
@@ -30,6 +42,7 @@ interface ItemInsightsDrawerProps {
   onSaveToggle: (id: string) => void;
   onMarkBought: (id: string) => void;
   onRemove: (id: string) => void;
+  onUpdateDetails: (id: string, patch: ItemDetailsPatch) => Promise<void>;
   onApplyOffer?: (itemId: string, offer: CartItemRecord['alternateOffers'][number]) => void;
   onRunPriceCheck?: (item: CartItemRecord) => Promise<void>;
   onFetchInci?: (item: CartItemRecord) => Promise<void>;
@@ -46,6 +59,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
   onSaveToggle,
   onMarkBought,
   onRemove,
+  onUpdateDetails,
   onApplyOffer,
   onRunPriceCheck,
   onFetchInci,
@@ -66,6 +80,8 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
   if (!item) return null;
 
   const currentMinor = convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency);
+  const priceChange = getPriceChangeMinor(item);
+  const priceMissing = currentMinor <= 0;
   const unitPrice = !item.variants || item.variants.length <= 1 ? formatUnitPrice(item.priceMinor, item.currency, item.unitSize) : null;
   const sizeLabel = formatUnitSize(item.unitSize);
   const compareLinks = buildSmartCompareLinks(item, settings.region);
@@ -126,7 +142,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
               {item.title}
             </h2>
             <div className="ob-tabular" style={{ marginTop: 6, fontSize: 13, color: 'var(--ob-ink-soft)' }}>
-              {formatMoney(currentMinor, displayCurrency)}
+              {priceMissing ? 'Price missing' : formatMoney(currentMinor, displayCurrency)}
               {item.variants && item.variants.length > 1
                 ? ` · ${item.variants.map((v) => `${v.label} ×${v.quantity}`).join(', ')}`
                 : (
@@ -136,6 +152,12 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                   </>
                 )}
             </div>
+            {priceChange !== null && (
+              <div style={{ marginTop: 5, fontSize: 12.5, fontWeight: 600, color: priceChange < 0 ? 'var(--ob-success)' : 'var(--ob-muted)' }}>
+                {formatMoney(convertMinor(Math.abs(priceChange), item.currency, displayCurrency), displayCurrency)}{' '}
+                {priceChange < 0 ? 'cheaper' : 'more'} than when you added it
+              </div>
+            )}
           </div>
           <button type="button" className="ob-icon-btn" aria-label="Close item details" onClick={onClose}>
             <IconClose size={17} />
@@ -143,10 +165,12 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
         </div>
 
         <div className="ob-drawer-body">
+          {priceMissing && <EditDetails item={item} onSave={onUpdateDetails} />}
+
           {/* Alternate Store Price Comparison */}
           <section className="ob-panel">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-              <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600 }}>Compare elsewhere</h3>
+              <h3 className="ob-panel-title" style={{ margin: 0 }}>Compare elsewhere</h3>
               {canAutoCheck && onRunPriceCheck && (
                 <button
                   type="button"
@@ -223,8 +247,8 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
             {excludedOffers.length > 0 && (
               <div style={{ fontSize: 11.5, color: 'var(--ob-muted)', marginBottom: 12, lineHeight: 1.45 }}>
-                Excluded from "cheaper" badge:{' '}
-                {excludedOffers.map((o) => `${o.merchant} (${o.matchStatus.replace(/_/g, ' ')})`).join(', ')}.
+                Not counted as cheaper:{' '}
+                {excludedOffers.map((o) => `${o.merchant} (${MATCH_LABELS[o.matchStatus] ?? 'not checked'})`).join(', ')}.
               </div>
             )}
 
@@ -253,7 +277,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
             </div>
             {!canAutoCheck && (
               <div style={{ marginTop: 10, fontSize: 11.5, color: 'var(--ob-muted)' }}>
-                These links open a search in each store. To see prices here instead, add a price-comparison key in Settings.
+                Each link searches that store for this product.
               </div>
             )}
           </section>
@@ -262,10 +286,10 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
           {(item.category === 'skincare' || item.detectedActives.length > 0 || item.gtin) && (
             <section className="ob-panel">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
-                <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600 }}>Ingredients & routine</h3>
+                <h3 className="ob-panel-title" style={{ margin: 0 }}>Ingredients & routine</h3>
                 {item.gtin && onFetchInci && (
                   <button type="button" className="ob-text-btn" disabled={fetchingInci} onClick={handleFetchInci}>
-                    {fetchingInci ? 'Loading…' : 'Lookup INCI'}
+                    {fetchingInci ? 'Looking…' : 'Find ingredients'}
                   </button>
                 )}
               </div>
@@ -292,7 +316,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                 </div>
               ) : (
                 <div style={{ fontSize: 12, color: 'var(--ob-muted)', marginBottom: 8 }}>
-                  No major actives detected from the product label.
+                  No key ingredients found on the label.
                 </div>
               )}
 
@@ -315,7 +339,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
               {item.ingredientsRaw && (
                 <details style={{ marginTop: 10 }}>
                   <summary style={{ fontSize: 11.5, color: 'var(--ob-muted)', cursor: 'pointer' }}>
-                    Full ingredient text
+                    Full ingredient list
                   </summary>
                   <p style={{ fontSize: 11.5, color: 'var(--ob-ink-soft)', lineHeight: 1.5, margin: '6px 0 0' }}>
                     {item.ingredientsRaw}
@@ -330,7 +354,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
           {/* Material / Fabric + Cost Per Wear */}
           <section className="ob-panel">
-            <h3 style={{ margin: '0 0 10px', fontSize: 13.5, fontWeight: 600 }}>Value breakdown</h3>
+            <h3 className="ob-panel-title">Value breakdown</h3>
             {item.fabric && (
               <div
                 style={{
@@ -377,6 +401,8 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
               <span>120</span>
             </div>
           </section>
+
+          {!priceMissing && <EditDetails item={item} onSave={onUpdateDetails} />}
 
           {/* Actions */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

@@ -18,6 +18,7 @@ import {
   findAddToCartElement,
   findCartActionElement,
   findCartUrl,
+  formatMoney,
   isCartPagePath,
   isExplicitEmptyCartPage,
   isThankYouPath,
@@ -167,8 +168,8 @@ function showBatchUndoToast(summary: string, restoreRecords: CartItemRecord[]): 
   showToast(summary, '#B44A2C', { type: 'ONEBAG_RESTORE_ITEMS', records: restoreRecords });
 }
 
-/** Small Shadow-DOM-isolated toast whose Undo button sends `undoMessage`. Stays while hovered or focused. */
-function showToast(text: string, dotColor: string, undoMessage: Record<string, unknown>): void {
+/** Small Shadow-DOM-isolated toast, with an Undo button when there is an `undoMessage` to send. Stays while hovered or focused. */
+function showToast(text: string, dotColor: string, undoMessage?: Record<string, unknown>): void {
   document.getElementById('onebag-toast-host')?.remove();
 
   const host = document.createElement('div');
@@ -225,9 +226,9 @@ function showToast(text: string, dotColor: string, undoMessage: Record<string, u
   label.className = 'label';
   label.textContent = text;
   const undoBtn = document.createElement('button');
-  undoBtn.textContent = 'Undo';
+  undoBtn.textContent = undoMessage ? 'Undo' : 'OK';
   undoBtn.addEventListener('click', () => {
-    void chrome.runtime.sendMessage(undoMessage).catch(() => {});
+    if (undoMessage) void chrome.runtime.sendMessage(undoMessage).catch(() => {});
     host.remove();
   });
   toastEl.append(dot, label, undoBtn);
@@ -270,6 +271,20 @@ function markPurchased(): void {
   chrome.runtime.sendMessage(
     { type: 'ONEBAG_MARK_PURCHASED', origin: window.location.origin, orderKey: orderKeyFromUrl(window.location.href) },
     handleSyncResponse,
+  );
+}
+
+/** On a product the shopper already has in OneBag, pass on today's price so they hear about a drop. */
+function checkSeenPrice(): void {
+  if (!siteActive || cameFromHistory()) return;
+  const { candidate } = extractFromJsonLd(document, window.location.href, extractSelectedVariant(document));
+  if (!candidate?.priceMinor) return;
+  chrome.runtime.sendMessage(
+    { type: 'ONEBAG_PRICE_SEEN', origin: window.location.origin, candidate },
+    (res: { ok?: boolean; drop?: { title: string; dropMinor: number; currency: string } | null } | undefined) => {
+      if (chrome.runtime.lastError || !res?.drop) return;
+      showToast(`${formatMoney(res.drop.dropMinor, res.drop.currency)} cheaper than when you added it`, '#4FB58E');
+    },
   );
 }
 
@@ -477,6 +492,7 @@ const recheckRoute = () => {
     window.setTimeout(() => {
       runClassification();
       checkCartLifecyclePages();
+      checkSeenPrice();
     }, 500);
   }
 };
@@ -485,5 +501,6 @@ window.setInterval(recheckRoute, 1200);
 
 runClassification();
 checkCartLifecyclePages();
+checkSeenPrice();
 // The MAIN-world script announces platform and currency before this one is listening, so ask for a repeat
 window.postMessage({ __onebag: true, type: 'ONEBAG_REQUEST_HINTS' }, '*');

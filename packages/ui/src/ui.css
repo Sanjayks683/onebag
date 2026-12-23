@@ -852,6 +852,22 @@
   margin-top: 2px;
 }
 
+.ob-item-note {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--ob-accent-line);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ob-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.ob-panel-title {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
 /* Multi-size / Multi-variant Consolidated Card Breakdown */
 .ob-variant-list {
   display: flex;
@@ -1240,6 +1256,12 @@
   color: var(--ob-ink);
   font-size: 13px;
   transition: border-color var(--ob-dur-fast) var(--ob-ease);
+}
+
+textarea.ob-input {
+  resize: vertical;
+  min-height: 58px;
+  line-height: 1.45;
 }
 
 .ob-input:focus,

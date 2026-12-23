@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   analyzeSkincareBag,
   buildProductGroupKey,
+  buildShareText,
   buildSmartCompareLinks,
   categorizeProduct,
   convertMinor,
@@ -270,6 +271,12 @@ describe('structured data', () => {
     expect(extractFromJsonLd(document, 'https://s.example/products/navy').candidate?.variantLabel).toBeNull();
   });
 
+  it('says when the price depends on the size', () => {
+    ld(group);
+    expect(extractFromJsonLd(document, 'https://s.example/products/navy').candidate?.priceVaries).toBe(true);
+    expect(extractFromJsonLd(document, 'https://s.example/products/navy', 'S').candidate?.priceVaries).toBe(false);
+  });
+
   it('does not show the dearest variant as a former price', () => {
     ld({ '@type': 'Product', name: 'Serum', offers: { '@type': 'AggregateOffer', lowPrice: 599, highPrice: 999, priceCurrency: 'INR' } });
     expect(extractFromJsonLd(document, 'https://s.example/p/serum').candidate).toMatchObject({ priceMinor: 59900, mrpMinor: null });
@@ -339,6 +346,19 @@ describe('price comparison', () => {
     expect(buildSmartCompareLinks(serum, 'gb').some((l) => l.url.includes('amazon.co.uk'))).toBe(true);
     expect(buildSmartCompareLinks(serum, 'eu')[0]!.url).toContain('gl=ie');
     expect(() => buildSmartCompareLinks({ ...serum, gtin: null, title: 'Tee \ud83d' })).not.toThrow();
+  });
+});
+
+describe('sharing the bag', () => {
+  it('lists products by store with clean links and leaves private notes out', () => {
+    const hoodie = { ...sample('sample-retinol-1'), quantity: 2, note: 'surprise for Sam', productUrl: 'https://www.nykaa.com/retinol?utm_source=x&id=7' };
+    const byHand = { ...hoodie, id: 'h', origin: 'https://manual.onebag.local', productUrl: 'https://manual.onebag.local/item', title: 'Scarf', priceMinor: 0 };
+    const text = buildShareText([hoodie, byHand], 'INR');
+    expect(text).toContain('My bag: 4 items');
+    expect(text).toContain('×2');
+    expect(text).toContain('https://www.nykaa.com/retinol?id=7');
+    expect(text).toContain('• Scarf');
+    expect(text).not.toMatch(/surprise|utm_|onebag\.local|₹0/);
   });
 });
 

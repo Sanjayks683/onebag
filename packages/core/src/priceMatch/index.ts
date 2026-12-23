@@ -340,6 +340,7 @@ export function buildOfferSwitchPatch(
       ? item.variants.map((v) => ({
           ...v,
           priceMinor: nextPrice,
+          addedPriceMinor: nextPrice,
           sku: null,
           inStoreCart: false,
         }))
@@ -351,6 +352,7 @@ export function buildOfferSwitchPatch(
     productGroupKey: nextGroupKey,
     fingerprint: nextFingerprint,
     priceMinor: nextPrice,
+    addedPriceMinor: nextPrice,
     mrpMinor: item.mrpMinor && item.currency.toUpperCase() === nextCurrency && item.mrpMinor > nextPrice ? item.mrpMinor : null,
     currency: nextCurrency,
     variants: nextVariants,

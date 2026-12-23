@@ -93,6 +93,7 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
   // If ProductGroup has variants, use the one named in the URL or selected on the page
   let activeNode = productNode;
   let variantIsKnown = true;
+  let priceVaries = false;
   if (Array.isArray(productNode.hasVariant) && productNode.hasVariant.length > 0) {
     const variants = productNode.hasVariant.filter((v): v is Record<string, unknown> => Boolean(v) && typeof v === 'object');
     const urlVariant = readVariantParam(pageUrl);
@@ -104,9 +105,17 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
     if (chosen) activeNode = { ...productNode, ...chosen };
     // Falling back to some in-stock size is fine for the price, but it is not the size the shopper picked
     variantIsKnown = Boolean(matched) || variants.length === 1;
+    const prices = new Set(variants.map((v) => String(pickOffer(v.offers)?.price ?? '')).filter(Boolean));
+    priceVaries = !variantIsKnown && prices.size > 1;
   }
 
   const offer = pickOffer(activeNode.offers);
+  if (Array.isArray(activeNode.offers)) {
+    priceVaries ||= new Set(activeNode.offers.map((o) => String((o as Record<string, unknown> | null)?.price ?? '')).filter(Boolean)).size > 1;
+  }
+  if (offer?.price === undefined && offer?.lowPrice !== undefined && offer.highPrice !== undefined) {
+    priceVaries ||= Number(offer.lowPrice) !== Number(offer.highPrice);
+  }
   const fallbackCurrency = inferCurrencyFromOrigin(origin);
   const priceSpecs = (Array.isArray(offer?.priceSpecification) ? offer.priceSpecification : [offer?.priceSpecification]).filter(
     (p): p is Record<string, unknown> => Boolean(p) && typeof p === 'object',
@@ -166,6 +175,7 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
       imageUrl: readImage(activeNode.image, origin) ?? fallbackStubImage,
       variantLabel: variantIsKnown && variantParts.length > 0 ? variantParts.join(' · ') : null,
       priceMinor: parsedPrice?.priceMinor ?? null,
+      priceVaries,
       mrpMinor: parsedMrp && parsedPrice && parsedMrp.priceMinor > parsedPrice.priceMinor ? parsedMrp.priceMinor : null,
       currency: parsedPrice?.currency ?? offerCurrency ?? fallbackCurrency,
       quantity: 1,

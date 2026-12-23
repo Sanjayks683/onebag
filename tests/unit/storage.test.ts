@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { CartItemRecord, ExtractedProductCandidate } from '@onebag/core';
-import { getItemLineTotalMinor } from '@onebag/core';
+import { getItemLineTotalMinor, getPriceChangeMinor } from '@onebag/core';
 import {
   attachCapturedMedia,
   clearSampleBag,
@@ -11,11 +11,13 @@ import {
   importBackupJson,
   loadSampleBag,
   markStorePurchasedOnThankYou,
+  notePriceSeen,
   reconcileStoreCartSnapshot,
   removeFromStoreCart,
   restoreItemRecords,
   setItemsStatus,
   undoCapturedItem,
+  updateItemDetails,
   updateItemQty,
   updateStoreCartItemQty,
   upsertCapturedProduct,
@@ -215,6 +217,67 @@ describe('opening the dashboard', () => {
     const [now] = await live();
     expect(now!.quantity).toBe(3);
     expect(getItemLineTotalMinor(now!)).toBe(300000);
+  });
+});
+
+describe('price drops', () => {
+  const seen = (over: Partial<ExtractedProductCandidate> = {}) => notePriceSeen(S, product({ variantLabel: null, source: 'json-ld', ...over }));
+
+  it('reports a drop once and keeps it on the item', async () => {
+    await savedOnly();
+    expect(await seen({ priceMinor: 80000 })).toMatchObject({ dropMinor: 20000, currency: 'INR' });
+    expect(await seen({ priceMinor: 80000 })).toBeNull();
+    const [item] = await live();
+    expect(item!.priceMinor).toBe(80000);
+    expect(getPriceChangeMinor(item!)).toBe(-20000);
+  });
+
+  it('also watches items saved for later, but not bought ones', async () => {
+    const { item } = await savedOnly();
+    await setItemsStatus([item.id], 'saved');
+    expect(await seen({ priceMinor: 80000 })).not.toBeNull();
+    await setItemsStatus([item.id], 'purchased');
+    expect(await seen({ priceMinor: 70000 })).toBeNull();
+  });
+
+  it('updates quietly when the price goes up', async () => {
+    await savedOnly();
+    expect(await seen({ priceMinor: 120000 })).toBeNull();
+    expect(getPriceChangeMinor((await live())[0]!)).toBe(20000);
+  });
+
+  it.each([
+    ['another currency', { priceMinor: 1200, currency: 'USD' }],
+    ['a price that depends on the size', { priceMinor: 80000, priceVaries: true }],
+    ['a different size', { priceMinor: 80000, variantLabel: 'L' }],
+    ['a misread price', { priceMinor: 3300 }],
+    ['another product', { priceMinor: 80000, productUrl: `${S}/products/tee` }],
+    ['a listing page', { priceMinor: 80000, productUrl: `${S}/collections/all` }],
+  ])('ignores %s', async (_why, over) => {
+    await savedOnly();
+    expect(await seen(over)).toBeNull();
+    expect((await live())[0]!.priceMinor).toBe(100000);
+  });
+});
+
+describe('fixing an item by hand', () => {
+  it('changes price, category and note, and restarts the price watch', async () => {
+    const { item } = await savedOnly({ priceMinor: null });
+    expect(item.priceMinor).toBe(0);
+    await updateItemDetails(item.id, { priceMinor: 150000, category: 'accessories', note: '  Gift for Mum  ' });
+    const [now] = await live();
+    expect(now).toMatchObject({ priceMinor: 150000, category: 'accessories', note: 'Gift for Mum' });
+    expect(getItemLineTotalMinor(now!)).toBe(150000);
+    expect(getPriceChangeMinor(now!)).toBeNull();
+    await updateItemDetails(item.id, { note: '' });
+    expect((await live())[0]!.note).toBeNull();
+  });
+
+  it('keeps the fix when the same product is added again', async () => {
+    const { item } = await inStore();
+    await updateItemDetails(item.id, { category: 'home', note: 'for the flat' });
+    await inStore();
+    expect((await live())[0]).toMatchObject({ category: 'home', note: 'for the flat', quantity: 2 });
   });
 });
 

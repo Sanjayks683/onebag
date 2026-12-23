@@ -13,6 +13,8 @@ OneBag runs locally in your browser (Chrome/Edge **Manifest V3** Side Panel + fu
 
 - **Universal Auto-Capture** — 4-tier detection across Shopify, WooCommerce, BigCommerce, Magento, SFCC, Next.js/React SPAs, and marketplaces (JSON-LD `Product`/`ProductGroup`, OpenGraph, `world: "MAIN"` `fetch`/`XHR` interception incl. `Request` bodies, Shadow-DOM-safe clicks, and Quick-Add card scoping).
 - **Bidirectional Cart Sync** — Removing items, changing quantities, clearing the bag, or completing checkout (`/thank_you`) on supported stores syncs back to OneBag automatically (with batch **Undo** and guards against partial snapshots). Only items that were really in the store's cart are ever removed, and never because of a stale page (browser Back, cached cart).
+- **Price-Drop Notices** — Reopen a product you've added and OneBag notices if it got cheaper, right on the page and in your bag. No background checks, nothing leaves your browser.
+- **Notes, Fixes & Sharing** — Add a note ("gift for Mum"), correct a category or price, and share your bag as a simple list with links.
 - **History** — Bought items with what you spent, plus everything removed in the last 30 days, each one click away from going back in the bag.
 - **Multi-Size & Variant Merging** — Adding two sizes or shades of the same product merges them cleanly onto a single card with per-size pricing and variant-aware Undo.
 - **Real Brand Logos & Exact Product Photos** — Grabs the store's own logo and exact product image at capture time and caches them locally as data URLs (never invents fake logos or stock category art).

@@ -13,3 +13,4 @@ export * from './priceMatch/index.ts';
 export * from './insights/index.ts';
 export * from './sampleData.ts';
 export * from './backup.ts';
+export * from './insights/priceChange.ts';

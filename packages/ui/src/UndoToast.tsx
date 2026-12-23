@@ -2,7 +2,8 @@ import React, { useEffect, useRef } from 'react';
 
 interface UndoToastProps {
   message: string;
-  onUndo: () => void;
+  /** Leave out for plain confirmations that have nothing to undo. */
+  onUndo?: () => void;
   onDismiss: () => void;
 }
 
@@ -28,8 +29,8 @@ export const UndoToast: React.FC<UndoToastProps> = ({ message, onUndo, onDismiss
   return (
     <div className="ob-toast" role="status" onMouseEnter={hold} onMouseLeave={start} onFocus={hold} onBlur={start}>
       <span className="ob-toast-label">{message}</span>
-      <button type="button" className="ob-toast-action" onClick={onUndo}>
-        Undo
+      <button type="button" className="ob-toast-action" onClick={onUndo ?? onDismiss}>
+        {onUndo ? 'Undo' : 'OK'}
       </button>
     </div>
   );

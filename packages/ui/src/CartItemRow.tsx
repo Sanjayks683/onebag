@@ -7,6 +7,7 @@ import {
   formatUnitPrice,
   getBestVerifiedSaving,
   getItemLineTotalMinor,
+  getPriceChangeMinor,
   type CartItemRecord,
   type CurrencyCode,
 } from '@onebag/core';
@@ -68,8 +69,16 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
 
   // Strictly at most ONE quiet actionable hint per card (per website.md restraint)
   const bestSaving = getBestVerifiedSaving(item);
+  const priceChange = getPriceChangeMinor(item);
   let hint: { tone: 'success' | 'accent'; text: string } | null = null;
-  if (bestSaving && bestSaving.savingsMinor) {
+  if (lineMinor <= 0) {
+    hint = { tone: 'accent', text: 'Price missing · Add it →' };
+  } else if (priceChange !== null && priceChange < 0) {
+    hint = {
+      tone: 'success',
+      text: `${formatMoney(convertMinor(-priceChange, item.currency, displayCurrency), displayCurrency)} cheaper than when you added it`,
+    };
+  } else if (bestSaving && bestSaving.savingsMinor) {
     const saved = convertMinor(bestSaving.savingsMinor, bestSaving.currency, displayCurrency);
     hint = {
       tone: 'success',
@@ -78,7 +87,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
   } else if (hasConflict) {
     hint = {
       tone: 'accent',
-      text: 'Check routine conflict →',
+      text: "May not mix with another product →",
     };
   } else if (item.fabric?.note) {
     hint = {
@@ -168,11 +177,12 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
           ) : (
             metaParts.length > 0 && <div className="ob-item-meta">{metaParts.join(' · ')}</div>
           )}
+          {item.note && <div className="ob-item-note">{item.note}</div>}
         </div>
 
         <div className="ob-item-bottom">
           <div className="ob-price-group">
-            <span className="ob-price">{formatMoney(lineMinor, displayCurrency)}</span>
+            <span className="ob-price">{lineMinor > 0 ? formatMoney(lineMinor, displayCurrency) : '—'}</span>
             {mrpLineMinor && (
               <span className="ob-mrp">{formatMoney(mrpLineMinor, displayCurrency)}</span>
             )}

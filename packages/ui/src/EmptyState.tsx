@@ -48,7 +48,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         lineHeight: 1.55,
       }}
     >
-      Add clothes, shoes, skincare, or makeup on any store. OneBag captures the item locally, groups by retailer logo, catches duplicates and ingredient conflicts, and helps compare prices elsewhere.
+      Shop as you normally do. When you add something to a store's bag, it shows up here too, so you can see everything you want in one place and what it adds up to.
     </p>
 
     <div
@@ -61,9 +61,9 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       }}
     >
       {[
-        ['01', 'Shop anywhere', 'Shopify, D2C beauty, fashion, and footwear sites detect automatically.'],
-        ['02', 'Spot overlaps', 'See duplicate hoodies, pricey synthetics, and skincare active clashes.'],
-        ['03', 'Stay private', 'Stored in your browser. Zero accounts, zero tracking, zero link swaps.'],
+        ['01', 'Shop anywhere', 'Works with most clothing, shoe and beauty stores. Nothing to set up.'],
+        ['02', 'Buy smarter', 'Hear when a price drops, you already have two like it, or products clash.'],
+        ['03', 'Stay private', 'Everything stays in your browser. No account and no tracking.'],
       ].map(([num, head, copy]) => (
         <div
           key={num}
