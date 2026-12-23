@@ -152,7 +152,7 @@ export function passesProximityGuard(button: Element, hasProductSchema: boolean)
     if (!cur) break;
     const text = cur.textContent ?? '';
     if (PRICE_TOKEN_RE.test(text)) return true;
-    if (cur.querySelector('[data-price], [itemprop="price"], [class*="price" i], [class*="size" i], [class*="swatch" i]')) {
+    if (cur.querySelector('[data-price], [itemprop="price"], [class*="price" i], [data-testid*="price" i], [class*="size" i], [class*="swatch" i]')) {
       return true;
     }
   }
@@ -247,6 +247,12 @@ export function extractSelectedVariant(root: Element | Document): string | null 
     }
     if (parts.length >= 2) break;
   }
+  if (parts.length === 0 && root.nodeType === 9) {
+    // Some stores only keep the choice in the address: "?Color=Turquoise&Size=M"
+    for (const [key, value] of new URLSearchParams((root as Document).location?.search ?? '')) {
+      if (/^(?:colou?r|size|shade)$/i.test(key) && value.trim() && value.length <= 28 && !/^\d{5,}$/.test(value)) parts.push(value.trim());
+    }
+  }
   return parts.length > 0 ? parts.slice(0, 2).join(' · ') : null;
 }
 
@@ -307,7 +313,7 @@ export function extractFromDom(
   const NON_PRICE_RE = /\b(save|off|cashback|earn|emi|\/mo|per\s*month|free\s*shipping|above|minimum|min\.?\s*order|with\s*code|coupon|discount)\b/i;
 
   const priceCandidates = Array.from(
-    scope.querySelectorAll('[itemprop="price"], [class*="price" i], [class*="mrp" i], [data-price], del, s'),
+    scope.querySelectorAll('[itemprop="price"], [class*="price" i], [data-testid*="price" i], [data-test*="price" i], [class*="mrp" i], [data-price], del, s'),
   );
   const mainPrices = card ? priceCandidates : priceCandidates.filter((n) => !n.closest(OUTSIDE_PRODUCT_SEL));
   for (const node of mainPrices.slice(0, 24)) {
@@ -330,6 +336,12 @@ export function extractFromDom(
       priceMinor = parsed.priceMinor;
       currency = parsed.currency;
     }
+  }
+
+  if (!priceMinor) {
+    // No element calls itself a price: take the amount written nearest to the button, or to the product's name
+    const near = readNearestPrice(clickedButton ?? scope.querySelector('h1'), fallbackCurrency);
+    if (near) ({ priceMinor, currency } = near);
   }
 
   // Image — pick highest-res real product photo (supports srcset, picture>source, data-zoom-image, lazy attrs)
@@ -415,6 +427,23 @@ export function extractFromDom(
   };
 }
 
+/** Currency of the prices on the page: what the store declares, otherwise the sign in front of its first prices. */
+export function readPageCurrency(doc: Document): string | null {
+  const declared = doc
+    .querySelector('meta[property="product:price:currency"], meta[property="og:price:currency"], [itemprop="priceCurrency"]')
+    ?.getAttribute('content')
+    ?.trim();
+  if (declared && /^[a-z]{3}$/i.test(declared)) return declared.toUpperCase();
+  const inData = Array.from(doc.querySelectorAll('script[type="application/ld+json"]'), (s) => s.textContent?.match(/"priceCurrency"\s*:\s*"([A-Z]{3})"/)?.[1]).find(Boolean);
+  if (inData) return inData;
+  const fallback = inferCurrencyFromOrigin(doc.location?.origin ?? '');
+  for (const el of Array.from(doc.querySelectorAll('[class*="price" i], [data-testid*="price" i], [data-price]')).slice(0, 12)) {
+    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (text.length > 0 && text.length <= 40 && PRICE_TOKEN_RE.test(text)) return parsePrice(text, null, fallback)?.currency ?? null;
+  }
+  return null;
+}
+
 /** Brand name shown with the product, skipping section headings such as "From the Brand". */
 function extractBrand(scope: Document | Element): string | null {
   for (const el of Array.from(scope.querySelectorAll('[itemprop="brand"], #bylineInfo, [class*="brand" i]')).slice(0, 12)) {
@@ -449,6 +478,20 @@ function readPriceText(node: Element): string {
   copy.querySelectorAll(SR_ONLY_SEL).forEach((n) => n.remove());
   const visible = copy.textContent ?? '';
   return /\d/.test(visible) ? visible : withLabels;
+}
+
+function readNearestPrice(start: Element | null, fallbackCurrency: string): { priceMinor: number; currency: string } | null {
+  let cur = start?.parentElement ?? null;
+  for (let i = 0; i < 6 && cur && cur !== cur.ownerDocument.body; i += 1, cur = cur.parentElement) {
+    for (const el of Array.from(cur.querySelectorAll('span, p, div, b, strong, bdi, h2, h3, h4')).slice(0, 200)) {
+      if (el.childElementCount > 0 || el.closest(`${STRUCK_PRICE_SEL}, ${OUTSIDE_PRODUCT_SEL}`)) continue;
+      const text = (el.textContent ?? '').trim();
+      if (text.length > 20 || !/^(?:from\s+)?(?:₹|Rs\.?|INR|\$|€|£|AED|¥)\s?\d[\d.,\s]*$|^\d[\d.,\s]*\s?(?:€|₹|zł|kr)$/i.test(text)) continue;
+      const parsed = parsePrice(text, null, fallbackCurrency);
+      if (parsed) return parsed;
+    }
+  }
+  return null;
 }
 
 function normalizeTemplateImageUrl(raw: string | null | undefined): string | null {
@@ -527,7 +570,26 @@ export function readCartBadgeCount(doc: Document): number | null {
       }
     }
   }
+  // "0 items in cart, view bag", "Cart (2)": a button without any telling name
+  for (const node of Array.from(doc.querySelectorAll('header button, header a, nav button, nav a, header [role="button"]')).slice(0, 80)) {
+    const txt = `${node.getAttribute('aria-label') ?? ''} ${node.textContent ?? ''}`.replace(/\s+/g, ' ').trim();
+    if (txt.length > 60 || ADD_VERBS_RE.test(txt) || PRICE_TOKEN_RE.test(txt)) continue;
+    const m = txt.match(/\b(\d{1,2})\s+items?\s+in\s+(?:your\s+)?(?:shopping\s+)?(?:cart|bag|basket)\b|\b(?:cart|bag|basket)\s*\(?\s*(\d{1,2})\s*\)?(?:\s*items?)?$/i);
+    if (m) return Number(m[1] ?? m[2]);
+  }
   return null;
+}
+
+/** True when the product still asks for a size or colour: pressing "Add to bag" can't have worked then. */
+export function hasOpenChoice(doc: Document): boolean {
+  if (extractSelectedVariant(doc)) return false;
+  const options = Array.from(doc.querySelectorAll('main button, main label, main [role="radio"], form button, form label')).filter(
+    (el) => !el.closest(OUTSIDE_PRODUCT_SEL) && readOptionLabel(el) !== null,
+  );
+  const openSelect = Array.from(doc.querySelectorAll('select')).some(
+    (s) => !s.value && /size|colou?r|shade|variant|variation|attribute/i.test(`${s.name} ${s.id} ${s.getAttribute('aria-label') ?? ''}`) && !s.closest('header, footer'),
+  );
+  return openSelect || options.length >= 2;
 }
 
 export function findCartUrl(doc: Document, origin: string, platform: string): string | null {
@@ -573,8 +635,12 @@ const CART_PAGE_RE = new RegExp(
   'i',
 );
 
+/** Shops with several storefronts put the storefront's name in front: "/default/checkout/cart", "/en/main/cart". */
+const STOREFRONT_CART_RE =
+  /^(?:\/[a-z]{2}(?:[-_][a-z]{2,4})?)?\/(?!(?:products?|collections?|categor\w+|catalog\w*|c|p|dp|items?|search|tags?|blogs?|news|pages?|help)\/)[\w-]+\/(?:checkout\/)?(?:cart|basket|shopping[-_]?(?:cart|bag))\/?$/i;
+
 export function isCartPagePath(pathname: string): boolean {
-  return CART_PAGE_RE.test(pathname);
+  return CART_PAGE_RE.test(pathname) || STOREFRONT_CART_RE.test(pathname);
 }
 
 export function isThankYouPath(pathname: string): boolean {
@@ -624,7 +690,7 @@ export function isExplicitEmptyCartPage(doc: Document, pathname: string): boolea
 }
 
 const EMPTY_CART_RE =
-  /\byour\s+(?:\w+\s+){0,2}(?:cart|bag|basket|trolley)\s+(?:is|looks|seems)\s+(?:\w+\s+){0,2}empty|\b(?:no|0)\s+(?:items?|products?)\s+in\s+your\s+(?:shopping\s+)?(?:cart|bag|basket)|\bnothing\s+in\s+your\s+(?:shopping\s+)?(?:cart|bag|basket)|\b(?:cart|bag|basket)\s+is\s+(?:currently\s+)?empty|warenkorb\s+ist\s+(?:\S+\s+)?leer|panier\s+est\s+(?:\S+\s+)?vide|(?:carrito|cesta|bolsa)\s+est[áa]\s+vac[íi][oa]|carrello\s+è\s+vuoto|winkel\S+\s+is\s+(?:nog\s+)?leeg|sepet\S*\s+boş|koszyk\s+jest\s+pusty|(?:carrinho|sacola)\s+est[áa]\s+vazi[oa]|(?:カート|バッグ)(?:は|に).{0,6}(?:空|ありません)|(?:购物车|購物車|购物袋|購物袋).{0,4}空|장바구니.{0,6}(?:비어|없습니다)/i;
+  /\byour\s+(?:\w+\s+){0,2}(?:cart|bag|basket|trolley)\s+(?:is|looks|seems)\s+(?:\w+\s+){0,2}empty|\b(?:no|0)\s+(?:items?|products?)\s+in\s+your\s+(?:shopping\s+)?(?:cart|bag|basket)|\bnothing\s+in\s+your\s+(?:shopping\s+)?(?:cart|bag|basket)|\b(?:haven|don)[’']?t\s+(?:added|have)\s+anything\s+(?:yet|(?:to|in)\s+your\s+(?:shopping\s+)?(?:cart|bag|basket))|\b(?:cart|bag|basket)\s+is\s+(?:currently\s+)?empty|warenkorb\s+ist\s+(?:\S+\s+)?leer|panier\s+est\s+(?:\S+\s+)?vide|(?:carrito|cesta|bolsa)\s+est[áa]\s+vac[íi][oa]|carrello\s+è\s+vuoto|winkel\S+\s+is\s+(?:nog\s+)?leeg|sepet\S*\s+boş|koszyk\s+jest\s+pusty|(?:carrinho|sacola)\s+est[áa]\s+vazi[oa]|(?:カート|バッグ)(?:は|に).{0,6}(?:空|ありません)|(?:购物车|購物車|购物袋|購物袋).{0,4}空|장바구니.{0,6}(?:비어|없습니다)/i;
 
 export function saysCartIsEmpty(text: string): boolean {
   return EMPTY_CART_RE.test(text.replace(/\s+/g, ' ').slice(0, 6000));

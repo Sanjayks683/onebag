@@ -68,8 +68,10 @@ function markerKind(el: Element): MarkerKind | null {
   // "Qty: 2", which opens a list of numbers when pressed
   if (/^(?:div|span|p|button)$/.test(tag) && el.childElementCount <= 2 && (el.textContent ?? '').length <= 24 && QTY_ONLY_RE.test(clean(el.textContent))) return 'field';
   if (tag === 'select') {
-    const options = Array.from((el as HTMLSelectElement).options, (o) => clean(o.textContent));
-    const counting = options.length > 0 && options.every((o, i) => !o || new RegExp(`^${i}$|^${i + 1}$|^\\d{1,2}\\+?$|remove|delete`, 'i').test(o)) && /^[01]?$|remove|delete/i.test(options[0]!);
+    // 1, 2, 3 … possibly after "Select…" or with "Remove" and "10+" among them
+    const options = Array.from((el as HTMLSelectElement).options).filter((o) => o.value !== '' && !o.disabled);
+    const labels = options.map((o) => clean(o.textContent)).filter(Boolean);
+    const counting = labels.length > 0 && /^[01]$|remove|delete/i.test(labels[0]!) && labels.every((l) => /^\d{1,2}\+?$|remove|delete/i.test(l));
     return counting || QTY_NAME_RE.test(namesOf(el)) ? 'field' : null;
   }
   if (tag === 'input') {
@@ -163,7 +165,7 @@ function readVariant(row: Element, title: string): string | null {
   const found: string[] = [];
   const push = (raw: string | null | undefined) => {
     const text = clean(raw).replace(/^(?:size|colou?r|shade|variant|option)\s*[:\-–]?\s+/i, '').replace(/[,;|]$/, '');
-    if (text && text.length <= 40 && text.toLowerCase() !== title.toLowerCase() && !found.some((f) => f.toLowerCase() === text.toLowerCase())) found.push(text);
+    if (text && text.length <= 40 && !/^default(?:\s+(?:title|variant))?$/i.test(text) && text.toLowerCase() !== title.toLowerCase() && !found.some((f) => f.toLowerCase() === text.toLowerCase())) found.push(text);
   };
   for (const dd of Array.from(row.querySelectorAll('dl dd'))) {
     const label = clean(dd.previousElementSibling?.textContent);

@@ -101,6 +101,7 @@ const handlers: Record<string, Handler> = {
       /** Part of a whole-cart response: only announce it if something actually changed. */
       quiet?: boolean;
       sentAt?: number;
+      answeredAt?: number;
     };
     const { candidate } = payload;
     const settings = await getSettings();
@@ -111,6 +112,7 @@ const handlers: Record<string, Handler> = {
       cartUrl: payload.cartUrl,
       inStoreCart: true,
       sentAt: payload.sentAt,
+      answeredAt: payload.answeredAt,
     });
     if (!item) return { itemId: null };
     void cacheMediaInBackground(item, candidate, payload.logoUrls ?? [], settings.cacheThumbnails);
@@ -156,6 +158,8 @@ const handlers: Record<string, Handler> = {
         partial: msg.partial === true,
         addMissing: msg.addMissing === true,
         sentAt: typeof msg.sentAt === 'number' ? msg.sentAt : undefined,
+        answeredAt: typeof msg.answeredAt === 'number' ? msg.answeredAt : undefined,
+        read: msg.read === true,
         details,
         storeName: msg.storeName as string | undefined,
         platform: msg.platform as PlatformKind | undefined,
@@ -172,7 +176,7 @@ const handlers: Record<string, Handler> = {
   ONEBAG_REMOVE_FROM_CART: async (msg) => withToastSetting(removeFromStoreCart(String(msg.origin), msg.target ?? {})),
 
   ONEBAG_UPDATE_CART_QTY: async (msg) =>
-    withToastSetting(updateStoreCartItemQty(String(msg.origin), msg.target ?? {}, Number(msg.quantity), msg.sentAt)),
+    withToastSetting(updateStoreCartItemQty(String(msg.origin), msg.target ?? {}, Number(msg.quantity), msg.sentAt, msg.answeredAt)),
 
   ONEBAG_MARK_PURCHASED: async (msg) =>
     withToastSetting(markStorePurchasedOnThankYou(String(msg.origin), typeof msg.orderKey === 'string' ? msg.orderKey : null)),

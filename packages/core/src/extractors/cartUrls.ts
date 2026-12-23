@@ -27,7 +27,7 @@ const OTHER_WORDS = new Set([
 const KNOWN_CHANGE_RE =
   /\/checkout\/sidebar\/(?:removeItem|updateItemQty)|\/wc\/store(?:\/v1)?\/(?:batch|cart\/[a-z-]+)|wc-ajax=(?:add_to_cart|remove_from_cart)|Cart-(?:AddProduct|AddBundle|RemoveProductLineItem|UpdateQuantity|EditProductLineItem)|\/remote\/v1\/cart\/|\/V1\/(?:guest-)?carts\/.*\/items|\/b2c-carts\/.*\/items|[?&](?:add-to-cart|remove_item)=/i;
 const KNOWN_READ_RE =
-  /\/cart\.(?:js|json)(?:\?|$)|\/wc\/store(?:\/v1)?\/cart(?:\?|$)|\/api\/storefront\/carts?(?:\?|$)|\/customer\/section\/load\/?\?(?:.*&)?sections=(?:[^&]*(?:,|%2C))?cart(?:,|%2C|&|$)/i;
+  /\/cart\.(?:js|json)(?:\?|$)|\/wc\/store(?:\/v1)?\/cart(?:\?|$)|\/api\/storefront\/carts?(?:\?|$)|\/customer\/section\/load\/?\?(?:.*&)?sections=(?:(?:[^&]*(?:,|%2C))?cart(?:,|%2C|&|$)|&|$)/i;
 
 export function wordsOf(text: string): string[] {
   return text
@@ -61,6 +61,18 @@ export function graphqlOperation(body: string): string | null {
   // The first field after the opening brace is what actually runs: "mutation($l:[X!]!) { cartLinesAdd(...) {"
   const field = body.match(/\{(?:\\[nrt]|\s)*(\w{1,80})\s*[({]/)?.[1] ?? '';
   return [kind, name, ...inline, field].filter(Boolean).join(' ');
+}
+
+/** Shopify's headless kit sends every cart change to one address and says in a form field which one it is. */
+export function formOperation(body: string): string | null {
+  const field = body.match(/(?:^|&)cartFormInput=([^&]{1,4000})/)?.[1];
+  if (!field) return null;
+  try {
+    const action = (JSON.parse(decodeURIComponent(field.replace(/\+/g, ' '))) as { action?: unknown }).action;
+    return typeof action === 'string' ? `mutation cart ${action.slice(0, 80)}` : null;
+  } catch {
+    return null;
+  }
 }
 
 export function classifyCartRequest(url: string, method: string, pageUrl: string, operation?: string | null): CartRequestKind {

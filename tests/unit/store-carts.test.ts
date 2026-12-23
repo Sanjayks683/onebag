@@ -9,14 +9,17 @@ import {
   findAddButton,
   findCartInJson,
   graphqlOperation,
+  hasOpenChoice,
   isAddRequest,
   isAddToCartButton,
   isCartPagePath,
   isRefusal,
   parseCartSyncEvent,
   parseNetworkCartEvent,
+  readCartBadgeCount,
   readCartRows,
   readNotices,
+  readPageCurrency,
   readOptionLabel,
   saysAdded,
   saysCartIsEmpty,
@@ -128,6 +131,17 @@ describe('finding the cart in any store answer', () => {
     });
   });
 
+  it('leaves the currency open when the store only sends bare numbers', () => {
+    const cart = { cart: { summary_count: 1, items: [{ qty: 1, product_name: 'Throw', product_price_value: 130.5 }] } };
+    expect(find(cart)?.lines[0]).toMatchObject({ priceMinor: 13050, currency: null });
+    expect(findCartInJson(cart, { origin: S, pageCurrency: 'EUR', fallbackCurrency: 'INR' })?.lines[0]?.currency).toBe('EUR');
+    document.head.innerHTML = '';
+    document.body.innerHTML = '<span class="price">€130.50</span>';
+    expect(readPageCurrency(document)).toBe('EUR');
+    document.body.innerHTML = '<script type="application/ld+json">{"offers":{"priceCurrency":"GBP"}}</script><span class="price">$5</span>';
+    expect(readPageCurrency(document)).toBe('GBP');
+  });
+
   it('never mistakes suggestions for the cart, and says when the list may be incomplete', () => {
     const tee = { name: 'Tee', quantity: 1, price: 10 };
     expect(find({ recommendations: [tee, tee], bag: { items: [{ name: 'Shirt', qty: 1 }], totalQuantity: 1 } })?.lines.map((l) => l.title)).toEqual(['Shirt']);
@@ -195,6 +209,9 @@ describe('reading the bag off the page', () => {
         <td class="product-price">₹1,990</td><td class="product-quantity"><input type="number" class="qty" name="cart[1][qty]" value="1"></td></tr></table><button name="update_cart">Update cart</button></main>`),
     ).toEqual([['Linen Shirt', 'M', 1, 199000]]);
     expect(brief('<main><ul><li><h3><a href="/p/1">Linen Shirt</a></h3><div>Size L</div><b>₹1,990</b><select><option>1</option><option selected>2</option><option>3</option></select></li></ul></main>')).toEqual([['Linen Shirt', 'L', 2, null]]);
+    expect(
+      brief('<main><table><tr><td><a href="/p/1"><svg></svg></a></td><td><p data-testid="product-title">Phone Case</p><p>Variant: Default variant</p></td><td><button><svg></svg></button><select><option disabled value="">Select...</option><option value="1" selected>1</option><option value="2">2</option></select></td><td><span>$20.00</span></td></tr></table></main>'),
+    ).toEqual([['Phone Case', null, 1, 2000]]);
     expect(brief('<main><div class="x"><a href="/77"><img alt=""></a><div><a href="/77">Men Linen Shirt</a><div><span>Size: 40</span></div><div><span>Qty: 3</span></div><div>₹1,990</div></div></div></main>')).toEqual([['Men Linen Shirt', '40', 3, null]]);
   });
 
@@ -223,11 +240,11 @@ describe('reading the bag off the page', () => {
   });
 
   it('knows cart pages and empty carts in several languages', () => {
-    for (const path of ['/cart', '/in/en/shop/cart', '/en_in/bag/', '/checkout/cart/', '/cart.php', '/gp/cart/view.html', '/shopping-bag', '/warenkorb', '/fr/panier', '/on/demandware.store/Sites-x/en/Cart-Show']) {
+    for (const path of ['/cart', '/in/en/shop/cart', '/en_in/bag/', '/checkout/cart/', '/cart.php', '/gp/cart/view.html', '/shopping-bag', '/warenkorb', '/fr/panier', '/on/demandware.store/Sites-x/en/Cart-Show', '/default/checkout/cart/', '/en/main/cart']) {
       expect(isCartPagePath(path), path).toBe(true);
     }
-    for (const path of ['/products/cart-bag', '/collections/bag/tote', '/cart/add', '/bags', '/checkout']) expect(isCartPagePath(path), path).toBe(false);
-    for (const text of ['Your bag is empty', 'Your Amazon Cart is empty', 'You have no items in your shopping cart.', 'Dein Warenkorb ist leer', 'Votre panier est vide', 'カートに商品がありません']) {
+    for (const path of ['/products/cart-bag', '/collections/bag/tote', '/cart/add', '/bags', '/checkout', '/products/cart', '/en/collections/basket', '/women/bag']) expect(isCartPagePath(path), path).toBe(false);
+    for (const text of ['Your bag is empty', 'Your Amazon Cart is empty', 'You have no items in your shopping cart.', 'Dein Warenkorb ist leer', 'Votre panier est vide', 'You don’t have anything in your cart. Let’s change that', "Looks like you haven't added anything yet, let's get you started!", 'カートに商品がありません']) {
       expect(saysCartIsEmpty(text), text).toBe(true);
     }
     expect(saysCartIsEmpty('Free gift with your bag. Shelves never empty!')).toBe(false);
@@ -266,6 +283,36 @@ describe('recognising "Add to bag"', () => {
     expect(Array.from(document.querySelectorAll('button'), readOptionLabel)).toEqual(['XL', 'UK 7', null]);
   });
 
+  it('reads counters without telling names, and knows when a size is still to be chosen', () => {
+    const count = (html: string) => {
+      document.body.innerHTML = `<header>${html}</header>`;
+      return readCartBadgeCount(document);
+    };
+    expect(count('<button><span>0 items in cart, view bag</span></button>')).toBe(0);
+    expect(count('<button>Cart (3)</button>')).toBe(3);
+    expect(count('<a href="/x">Bag</a><a href="/y">Top 10 bags</a>')).toBeNull();
+    document.body.innerHTML = '<main><button>S</button><button>M</button><button>Add to bag</button></main>';
+    expect(hasOpenChoice(document)).toBe(true);
+    document.body.innerHTML = '<main><button aria-pressed="true">S</button><button>M</button><button>Add to bag</button></main>';
+    expect(hasOpenChoice(document)).toBe(false);
+    document.body.innerHTML = '<main><select name="size"><option value="">Choose a size</option><option value="m">M</option></select></main>';
+    expect(hasOpenChoice(document)).toBe(true);
+    document.body.innerHTML = '<main><button>Add to bag</button></main>';
+    expect(hasOpenChoice(document)).toBe(false);
+  });
+
+  it('finds the price even when nothing on the page is called one', () => {
+    const price = (html: string) => {
+      document.head.innerHTML = '';
+      document.body.innerHTML = html;
+      const { priceMinor, currency } = extractFromDom(document, PAGE, document.querySelector('button'));
+      return [priceMinor, currency];
+    };
+    expect(price('<div><h1>Cap</h1><span><span data-testid="product-price">$20.00</span></span><button>Add to bag</button></div>')).toEqual([2000, 'USD']);
+    expect(price('<div><h1>Cap</h1><p>Free delivery over ₹999</p><div><s>₹2,990</s> <span>₹1,990</span></div><button>Add to bag</button></div>')).toEqual([199000, 'INR']);
+    expect(price('<div><h1>Cap</h1><p>Only 3 left</p><button>Add to bag</button></div>')[0]).toBeNull();
+  });
+
   it('reads sizes from drop-downs and nested radios, and the right quantity field', () => {
     document.body.innerHTML = '<select name="attribute_pa_size"><option value="">Choose an option</option><option value="m" selected>Medium</option></select><select name="sort"><option value="x" selected>Newest</option></select>';
     expect(extractSelectedVariant(document)).toBe('Medium');
@@ -273,6 +320,44 @@ describe('recognising "Add to bag"', () => {
     expect(extractSelectedVariant(document)).toBe('34');
     document.body.innerHTML = '<div class="cart-drawer"><input name="quantity" value="9"></div><h1>Linen Shirt</h1><form><select name="qty"><option>1</option><option selected>3</option></select><button>Add to bag</button></form>';
     expect(extractFromDom(document, PAGE, document.querySelector('button')).quantity).toBe(3);
+  });
+});
+
+describe('answers that overtake each other', () => {
+  const T = 1_700_000_000_000;
+  const item = (quantity = 1): ExtractedProductCandidate => ({
+    origin: S, productUrl: `${S}/products/shirt`, title: 'Linen Shirt', variantLabel: 'M', priceMinor: 199000, currency: 'INR', quantity, quantityIsTotal: true, sku: null, source: 'network', confidence: 0.96,
+  });
+  const quantities = async () => (await db.items.toArray()).filter((i) => !i.deletedAt).map((i) => i.quantity);
+  // Every test gets its own stretch of time: the order of answers is remembered per store
+  let t = T;
+  beforeEach(async () => {
+    await Promise.all([db.items.clear(), db.stores.clear(), db.logs.clear(), db.settings.clear()]);
+    t += 100_000;
+  });
+
+  it('keeps an add when the cart was looked at before the slow store had handled it', async () => {
+    await reconcileStoreCartSnapshot(S, [], 0, { read: true, sentAt: t + 300, answeredAt: t + 500 });
+    await upsertCapturedProduct({ candidate: item(), inStoreCart: true, sentAt: t, answeredAt: t + 900 });
+    expect(await quantities()).toEqual([1]);
+    // The same look, arriving after the add instead of before it
+    await reconcileStoreCartSnapshot(S, [], 0, { read: true, sentAt: t + 600, answeredAt: t + 950 });
+    expect(await quantities()).toEqual([1]);
+    await reconcileStoreCartSnapshot(S, [], 0, { read: true, sentAt: t + 1500, answeredAt: t + 1700 });
+    expect(await quantities()).toEqual([]);
+  });
+
+  it('still lets a later change win over an earlier add that answered late', async () => {
+    await reconcileStoreCartSnapshot(S, [], 0, { sentAt: t + 600, answeredAt: t + 700 });
+    await upsertCapturedProduct({ candidate: item(), inStoreCart: true, sentAt: t, answeredAt: t + 900 });
+    expect(await quantities()).toEqual([]);
+  });
+
+  it('does not let a look from before a change undo that change', async () => {
+    await upsertCapturedProduct({ candidate: item(), inStoreCart: true, sentAt: t, answeredAt: t + 100 });
+    await updateStoreCartItemQty(S, { title: 'Linen Shirt', variantLabel: 'M' }, 4, t + 1000, t + 2000);
+    await reconcileStoreCartSnapshot(S, [item(1)], 1, { read: true, sentAt: t + 1500, answeredAt: t + 2100 });
+    expect(await quantities()).toEqual([4]);
   });
 });
 

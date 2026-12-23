@@ -174,11 +174,19 @@ interface CartEntry {
   currency: string | null;
 }
 
+/** When a store was asked something, and when it had answered. */
+interface Word {
+  sentAt: number;
+  answeredAt: number;
+  /** Only looked at the cart, without changing it. */
+  read: boolean;
+}
+
 /**
- * The latest word from each store's cart, by when it was ASKED for. On a slow connection the answer to the first of
- * several quick clicks can arrive last, and must not overwrite newer ones. Only matters for seconds: memory is enough.
+ * The latest word from each store's cart. On a slow connection the answer to the first of several quick clicks can
+ * arrive last, and must not overwrite newer ones. Only matters for seconds: memory is enough.
  */
-const latestCarts = new Map<string, { askedAt: number; entries: CartEntry[]; lines: Map<string, number>; unsure: Set<string> }>();
+const latestCarts = new Map<string, { word: Word; entries: CartEntry[]; lines: Map<string, Word>; unsure: Set<string> }>();
 
 /**
  * Two requests sent this close together (a store's free-gift script, two tabs) may have been handled in either order.
@@ -186,9 +194,18 @@ const latestCarts = new Map<string, { askedAt: number; entries: CartEntry[]; lin
  */
 const TOO_CLOSE_MS = 250;
 
+/**
+ * How much later `a` speaks for the cart than `b`; negative when it is older. Stores handle changes in the order they
+ * were sent, but a look at the cart while a change is still being handled can show it from before that change.
+ */
+function laterBy(a: Word, b: Word): number {
+  const when = (w: Word) => (a.read !== b.read && !w.read ? w.answeredAt : w.sentAt);
+  return when(a) - when(b);
+}
+
 function cartState(origin: string) {
   let state = latestCarts.get(origin);
-  if (!state) latestCarts.set(origin, (state = { askedAt: 0, entries: [], lines: new Map(), unsure: new Set() }));
+  if (!state) latestCarts.set(origin, (state = { word: { sentAt: 0, answeredAt: 0, read: false }, entries: [], lines: new Map(), unsure: new Set() }));
   return state;
 }
 
@@ -255,8 +272,11 @@ export async function upsertCapturedProduct(payload: {
   cartUrl?: string | null;
   /** True when the shopper added this to the store's own cart, false when it was only saved to OneBag. */
   inStoreCart?: boolean;
-  /** When the store was asked, for answers that arrive out of order. */
+  /** When the store was asked and had answered, for answers that arrive out of order. */
   sentAt?: number;
+  answeredAt?: number;
+  /** Found by looking at the cart, not by the answer to an add. */
+  read?: boolean;
 }): Promise<CaptureResult> {
   // One transaction, so two captures arriving together can't both miss each other and create duplicate cards
   const result = await db.transaction('rw', db.items, db.stores, db.settings, db.logs, () => upsertInTransaction(payload));
@@ -326,24 +346,26 @@ async function upsertInTransaction(
   // Is there newer word about this line than this answer?
   let outdated = false;
   if (c.quantityIsTotal && inStoreCart) {
-    const askedAt = payload.sentAt ?? now;
+    const word: Word = { sentAt: payload.sentAt ?? now, answeredAt: payload.answeredAt ?? now, read: payload.read ?? false };
     const state = cartState(origin);
     const key = lineKey(groupKey, variantText);
-    if (state.askedAt > askedAt) {
+    const behind = laterBy(state.word, word);
+    if (behind > 0) {
       const entry = state.entries.find(
         (e) => (c.sku && e.sku === norm(c.sku)) || (e.groupKey === groupKey && sameVariant(e.variantLabel, norm(variantText))),
       );
       if (entry && entry.quantity > 0) {
         quantity = Math.min(99, entry.quantity);
-      } else if (state.askedAt - askedAt < TOO_CLOSE_MS) {
+      } else if (behind < TOO_CLOSE_MS) {
         state.unsure.add(key);
       } else {
         // Taken out of the cart again before this answer arrived
         return { item: null, merged: false, changed: false, previousQty: 0, undo: { mode: 'delete' } };
       }
     } else {
-      outdated = (state.lines.get(key) ?? 0) > askedAt;
-      if (!outdated) state.lines.set(key, askedAt);
+      const last = state.lines.get(key);
+      outdated = Boolean(last && laterBy(last, word) > 0);
+      if (!outdated) state.lines.set(key, word);
     }
   }
 
@@ -804,6 +826,9 @@ export async function reconcileStoreCartSnapshot(
   options: {
     allowRemovals?: boolean;
     sentAt?: number;
+    answeredAt?: number;
+    /** The cart was only looked at, not changed. */
+    read?: boolean;
     /** The list may leave things out: use what it names, and conclude nothing from what it doesn't. */
     partial?: boolean;
     /** Also put cart lines into the bag that OneBag hasn't got yet. */
@@ -818,7 +843,7 @@ export async function reconcileStoreCartSnapshot(
   if (!isAuthoritativeFullSnapshot(snapshotItems, expectedTotalCount)) return NO_CHANGE;
   const partial = options.partial ?? false;
   const allowRemovals = !partial && (options.allowRemovals ?? true);
-  const askedAt = options.sentAt ?? Date.now();
+  const word: Word = { sentAt: options.sentAt ?? Date.now(), answeredAt: options.answeredAt ?? Date.now(), read: options.read ?? false };
   const state = cartState(origin);
 
   // Normalized snapshot entries; the same variant split over several cart lines (gift wrap, engraving) counts once
@@ -843,8 +868,9 @@ export async function reconcileStoreCartSnapshot(
     if (same) same.quantity += entry.quantity;
     else snapEntries.push(entry);
   }
-  if (state.askedAt > askedAt) {
-    if (!partial && state.askedAt - askedAt < TOO_CLOSE_MS) {
+  const behind = laterBy(state.word, word);
+  if (behind > 0) {
+    if (!partial && behind < TOO_CLOSE_MS) {
       const listed = new Set(snapEntries.map((e) => lineKey(e.groupKey, e.variantLabel)));
       for (const e of state.entries) {
         const key = lineKey(e.groupKey, e.variantLabel);
@@ -854,7 +880,7 @@ export async function reconcileStoreCartSnapshot(
     return NO_CHANGE;
   }
   if (!partial) {
-    state.askedAt = askedAt;
+    state.word = word;
     state.entries = snapEntries;
   }
 
@@ -878,7 +904,10 @@ export async function reconcileStoreCartSnapshot(
       const free = () => snapEntries.map((s, idx) => ({ s, idx })).filter(({ idx }) => !used.has(idx));
 
       // Lines the store has reported on since this snapshot was asked for keep what they have
-      const newer = lines.map((line) => (state.lines.get(lineKey(itemGroup, line.label)) ?? 0) > askedAt);
+      const newerBy = lines.map((line) => {
+        const last = state.lines.get(lineKey(itemGroup, line.label));
+        return last ? laterBy(last, word) : 0;
+      });
       const matches = lines.map((line) => {
         const lSku = norm(line.sku);
         const label = norm(line.label);
@@ -916,8 +945,8 @@ export async function reconcileStoreCartSnapshot(
       lines.forEach((line, i) => {
         const match = matches[i];
         const key = lineKey(itemGroup, line.label);
-        if (newer[i]) {
-          if (!match && (state.lines.get(key) ?? 0) - askedAt < TOO_CLOSE_MS) state.unsure.add(key);
+        if (newerBy[i]! > 0) {
+          if (!match && !partial && newerBy[i]! < TOO_CLOSE_MS) state.unsure.add(key);
           kept.push(line);
           return;
         }
@@ -989,7 +1018,7 @@ export async function reconcileStoreCartSnapshot(
           platform: options.platform,
           cartUrl: options.cartUrl,
           inStoreCart: true,
-          sentAt: askedAt,
+          ...word,
         });
         if (res.item && res.changed) added.push(res);
       }
@@ -1080,6 +1109,7 @@ export async function updateStoreCartItemQty(
   target: CartTarget,
   quantity: number,
   sentAt = Date.now(),
+  answeredAt = Date.now(),
 ): Promise<SyncChangeResult> {
   if (quantity <= 0) return removeFromStoreCart(origin, target);
   const clamped = Math.min(99, Math.max(1, Math.round(quantity)));
@@ -1091,8 +1121,10 @@ export async function updateStoreCartItemQty(
       const lines = linesOf(item);
       const state = cartState(origin);
       const key = lineKey(groupKeyOf(item), lines[idx]!.label);
-      if (Math.max(state.askedAt, state.lines.get(key) ?? 0) > sentAt) return NO_CHANGE;
-      state.lines.set(key, sentAt);
+      const word: Word = { sentAt, answeredAt, read: false };
+      const last = state.lines.get(key);
+      if (laterBy(state.word, word) > 0 || (last && laterBy(last, word) > 0)) return NO_CHANGE;
+      state.lines.set(key, word);
       if (lines[idx]!.quantity === clamped) return NO_CHANGE;
       const restoreRecords = [structuredClone(item)];
       lines[idx] = { ...lines[idx]!, quantity: clamped, inStoreCart: true };

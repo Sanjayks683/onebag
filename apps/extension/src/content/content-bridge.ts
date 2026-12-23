@@ -22,6 +22,7 @@ import {
   findCartAreas,
   findCartUrl,
   formatMoney,
+  hasOpenChoice,
   isAddRequest,
   isCartPagePath,
   isExplicitEmptyCartPage,
@@ -35,6 +36,7 @@ import {
   readCartBadgeCount,
   readCartRows,
   readNotices,
+  readPageCurrency,
   readOptionLabel,
   saysAdded,
   saysCartIsEmpty,
@@ -100,7 +102,8 @@ function selectedShopifyVariant(): { id: string; label: string | null; sku: stri
   const variant = platformHints.variants.find((v) => v.id === id);
   if (!variant) return null;
   const label = variant.title.trim();
-  return { id: variant.id, sku: variant.sku, label: !label || /^(?:default title|null)$/i.test(label) ? null : label };
+  const ownName = label.toLowerCase() === (document.querySelector('h1')?.textContent ?? '').trim().toLowerCase();
+  return { id: variant.id, sku: variant.sku, label: !label || ownName || /^(?:default title|null)$/i.test(label) ? null : label };
 }
 
 /** Product data from every source on the page, using the size/shade the shopper has selected. */
@@ -164,6 +167,12 @@ function readAddedProduct(button: Element): { candidate: ExtractedProductCandida
   return candidate ? { candidate, orgName: jsonLd.orgName, orgLogo: jsonLd.orgLogo } : null;
 }
 
+/** When the store was asked something, and when it answered: answers can overtake each other. */
+interface AskTime {
+  sentAt?: number;
+  answeredAt?: number;
+}
+
 function describeStore(orgName?: string | null, orgLogo?: string | null) {
   const logoUrls = extractLogoCandidatesFromDom(document, window.location.origin, orgLogo);
   // Inline SVG is strictly a fallback behind real apple-touch-icon / Organization.logo / favicon
@@ -177,11 +186,11 @@ function describeStore(orgName?: string | null, orgLogo?: string | null) {
   };
 }
 
-function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null, quiet = false, sentAt?: number): void {
+function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null, quiet = false, time: AskTime = {}): void {
   chrome.runtime.sendMessage(
     {
       type: 'ONEBAG_CAPTURE_ITEM',
-      payload: { candidate, ...describeStore(orgName, orgLogo), quiet, sentAt },
+      payload: { candidate, ...describeStore(orgName, orgLogo), quiet, ...time },
     },
     (res: {
       ok?: boolean;
@@ -194,6 +203,11 @@ function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | nu
       variantLabel?: string | null;
     } | undefined) => {
       if (chrome.runtime.lastError) return;
+      // A newer look at the cart didn't have it: ask once more to be certain
+      if (res?.ok && !res.itemId && canAskStore(detectedPlatform)) {
+        lastStoreWordAt = 0;
+        askSoon([700], { removing: false, details: candidate });
+      }
       if (res?.ok && res.showToast && res.itemId) {
         const toastTitle =
           res.undo?.mode === 'remove-variant' && res.undo.variantLabel
@@ -301,7 +315,7 @@ function handleSyncResponse(res: SyncResponse | undefined): void {
 /** Bring OneBag in line with a store's cart. */
 function sendCart(
   cart: { items: ExtractedProductCandidate[]; totalCount?: number; partial?: boolean },
-  options: { sentAt?: number; allowRemovals: boolean; addMissing: boolean; details?: ExtractedProductCandidate | null },
+  options: AskTime & { read?: boolean; allowRemovals: boolean; addMissing: boolean; details?: ExtractedProductCandidate | null },
   done?: (res: SyncResponse | undefined) => void,
 ): void {
   const addMissing = options.addMissing && siteActive;
@@ -326,7 +340,7 @@ function sendCart(
 /** Rows on the page say what is there, but one that couldn't be read is not proof that something is gone. */
 function sendRows(rows: CartRow[], details?: ExtractedProductCandidate | null): void {
   const items = cartRowsToLines(rows, window.location.origin);
-  if (items.length > 0) sendCart({ items, partial: true }, { allowRemovals: false, addMissing: true, details });
+  if (items.length > 0) sendCart({ items, partial: true }, { read: true, allowRemovals: false, addMissing: true, details });
 }
 
 function sendRemoval(target: Record<string, unknown>): void {
@@ -363,7 +377,9 @@ function askSoon(delays: number[], options: { removing: boolean; details?: Extra
         return;
       }
       sendCart(cart, {
+        read: true,
         sentAt: cart.askedAt,
+        answeredAt: cart.answeredAt,
         // Adding something is no reason to take other things away: a cart that expired would empty the bag
         allowRemovals: askRemoving || isCartPagePath(window.location.pathname),
         addMissing: true,
@@ -659,15 +675,17 @@ window.addEventListener('message', (event) => {
   if (event.data.type === 'ONEBAG_CART_NETWORK') onCartRequest(event.data.payload);
 });
 
-type CartRequestMessage = NetworkCartEvent & { kind?: 'change' | 'read'; sentAt?: number; fromCache?: boolean };
+type CartRequestMessage = NetworkCartEvent & { kind?: 'change' | 'read'; fromCache?: boolean } & AskTime;
 
 function onCartRequest(net: CartRequestMessage | null | undefined): void {
   if (!net || typeof net.url !== 'string' || net.url.length > 2048 || net.origin !== window.location.origin) return;
   const plat = detectPlatformFromUrl(net.url);
   if (plat) detectedPlatform = plat;
   net.activeCurrency = platformHints.currency ?? null;
+  net.pageCurrency = readPageCurrency(document);
   // Answers can overtake each other; when the request was sent tells which one is the latest word
-  const sentAt = typeof net.sentAt === 'number' && Math.abs(Date.now() - net.sentAt) < 120_000 ? net.sentAt : undefined;
+  const recent = (t: unknown) => (typeof t === 'number' && Math.abs(Date.now() - t) < 120_000 ? t : undefined);
+  const time: AskTime = { sentAt: recent(net.sentAt), answeredAt: recent(net.answeredAt) };
 
   // A read only looks at the cart. After Back, or when answered from the HTTP cache, it can be out of date.
   const reading = net.kind === 'read';
@@ -685,7 +703,7 @@ function onCartRequest(net: CartRequestMessage | null | undefined): void {
       markPurchased();
       return;
     }
-    applyCartAnswer(action, { reading, adding, sentAt });
+    applyCartAnswer(action, { reading, adding, time });
     if (action.kind === 'snapshot' && !action.partial) return;
   }
   if (reading) return;
@@ -696,17 +714,18 @@ function onCartRequest(net: CartRequestMessage | null | undefined): void {
     const known = parsed.length > 0 && parsed.every((p) => p.confidence >= 0.9);
     const told = parsed.length > 0 && parsed.every((p) => p.title && p.priceMinor) && /add/i.test(net.url);
     if (known || (told && waitingAdds.length === 0)) {
-      captureAnswer(parsed, sentAt);
+      captureAnswer(parsed, time);
       return;
     }
   }
   // It worked, but the answer doesn't say what is in the cart now
+  if (adding) {
+    const add = waitingAdds.find((w) => !w.answered && w.at <= (time.sentAt ?? Date.now()) + 100);
+    if (add) add.answered = true;
+  }
   if (canAskStore(detectedPlatform)) {
     askSoon([200, 1500], { removing: !adding, details: waitingAdds[0]?.candidate });
-  } else if (adding) {
-    const add = waitingAdds.find((w) => !w.answered && w.at <= (sentAt ?? Date.now()) + 100);
-    if (add) add.answered = true;
-  } else {
+  } else if (!adding) {
     rowsUntil = Math.max(rowsUntil, Date.now() + ROWS_WAIT_MS / 2);
     watchPage();
   }
@@ -714,7 +733,7 @@ function onCartRequest(net: CartRequestMessage | null | undefined): void {
 
 function applyCartAnswer(
   action: Exclude<CartSyncAction, { kind: 'none' }>,
-  { reading, adding, sentAt }: { reading: boolean; adding: boolean; sentAt?: number },
+  { reading, adding, time }: { reading: boolean; adding: boolean; time: AskTime },
 ): void {
   const onCartPage = isCartPagePath(window.location.pathname);
   if (action.kind === 'snapshot') {
@@ -722,7 +741,8 @@ function applyCartAnswer(
     const details = adding ? (waitingAdds[0]?.candidate ?? mergeCandidates(readPage().candidates)) : null;
     if (adding && !action.partial) finishAdds();
     sendCart(action, {
-      sentAt,
+      ...time,
+      read: reading,
       // Items go away when the shopper changes the cart, or opens the cart page and they are not in it.
       // A theme re-reading the cart on some other page is not a reason to remove anything.
       allowRemovals: reading || adding ? onCartPage : true,
@@ -733,14 +753,14 @@ function applyCartAnswer(
     sendRemoval({ ...action });
   } else {
     chrome.runtime.sendMessage(
-      { type: 'ONEBAG_UPDATE_CART_QTY', origin: window.location.origin, target: action, quantity: action.quantity, sentAt },
+      { type: 'ONEBAG_UPDATE_CART_QTY', origin: window.location.origin, target: action, quantity: action.quantity, ...time },
       handleSyncResponse,
     );
   }
 }
 
 /** The store's answer to an add names what was added. */
-function captureAnswer(parsed: ExtractedProductCandidate[], sentAt?: number): void {
+function captureAnswer(parsed: ExtractedProductCandidate[], time: AskTime): void {
   lastStoreWordAt = Date.now();
   finishAdds();
   const { jsonLd, candidates } = readPage();
@@ -748,7 +768,7 @@ function captureAnswer(parsed: ExtractedProductCandidate[], sentAt?: number): vo
   for (const netItem of parsed) {
     const withCurrency = { ...netItem, currency: netItem.currency || platformHints.currency || null };
     const merged = bare(netItem.productUrl) === bare(window.location.href) ? mergeCandidates([withCurrency, ...candidates]) : withCurrency;
-    if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo, parsed.length > 1, sentAt);
+    if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo, parsed.length > 1, time);
   }
 }
 
@@ -813,7 +833,7 @@ function noteAddClick(button: Element, sure: boolean): void {
     label: button.textContent ?? '',
     notices: readNotices(document),
     windows: openWindows(),
-    assume: sure && jsonLd.hasProductSchema && badge === null,
+    assume: sure && jsonLd.hasProductSchema && badge === null && !hasOpenChoice(document),
   };
   waitingAdds.push(add);
   const { candidate, orgName, orgLogo, at } = add;

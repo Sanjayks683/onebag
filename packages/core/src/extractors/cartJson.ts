@@ -13,6 +13,14 @@ export interface JsonCart {
   complete: boolean;
 }
 
+/** Where the answer came from, and which currency to read bare numbers in. */
+export interface CartContext {
+  origin: string;
+  /** Currency the shopper sees on the page, when known. */
+  pageCurrency?: string | null;
+  fallbackCurrency: string;
+}
+
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
@@ -74,7 +82,7 @@ function partsOf(line: Obj): Obj[] {
   return parts;
 }
 
-function readPrice(parts: Obj[], fallbackCurrency: string): { priceMinor: number; currency: string } | null {
+function readPrice(parts: Obj[], ctx: CartContext): { priceMinor: number; currency: string | null } | null {
   for (const part of parts) {
     for (const key of PRICE_KEYS) {
       let v = part[key];
@@ -86,8 +94,9 @@ function readPrice(parts: Obj[], fallbackCurrency: string): { priceMinor: number
         v = v.amount ?? v.value ?? v.formatted ?? v.formattedValue ?? v.price;
       }
       if (typeof v !== 'string' && typeof v !== 'number') continue;
-      const parsed = parsePrice(v, currency, fallbackCurrency);
-      if (parsed) return parsed;
+      const parsed = parsePrice(v, currency ?? ctx.pageCurrency, ctx.fallbackCurrency);
+      // A guessed currency stays open, so what the product page says can fill it in
+      if (parsed) return { priceMinor: parsed.priceMinor, currency: currency || ctx.pageCurrency || typeof v === 'string' ? parsed.currency : null };
     }
   }
   return null;
@@ -151,13 +160,13 @@ function readTitle(parts: Obj[]): string | null {
   return null;
 }
 
-function readLine(line: Obj, ctx: { origin: string; fallbackCurrency: string }): ExtractedProductCandidate | null {
+function readLine(line: Obj, ctx: CartContext): ExtractedProductCandidate | null {
   const quantity = readQuantity(line);
   if (quantity === null) return null;
   const parts = partsOf(line);
   const title = readTitle(parts);
   if (!title) return null;
-  const price = readPrice(parts, ctx.fallbackCurrency);
+  const price = readPrice(parts, ctx);
   let url: string | null = null;
   for (const part of parts) {
     url ??= readText(part, ['url', 'productUrl', 'product_url', 'permalink', 'pdpUrl', 'landingPageUrl', 'landing_page_url', 'link', 'href']);
@@ -186,7 +195,7 @@ function readLine(line: Obj, ctx: { origin: string; fallbackCurrency: string }):
   };
 }
 
-export function findCartInJson(json: unknown, ctx: { origin: string; fallbackCurrency: string }): JsonCart | null {
+export function findCartInJson(json: unknown, ctx: CartContext): JsonCart | null {
   if (!json || typeof json !== 'object') return null;
   let best: { lines: ExtractedProductCandidate[]; owners: Obj[]; score: number } | null = null;
   let seen = 0;

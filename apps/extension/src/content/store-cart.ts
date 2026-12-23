@@ -1,4 +1,4 @@
-import { parseCartSyncEvent, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
+import { parseCartSyncEvent, readPageCurrency, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
 
 /** Where each shop system keeps the shopper's current cart, for its own pages to read. */
 const CART_ADDRESS: Partial<Record<PlatformKind, string>> = {
@@ -21,6 +21,7 @@ export interface StoreCart {
   items: ExtractedProductCandidate[];
   totalCount: number;
   askedAt: number;
+  answeredAt: number;
 }
 
 /** True when this store can be asked directly what is in the cart, which beats reading it off the page. */
@@ -35,7 +36,8 @@ export async function askStoreForCart(platform: PlatformKind, root: string, acti
   // WordPress says where its data lives, for shops in a folder
   const wpRoot = platform === 'woocommerce' ? document.querySelector('link[rel="https://api.w.org/"]')?.getAttribute('href') : null;
   const url = wpRoot ? new URL(address.replace('wp-json/', ''), wpRoot.replace(/\/?$/, '/')).href : new URL(root + address, window.location.origin).href;
-  const askedAt = performance.timeOrigin + performance.now();
+  const clock = () => performance.timeOrigin + performance.now();
+  const askedAt = clock();
   try {
     if (new URL(url).origin !== window.location.origin) return null;
     const res = await fetch(url, {
@@ -54,9 +56,10 @@ export async function askStoreForCart(platform: PlatformKind, root: string, acti
           origin: window.location.origin,
           pageUrl: window.location.href,
           activeCurrency,
+          pageCurrency: readPageCurrency(document),
         })
       : null;
-    if (cart?.kind === 'snapshot' && !cart.partial) return { items: cart.items, totalCount: cart.totalCount, askedAt };
+    if (cart?.kind === 'snapshot' && !cart.partial) return { items: cart.items, totalCount: cart.totalCount, askedAt, answeredAt: clock() };
   } catch (err) {
     if (err instanceof DOMException) return null;
   }

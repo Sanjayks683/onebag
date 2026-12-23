@@ -14,6 +14,8 @@ export interface NetworkCartEvent {
   pageUrl: string;
   /** Currency the storefront says is active; Shopify's /cart/add.js omits it. */
   activeCurrency?: string | null;
+  /** Currency of the prices shown on the page, for stores whose answers only have bare numbers. */
+  pageCurrency?: string | null;
   /** Names of the GraphQL operation, when the store talks GraphQL: every request then has the same address. */
   operation?: string | null;
 }
@@ -58,7 +60,8 @@ function parseShopifyLine(
     title,
     brand: typeof r.vendor === 'string' ? r.vendor : null,
     imageUrl: rawImg && !/no[-_]?image/i.test(rawImg) ? resolveUrl(rawImg, ctx.origin) : null,
-    variantLabel: typeof r.variant_title === 'string' && r.variant_title !== 'Default Title' ? r.variant_title : null,
+    // Products without choices are called "Default Title", or repeat their own name
+    variantLabel: typeof r.variant_title === 'string' && r.variant_title !== 'Default Title' && r.variant_title !== title ? r.variant_title : null,
     priceMinor: cents !== null && cents > 0 ? shopifyAmountToMinor(cents, ctx.currency) : null,
     currency: ctx.currency,
     quantity: qty,
@@ -125,7 +128,7 @@ export function parseCartSyncEvent(event: NetworkCartEvent): CartSyncAction {
   const upperMethod = (method || 'GET').toUpperCase();
   const data = responseJson && typeof responseJson === 'object' ? (responseJson as Record<string, unknown>) : null;
   const req = requestBody && typeof requestBody === 'object' ? (requestBody as Record<string, unknown>) : null;
-  const fallbackCurrency = inferCurrencyFromOrigin(origin);
+  const fallbackCurrency = currencyCode(event.pageCurrency) ?? inferCurrencyFromOrigin(origin);
 
   // 1. Shopify full-cart endpoints: /cart.js, /cart/change.js, /cart/update.js, /cart/clear.js
   if (/\/cart(?:\/(change|update|clear))?(\.js|\.json)?(\?|$)/i.test(url) && !/\/cart\/add/i.test(url)) {
@@ -173,7 +176,7 @@ export function parseCartSyncEvent(event: NetworkCartEvent): CartSyncAction {
 
   // 4. Any other store whose answer contains the cart
   if (data && !isRefusal(data) && !/\/cart\/(?:add|clear)(?:\.js|\.json)/i.test(url) && !/\/wc\/store/i.test(url)) {
-    const cart = findCartInJson(data, { origin, fallbackCurrency: currencyCode(event.activeCurrency) ?? fallbackCurrency });
+    const cart = findCartInJson(data, { origin, pageCurrency: currencyCode(event.activeCurrency) ?? currencyCode(event.pageCurrency), fallbackCurrency });
     if (cart && (cart.complete || cart.lines.length > 0)) {
       const adding = upperMethod !== 'GET' && isAddRequest(url, upperMethod, event.operation);
       // An add is often answered with just the new line and its own quantity: only a list with a matching total is the cart
@@ -235,7 +238,7 @@ export function parseCartSyncEvent(event: NetworkCartEvent): CartSyncAction {
  */
 export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProductCandidate[] {
   const { url, origin, pageUrl, responseJson } = event;
-  const fallbackCurrency = inferCurrencyFromOrigin(origin);
+  const fallbackCurrency = currencyCode(event.pageCurrency) ?? inferCurrencyFromOrigin(origin);
   if (!responseJson || typeof responseJson !== 'object') return [];
   const data = responseJson as Record<string, unknown>;
   if (isRefusal(data)) return [];

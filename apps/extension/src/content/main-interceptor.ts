@@ -3,7 +3,7 @@
  * Watches the store's own requests that change or read the shopper's cart, whatever shop system it runs on.
  * Strips cookies/headers/PII and forwards only a strict whitelisted requestBody summary.
  */
-import { classifyCartRequest, graphqlOperation, type CartRequestKind } from '../../../../packages/core/src/extractors/cartUrls.ts';
+import { classifyCartRequest, formOperation, graphqlOperation, type CartRequestKind } from '../../../../packages/core/src/extractors/cartUrls.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const ALLOWED_REQ_KEYS = new Set([
@@ -49,7 +49,8 @@ interface CartRequest {
 
 function cartRequest(url: string, method: string, body: unknown): CartRequest | null {
   if (!url) return null;
-  const operation = typeof body === 'string' && /graphql|gql/i.test(url) ? graphqlOperation(body) : null;
+  const text = typeof body === 'string' ? body : body instanceof URLSearchParams ? body.toString() : '';
+  const operation = /graphql|gql/i.test(url) ? graphqlOperation(text) : formOperation(text);
   const kind = classifyCartRequest(url, method, document.baseURI, operation);
   return kind ? { kind, operation } : null;
 }
@@ -148,7 +149,11 @@ function emitPlatformHint(): void {
     shopify: Boolean(w.Shopify),
     woocommerce: Boolean(w.wc_add_to_cart_params),
     bigcommerce: Boolean(w.BCData || w.stencilUtils),
-    magento: Boolean(w.require && typeof document !== 'undefined' && document.querySelector('[data-mage-init]')),
+    magento: Boolean(
+      (w.require && document.querySelector('[data-mage-init]')) ||
+        w.hyva ||
+        document.querySelector('script[type="text/x-magento-init"], script[src*="/static/version"][src*="/frontend/"]'),
+    ),
     sfcc: Boolean(w.CQuotient || w.dw),
     currency: activeCurrency,
     root: storeRoot(w),
@@ -184,6 +189,7 @@ function relay(
         kind,
         operation,
         sentAt,
+        answeredAt: clock(),
         fromCache: method === 'GET' && servedFromCache(absoluteUrl),
         responseJson: parsed,
         requestBody,
