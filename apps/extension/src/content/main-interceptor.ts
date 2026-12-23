@@ -39,8 +39,28 @@ const ALLOWED_REQ_KEYS = new Set([
 function shouldIntercept(url: string, method: string): boolean {
   if (!url) return false;
   const m = (method || 'GET').toUpperCase();
-  if (m === 'GET') return CART_GET_SNAPSHOT_RE.test(url);
-  return CART_RE.test(url);
+  const absolute = toAbsolute(url);
+  if (m === 'GET') return CART_GET_SNAPSHOT_RE.test(absolute);
+  return CART_RE.test(absolute);
+}
+
+/** Stores also call "cart/add.js" without the leading slash. */
+function toAbsolute(url: string): string {
+  try {
+    return new URL(url, document.baseURI).href;
+  } catch {
+    return url;
+  }
+}
+
+/** A cart answered from the browser's HTTP cache (typical after Back) can predate what the shopper just added. */
+function servedFromCache(absoluteUrl: string): boolean {
+  try {
+    const entry = performance.getEntriesByName(absoluteUrl, 'resource').pop() as PerformanceResourceTiming | undefined;
+    return Boolean(entry && entry.transferSize === 0 && entry.decodedBodySize > 0);
+  } catch {
+    return false;
+  }
 }
 
 function sanitizeRequestBody(rawBody: unknown): Record<string, string | number> | null {
@@ -102,20 +122,22 @@ function relay(
   requestBody: Record<string, string | number> | null,
 ): void {
   if (text.length > MAX_BODY_BYTES) return;
+  const absoluteUrl = toAbsolute(url);
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(text);
   } catch {
-    if (method !== 'DELETE' && !/remove|clear/i.test(url)) return;
+    if (method !== 'DELETE' && !/remove|clear/i.test(absoluteUrl)) return;
   }
   window.postMessage(
     {
       __onebag: true,
       type: 'ONEBAG_CART_NETWORK',
       payload: {
-        url,
+        url: absoluteUrl,
         method,
         status,
+        fromCache: method === 'GET' && servedFromCache(absoluteUrl),
         responseJson: parsed,
         requestBody,
         origin: window.location.origin,
@@ -194,18 +216,28 @@ function relay(
     const method = this.__obMethod || 'GET';
     if (shouldIntercept(url, method)) {
       const reqSummary = sanitizeRequestBody(body);
-      this.addEventListener('load', () => {
-        try {
-          if (this.status >= 200 && this.status < 300 && typeof this.responseText === 'string') {
-            relay(url, method, this.status, this.responseText, reqSummary);
+      this.addEventListener(
+        'load',
+        () => {
+          try {
+            if (this.status < 200 || this.status >= 300) return;
+            // Reading responseText throws when the store asked for parsed JSON
+            const body = this.responseType === 'json' ? JSON.stringify(this.response) : this.responseText;
+            if (typeof body === 'string') relay(url, method, this.status, body, reqSummary);
+          } catch {
+            // Ignore binary/non-text responses
           }
-        } catch {
-          // Ignore binary/non-text responses
-        }
-      });
+        },
+        { once: true },
+      );
     }
     return origSend.call(this, body);
   };
+
+  // The bridge script starts later than DOMContentLoaded, so it asks for the hints once it is listening
+  window.addEventListener('message', (event) => {
+    if (event.source === window && event.data?.__onebag === true && event.data.type === 'ONEBAG_REQUEST_HINTS') emitPlatformHint();
+  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', emitPlatformHint, { once: true });

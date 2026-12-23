@@ -1,0 +1,250 @@
+import 'fake-indexeddb/auto';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { CartItemRecord, ExtractedProductCandidate } from '@onebag/core';
+import { getItemLineTotalMinor } from '@onebag/core';
+import {
+  attachCapturedMedia,
+  clearSampleBag,
+  consolidateExistingBagVariants,
+  db,
+  exportBackupJson,
+  importBackupJson,
+  loadSampleBag,
+  markStorePurchasedOnThankYou,
+  reconcileStoreCartSnapshot,
+  removeFromStoreCart,
+  restoreItemRecords,
+  setItemsStatus,
+  undoCapturedItem,
+  updateItemQty,
+  updateStoreCartItemQty,
+  upsertCapturedProduct,
+} from '../../apps/extension/src/db.ts';
+
+const S = 'https://s.example';
+const product = (over: Partial<ExtractedProductCandidate> = {}): ExtractedProductCandidate => ({
+  origin: S, productUrl: `${S}/products/hoodie`, title: 'Boxy Hoodie', variantLabel: 'M', priceMinor: 100000, currency: 'INR', quantity: 1, sku: 'H-M', source: 'network', confidence: 0.9, ...over,
+});
+const inStore = (over?: Partial<ExtractedProductCandidate>) => upsertCapturedProduct({ candidate: product(over), inStoreCart: true });
+const savedOnly = (over?: Partial<ExtractedProductCandidate>) => upsertCapturedProduct({ candidate: product(over), inStoreCart: false });
+const live = async (): Promise<CartItemRecord[]> => (await db.items.toArray()).filter((i) => !i.deletedAt && i.status === 'in_bag');
+
+beforeEach(async () => {
+  await Promise.all([db.items.clear(), db.stores.clear(), db.logs.clear(), db.settings.clear()]);
+});
+
+describe('cart sync never removes what it should keep', () => {
+  it('keeps everything when a cart is only re-read', async () => {
+    await inStore();
+    const res = await reconcileStoreCartSnapshot(S, [], 0, { allowRemovals: false });
+    expect(res.changedCount).toBe(0);
+    expect(await live()).toHaveLength(1);
+  });
+
+  it('keeps items that were saved to OneBag but never put in the store cart', async () => {
+    await savedOnly();
+    await reconcileStoreCartSnapshot(S, [], 0);
+    await removeFromStoreCart(S, { removeAll: true });
+    expect(await live()).toHaveLength(1);
+  });
+
+  it('removes an item once the shopper takes it out of the store cart, and Undo sticks', async () => {
+    await inStore();
+    const res = await reconcileStoreCartSnapshot(S, [], 0);
+    expect(res.removedItems).toBe(1);
+    expect(await live()).toHaveLength(0);
+    await restoreItemRecords(res.restoreRecords);
+    await reconcileStoreCartSnapshot(S, [], 0);
+    expect(await live()).toHaveLength(1);
+  });
+
+  it('starts tracking a saved item after it shows up in the store cart', async () => {
+    await savedOnly();
+    await reconcileStoreCartSnapshot(S, [product()], 1);
+    await reconcileStoreCartSnapshot(S, [], 0);
+    expect(await live()).toHaveLength(0);
+  });
+
+  it('removes only the size that left the cart', async () => {
+    await inStore();
+    await savedOnly({ variantLabel: 'L', sku: 'H-L' });
+    await reconcileStoreCartSnapshot(S, [], 0);
+    const [item] = await live();
+    expect(item).toMatchObject({ variantLabel: 'L', quantity: 1 });
+  });
+
+  it('keeps an item moved back to the bag after the store cart was emptied', async () => {
+    const { item } = await inStore();
+    await setItemsStatus([item.id], 'saved');
+    await setItemsStatus([item.id], 'in_bag');
+    await reconcileStoreCartSnapshot(S, [], 0);
+    expect(await live()).toHaveLength(1);
+  });
+
+  it('recognises a size written in another order', async () => {
+    await inStore({ variantLabel: 'Black · Size M', sku: null });
+    const res = await reconcileStoreCartSnapshot(S, [product({ variantLabel: 'M / Black', sku: '991' })], 1);
+    expect(res.removedItems).toBe(0);
+    expect(await live()).toHaveLength(1);
+  });
+});
+
+describe('cart sync quantities and prices', () => {
+  it('adds up one variant split over several cart lines', async () => {
+    await inStore();
+    await reconcileStoreCartSnapshot(S, [product({ quantity: 1 }), product({ quantity: 2 })], 3);
+    expect((await live())[0]!.quantity).toBe(3);
+  });
+
+  it('switches currency together with the price', async () => {
+    await inStore();
+    await reconcileStoreCartSnapshot(S, [product({ priceMinor: 1500, currency: 'USD' })], 1);
+    expect((await live())[0]).toMatchObject({ priceMinor: 1500, currency: 'USD' });
+  });
+
+  it('keeps line totals in step when a single size is changed from the store', async () => {
+    await inStore();
+    await updateStoreCartItemQty(S, { title: 'Boxy Hoodie' }, 4);
+    let [item] = await live();
+    expect(getItemLineTotalMinor(item!)).toBe(400000);
+    await removeFromStoreCart(S, { title: 'Boxy Hoodie', decrementOnly: true });
+    [item] = await live();
+    expect(item!.variants![0]!.quantity).toBe(3);
+    expect(getItemLineTotalMinor(item!)).toBe(300000);
+  });
+
+  it('does not guess which size a vague removal meant', async () => {
+    await inStore();
+    await inStore({ variantLabel: 'L', sku: 'H-L' });
+    expect((await removeFromStoreCart(S, { title: 'Boxy Hoodie' })).changedCount).toBe(0);
+    expect((await removeFromStoreCart(S, { title: 'Boxy Hoodie', variantLabel: 'Size: L' })).removedItems).toBe(1);
+    expect((await live())[0]).toMatchObject({ variantLabel: 'M' });
+  });
+
+  it('leaves size M alone when size L is removed', async () => {
+    await inStore();
+    expect((await removeFromStoreCart(S, { title: 'Boxy Hoodie', variantLabel: 'L' })).changedCount).toBe(0);
+  });
+});
+
+describe('capturing', () => {
+  it('does not create duplicates when captures arrive at the same moment', async () => {
+    await Promise.all([inStore(), inStore({ variantLabel: 'L', sku: 'H-L' }), inStore({ variantLabel: 'S', sku: 'H-S' })]);
+    const items = await live();
+    expect(items).toHaveLength(1);
+    expect(items[0]!.variants).toHaveLength(3);
+  });
+
+  it('takes a running total as is instead of adding it again', async () => {
+    await inStore({ quantityIsTotal: true });
+    await inStore({ quantity: 2, quantityIsTotal: true });
+    expect((await live())[0]!.quantity).toBe(2);
+    expect((await inStore({ quantity: 2, quantityIsTotal: true })).changed).toBe(false);
+  });
+
+  it('keeps different products apart when they share a page address', async () => {
+    const listing = { productUrl: `${S}/collections/all`, sku: null, variantLabel: null };
+    await inStore({ ...listing, title: 'Red Shirt' });
+    await inStore({ ...listing, title: 'Blue Shirt' });
+    await inStore({ productUrl: `${S}/item.php?id=1`, title: 'Cap', sku: null });
+    await inStore({ productUrl: `${S}/item.php?id=2`, title: 'Hat', sku: null });
+    expect(await live()).toHaveLength(4);
+    expect(await consolidateExistingBagVariants()).toBe(0);
+  });
+
+  it('keeps two same-named products with their own pages apart', async () => {
+    await inStore({ productUrl: `${S}/products/tee-black`, title: 'Tee', sku: 'B' });
+    await inStore({ productUrl: `${S}/products/tee-white`, title: 'Tee', sku: 'W' });
+    expect(await live()).toHaveLength(2);
+  });
+
+  it('keeps an existing currency when the store leaves it out', async () => {
+    await inStore({ currency: 'USD', priceMinor: 5000 });
+    await inStore({ currency: null, priceMinor: 5000 });
+    expect((await live())[0]).toMatchObject({ currency: 'USD', priceMinor: 5000, quantity: 2 });
+  });
+
+  it('respects a category picked by hand', async () => {
+    const { item } = await savedOnly({ title: 'Leather Jacket Keyring', category: 'accessories' });
+    expect(item.category).toBe('accessories');
+  });
+
+  it('undoes a repeat add back to the previous quantity and total', async () => {
+    await inStore();
+    const again = await inStore({ priceMinor: 90000 });
+    await undoCapturedItem(again.item.id, again.undo, again.merged, again.previousQty);
+    expect(getItemLineTotalMinor((await live())[0]!)).toBe(100000);
+  });
+
+  it('never merges real items into samples', async () => {
+    await loadSampleBag();
+    const sample = (await live()).find((i) => i.isSample)!;
+    await inStore({ origin: sample.origin, productUrl: sample.productUrl, title: sample.title, variantLabel: sample.variantLabel });
+    await consolidateExistingBagVariants();
+    await clearSampleBag();
+    expect(await live()).toHaveLength(1);
+  });
+
+  it('attaches the cached photo later without touching a photo changed meanwhile', async () => {
+    const { item } = await inStore({ imageUrl: 'https://cdn.example/a.jpg' });
+    await attachCapturedMedia(item.id, { sourceImageUrl: 'https://cdn.example/other.jpg', imageDataUrl: 'data:image/png;base64,x', origin: S });
+    expect((await db.items.get(item.id))!.imageUrl).toBe('https://cdn.example/a.jpg');
+    await attachCapturedMedia(item.id, { sourceImageUrl: 'https://cdn.example/a.jpg', imageDataUrl: 'data:image/png;base64,x', origin: S });
+    expect((await db.items.get(item.id))!.imageUrl).toMatch(/^data:/);
+  });
+});
+
+describe('opening the dashboard', () => {
+  it('merges duplicate cards without losing any, whatever order they are stored in', async () => {
+    const { item } = await inStore();
+    // The older card sorts AFTER the newer one by id: the old code deleted the card it had just merged into
+    await db.items.clear();
+    await db.items.bulkPut([
+      { ...item, id: 'a-newer', createdAt: 2000, variants: [{ label: 'L', quantity: 1, priceMinor: 100000 }], variantLabel: 'L' },
+      { ...item, id: 'z-older', createdAt: 1000 },
+    ]);
+    expect(await consolidateExistingBagVariants()).toBe(1);
+    const [merged] = await live();
+    expect(merged).toMatchObject({ id: 'z-older', quantity: 2 });
+    expect(merged!.variants!.map((v) => v.label)).toEqual(['M', 'L']);
+  });
+
+  it('changes the total when the quantity of a sized item changes', async () => {
+    const { item } = await inStore();
+    await updateItemQty(item.id, 3);
+    const [now] = await live();
+    expect(now!.quantity).toBe(3);
+    expect(getItemLineTotalMinor(now!)).toBe(300000);
+  });
+});
+
+describe('orders', () => {
+  it('marks an order once, even if its page is opened again later', async () => {
+    await inStore();
+    expect((await markStorePurchasedOnThankYou(S, '/order-received/1234')).changedCount).toBe(1);
+    await inStore({ title: 'Next Tee', productUrl: `${S}/products/tee`, sku: 'T' });
+    expect((await markStorePurchasedOnThankYou(S, '/order-received/1234')).changedCount).toBe(0);
+    expect((await markStorePurchasedOnThankYou(S, '/order-received/1235')).changedCount).toBe(1);
+  });
+
+  it('leaves items that were never in the store cart in the bag', async () => {
+    await savedOnly();
+    expect((await markStorePurchasedOnThankYou(S)).changedCount).toBe(0);
+  });
+});
+
+describe('backups', () => {
+  it('round-trips and reports what it skipped', async () => {
+    await inStore();
+    const json = JSON.parse(await exportBackupJson());
+    json.items.push({ broken: true }, null);
+    await db.items.clear();
+    expect(await importBackupJson(JSON.stringify(json))).toEqual({ imported: 1, skipped: 2 });
+    expect(await live()).toHaveLength(1);
+  });
+
+  it('explains files that are not backups', async () => {
+    await expect(importBackupJson('not json')).rejects.toThrow(/not a OneBag backup/);
+    await expect(importBackupJson('null')).rejects.toThrow(/missing items/);
+  });
+});

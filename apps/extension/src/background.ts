@@ -1,14 +1,17 @@
 import {
+  attachCapturedMedia,
   db,
   getSettings,
   markStorePurchasedOnThankYou,
   reconcileStoreCartSnapshot,
   removeFromStoreCart,
+  restoreItemRecords,
   undoCapturedItem,
   updateExtensionBadge,
   updateStoreCartItemQty,
   upsertCapturedProduct,
   type CaptureUndoInfo,
+  type SyncChangeResult,
 } from './db.ts';
 import { buildDirectStoreIconCandidates, type CartItemRecord, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
 
@@ -20,6 +23,9 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => {
   void updateExtensionBadge();
 });
+
+/** One unresponsive image host must not hold up the others (or keep the worker waiting forever). */
+const FETCH_TIMEOUT_MS = 6000;
 
 /**
  * Fetch the real brand logo directly from the brand's own website at capture time
@@ -39,7 +45,7 @@ async function fetchLogoAsDataUrl(urls: string[], pageOrigin: string): Promise<s
 
   for (const src of candidates) {
     try {
-      const res = await fetch(src, { credentials: 'omit' });
+      const res = await fetch(src, { credentials: 'omit', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (!res.ok) continue;
       const blob = await res.blob();
       if (!blob.type.startsWith('image/') || blob.size < 80 || blob.size > 512 * 1024) continue;
@@ -64,7 +70,7 @@ async function cacheProductImageAsDataUrl(imageUrl: string | null | undefined): 
   if (!imageUrl) return null;
   if (imageUrl.startsWith('data:image/')) return imageUrl;
   try {
-    const res = await fetch(imageUrl, { credentials: 'omit' });
+    const res = await fetch(imageUrl, { credentials: 'omit', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) return imageUrl;
     const blob = await res.blob();
     if (!blob.type.startsWith('image/') || blob.size < 200 || blob.size > 1500 * 1024) {
@@ -81,131 +87,114 @@ async function cacheProductImageAsDataUrl(imageUrl: string | null | undefined): 
   }
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === 'ONEBAG_CAPTURE_ITEM') {
+type Handler = (msg: Record<string, any>) => Promise<Record<string, unknown>>;
+
+const handlers: Record<string, Handler> = {
+  ONEBAG_CAPTURE_ITEM: async (msg) => {
     const payload = msg.payload as {
       candidate: ExtractedProductCandidate;
       storeName?: string | null;
       logoUrls?: string[];
-      logoUrl?: string | null;
       platform?: PlatformKind;
       cartUrl?: string | null;
+      /** Part of a whole-cart response: only announce it if something actually changed. */
+      quiet?: boolean;
     };
-    (async () => {
-      try {
-        const settings = await getSettings();
-        const urlList = Array.isArray(payload.logoUrls)
-          ? payload.logoUrls
-          : payload.logoUrl
-            ? [payload.logoUrl]
-            : [];
-        const [logoDataUrl, cachedImageUrl] = await Promise.all([
-          fetchLogoAsDataUrl(urlList, payload.candidate.origin),
-          settings.cacheThumbnails ? cacheProductImageAsDataUrl(payload.candidate.imageUrl) : Promise.resolve(payload.candidate.imageUrl ?? null),
-        ]);
-        const { item, merged, previousQty, undo } = await upsertCapturedProduct({
-          candidate: { ...payload.candidate, imageUrl: cachedImageUrl },
-          storeName: payload.storeName,
-          logoDataUrl,
-          platform: payload.platform,
-          cartUrl: payload.cartUrl,
-        });
-        sendResponse({
-          ok: true,
-          itemId: item.id,
-          merged,
-          previousQty,
-          undo,
-          title: item.title,
-          variantLabel: item.variantLabel,
-          showToast: settings.showCaptureToast,
-        });
-      } catch (err) {
-        sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Capture failed' });
-      }
-    })();
-    return true;
-  }
+    const { candidate } = payload;
+    const settings = await getSettings();
+    const { item, merged, changed, previousQty, undo } = await upsertCapturedProduct({
+      candidate,
+      storeName: payload.storeName,
+      platform: payload.platform,
+      cartUrl: payload.cartUrl,
+      inStoreCart: true,
+    });
+    void cacheMediaInBackground(item, candidate, payload.logoUrls ?? [], settings.cacheThumbnails);
+    return {
+      itemId: item.id,
+      merged,
+      previousQty,
+      undo,
+      title: item.title,
+      variantLabel: item.variantLabel,
+      showToast: settings.showCaptureToast && (changed || !payload.quiet),
+    };
+  },
 
-  if (msg?.type === 'ONEBAG_FETCH_SITE_LOGO' && typeof msg.origin === 'string') {
-    (async () => {
-      const logoDataUrl = await fetchLogoAsDataUrl(
-        Array.isArray(msg.logoUrls) ? (msg.logoUrls as string[]) : [],
-        msg.origin,
-      );
-      sendResponse({ ok: true, logoDataUrl });
-    })();
-    return true;
-  }
+  ONEBAG_FETCH_SITE_LOGO: async (msg) => ({
+    logoDataUrl: await fetchLogoAsDataUrl(Array.isArray(msg.logoUrls) ? msg.logoUrls : [], String(msg.origin)),
+  }),
 
-  if (msg?.type === 'ONEBAG_CACHE_IMAGE' && typeof msg.imageUrl === 'string') {
-    (async () => {
-      const settings = await getSettings();
-      const cachedUrl = settings.cacheThumbnails ? await cacheProductImageAsDataUrl(msg.imageUrl) : msg.imageUrl;
-      sendResponse({ ok: true, imageUrl: cachedUrl });
-    })();
-    return true;
-  }
+  ONEBAG_CACHE_IMAGE: async (msg) => {
+    const settings = await getSettings();
+    const imageUrl = String(msg.imageUrl);
+    return { imageUrl: settings.cacheThumbnails ? await cacheProductImageAsDataUrl(imageUrl) : imageUrl };
+  },
 
-  if (msg?.type === 'ONEBAG_UNDO_ITEM' && typeof msg.itemId === 'string') {
-    (async () => {
-      await undoCapturedItem(
-        msg.itemId,
-        msg.undo as CaptureUndoInfo | undefined,
-        Boolean(msg.merged),
-        typeof msg.previousQty === 'number' ? msg.previousQty : undefined,
-      );
-      sendResponse({ ok: true });
-    })();
-    return true;
-  }
+  ONEBAG_UNDO_ITEM: async (msg) => {
+    await undoCapturedItem(
+      String(msg.itemId),
+      msg.undo as CaptureUndoInfo | undefined,
+      Boolean(msg.merged),
+      typeof msg.previousQty === 'number' ? msg.previousQty : undefined,
+    );
+    return {};
+  },
 
-  if (msg?.type === 'ONEBAG_SYNC_CART_SNAPSHOT' && typeof msg.origin === 'string' && Array.isArray(msg.items)) {
-    (async () => {
-      const settings = await getSettings();
-      const expectedTotal = typeof msg.totalCount === 'number' ? msg.totalCount : undefined;
-      const res = await reconcileStoreCartSnapshot(msg.origin, msg.items as ExtractedProductCandidate[], expectedTotal);
-      sendResponse({ ok: true, ...res, showToast: settings.showCaptureToast });
-    })();
-    return true;
-  }
+  ONEBAG_SYNC_CART_SNAPSHOT: async (msg) =>
+    withToastSetting(
+      reconcileStoreCartSnapshot(
+        String(msg.origin),
+        Array.isArray(msg.items) ? (msg.items as ExtractedProductCandidate[]) : [],
+        typeof msg.totalCount === 'number' ? msg.totalCount : undefined,
+        { allowRemovals: msg.allowRemovals === true },
+      ),
+    ),
 
-  if (msg?.type === 'ONEBAG_REMOVE_FROM_CART' && typeof msg.origin === 'string') {
-    (async () => {
-      const settings = await getSettings();
-      const res = await removeFromStoreCart(msg.origin, msg.target ?? {});
-      sendResponse({ ok: true, ...res, showToast: settings.showCaptureToast });
-    })();
-    return true;
-  }
+  ONEBAG_REMOVE_FROM_CART: async (msg) => withToastSetting(removeFromStoreCart(String(msg.origin), msg.target ?? {})),
 
-  if (msg?.type === 'ONEBAG_UPDATE_CART_QTY' && typeof msg.origin === 'string' && typeof msg.quantity === 'number') {
-    (async () => {
-      const settings = await getSettings();
-      const res = await updateStoreCartItemQty(msg.origin, msg.target ?? {}, msg.quantity);
-      sendResponse({ ok: true, ...res, showToast: settings.showCaptureToast });
-    })();
-    return true;
-  }
+  ONEBAG_UPDATE_CART_QTY: async (msg) =>
+    withToastSetting(updateStoreCartItemQty(String(msg.origin), msg.target ?? {}, Number(msg.quantity))),
 
-  if (msg?.type === 'ONEBAG_MARK_PURCHASED' && typeof msg.origin === 'string') {
-    (async () => {
-      const settings = await getSettings();
-      const res = await markStorePurchasedOnThankYou(msg.origin);
-      sendResponse({ ok: true, ...res, showToast: settings.showCaptureToast });
-    })();
-    return true;
-  }
+  ONEBAG_MARK_PURCHASED: async (msg) =>
+    withToastSetting(markStorePurchasedOnThankYou(String(msg.origin), typeof msg.orderKey === 'string' ? msg.orderKey : null)),
 
-  if (msg?.type === 'ONEBAG_RESTORE_ITEMS' && Array.isArray(msg.records)) {
-    (async () => {
-      const clean = (msg.records as CartItemRecord[]).filter((r) => Boolean(r && typeof r.id === 'string'));
-      if (clean.length > 0) await db.items.bulkPut(clean);
-      await updateExtensionBadge();
-      sendResponse({ ok: true });
-    })();
-    return true;
-  }
+  ONEBAG_RESTORE_ITEMS: async (msg) => {
+    await restoreItemRecords(Array.isArray(msg.records) ? (msg.records as CartItemRecord[]) : []);
+    return {};
+  },
+};
 
-  return false;
+async function withToastSetting(change: Promise<SyncChangeResult>): Promise<Record<string, unknown>> {
+  const [res, settings] = await Promise.all([change, getSettings()]);
+  return { ...res, showToast: settings.showCaptureToast };
+}
+
+/** Runs after the capture has been saved and confirmed, so slow image servers never delay or lose an item. */
+async function cacheMediaInBackground(
+  item: CartItemRecord,
+  candidate: ExtractedProductCandidate,
+  logoUrls: string[],
+  cacheThumbnails: boolean,
+): Promise<void> {
+  try {
+    const store = await db.stores.get(item.origin);
+    const [logoDataUrl, imageDataUrl] = await Promise.all([
+      store?.logoDataUrl?.startsWith('data:image/') ? null : fetchLogoAsDataUrl(logoUrls, item.origin),
+      cacheThumbnails && !item.imageUrl?.startsWith('data:image/') ? cacheProductImageAsDataUrl(candidate.imageUrl) : null,
+    ]);
+    await attachCapturedMedia(item.id, { sourceImageUrl: candidate.imageUrl, imageDataUrl, origin: item.origin, logoDataUrl });
+  } catch {
+    // Cosmetic only: the item keeps its original image URL
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  const handler = typeof msg?.type === 'string' && Object.hasOwn(handlers, msg.type) ? handlers[msg.type] : undefined;
+  if (!handler) return false;
+  handler(msg).then(
+    (res) => sendResponse({ ok: true, ...res }),
+    (err: unknown) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'OneBag could not save that change.' }),
+  );
+  return true;
 });

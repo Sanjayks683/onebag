@@ -18,7 +18,7 @@ interface SettingsViewProps {
   onUpdateSettings: (patch: Partial<OneBagSettings>) => void;
   onToggleIgnoreStore?: (origin: string) => void;
   onExportJson: () => void;
-  onImportJson: (raw: string) => Promise<void>;
+  onImportJson: (raw: string) => Promise<{ imported: number; skipped: number }>;
   onLoadSample: () => void;
   onClearSample: () => void;
   onDeleteAll: () => void;
@@ -190,8 +190,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 const file = e.target.files?.[0];
                 if (!file) return;
                 try {
-                  await onImportJson(await file.text());
-                  setDataStatus('Backup restored.');
+                  const { imported, skipped } = await onImportJson(await file.text());
+                  setDataStatus(
+                    `Restored ${imported} ${imported === 1 ? 'item' : 'items'}.${skipped > 0 ? ` Skipped ${skipped} that could not be read.` : ''}`,
+                  );
                 } catch (err) {
                   setDataStatus(err instanceof Error ? err.message : 'Could not read backup file.');
                 }

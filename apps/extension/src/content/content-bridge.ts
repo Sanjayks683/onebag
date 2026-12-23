@@ -13,6 +13,7 @@ import {
   extractFromOpenGraph,
   extractInlineHeaderLogoSvg,
   extractLogoCandidatesFromDom,
+  extractSelectedVariant,
   extractSiteNameFromMeta,
   findAddToCartElement,
   findCartActionElement,
@@ -21,6 +22,7 @@ import {
   isExplicitEmptyCartPage,
   isThankYouPath,
   mergeCandidates,
+  orderKeyFromUrl,
   parseCartSyncEvent,
   parseNetworkCartEvent,
   passesProximityGuard,
@@ -44,9 +46,41 @@ let detectedPlatform: PlatformKind = 'custom';
 let lastNetworkCaptureAt = 0;
 let lastNetworkSyncAt = 0;
 let siteActive = false;
+const TOAST_MS = 5000;
 let lastObservedHref = window.location.href;
 let checkedEmptyForHref = '';
 let checkedThankYouForHref = '';
+
+/**
+ * Page reached with the browser's Back/Forward button (or restored from its page cache). What it shows about the
+ * cart can be older than what the shopper has added since, so nothing on it may remove items from OneBag.
+ */
+let historyPage: string | null = null;
+const pageKey = () => window.location.origin + window.location.pathname;
+const cameFromHistory = () => historyPage === pageKey();
+const markHistoryPage = () => {
+  historyPage = pageKey();
+};
+{
+  const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+  if (nav?.type === 'back_forward') markHistoryPage();
+}
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) markHistoryPage();
+});
+window.addEventListener('popstate', markHistoryPage);
+
+/** Product data from every source on the page, using the size/shade the shopper has selected. */
+function readPage(button?: Element): {
+  jsonLd: ReturnType<typeof extractFromJsonLd>;
+  candidates: ExtractedProductCandidate[];
+  dom: ExtractedProductCandidate;
+} {
+  const jsonLd = extractFromJsonLd(document, window.location.href, extractSelectedVariant(document));
+  const og = extractFromOpenGraph(document, window.location.href);
+  const dom = extractFromDom(document, window.location.href, button);
+  return { jsonLd, dom, candidates: [...(jsonLd.candidate ? [jsonLd.candidate] : []), ...(og ? [og] : []), dom] };
+}
 
 function runClassification(): void {
   const jsonLd = extractFromJsonLd(document, window.location.href);
@@ -77,7 +111,7 @@ function runClassification(): void {
   siteActive = result.tier !== 'silent';
 }
 
-function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null): void {
+function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null, quiet = false): void {
   const storeName = orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin);
   const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, orgLogo);
   const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
@@ -94,6 +128,7 @@ function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | nu
         logoUrls: logoCandidates,
         platform: detectedPlatform,
         cartUrl,
+        quiet,
       },
     },
     (res: {
@@ -125,75 +160,20 @@ function showUndoToast(
   previousQty?: number,
   undo?: { mode?: string; variantLabel?: string; previousQty?: number },
 ): void {
-  const existing = document.getElementById('onebag-toast-host');
-  if (existing) existing.remove();
-
-  const host = document.createElement('div');
-  host.id = 'onebag-toast-host';
-  const shadow = host.attachShadow({ mode: 'open' });
-  const shortTitle = title.length > 34 ? `${title.slice(0, 33)}…` : title;
-
-  const style = document.createElement('style');
-  style.textContent = `
-    .toast {
-      position: fixed;
-      bottom: 22px;
-      right: 22px;
-      z-index: 2147483647;
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 10px 14px;
-      border-radius: 999px;
-      background: #1F1B16;
-      color: #FFFDF9;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      font-size: 12.5px;
-      font-weight: 500;
-      box-shadow: 0 12px 32px rgba(31,27,22,0.28);
-      border: 1px solid rgba(255,253,249,0.12);
-    }
-    .dot { width: 7px; height: 7px; border-radius: 999px; background: #C9975A; flex-shrink: 0; }
-    button {
-      border: 0;
-      background: rgba(255,253,249,0.16);
-      color: #FFFDF9;
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 11.5px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover { background: rgba(255,253,249,0.26); }
-  `;
-  const toastEl = document.createElement('div');
-  toastEl.className = 'toast';
-  toastEl.setAttribute('role', 'status');
-  const dot = document.createElement('span');
-  dot.className = 'dot';
-  const label = document.createElement('span');
-  label.textContent = `Added · ${shortTitle}`;
-  const undoBtn = document.createElement('button');
-  undoBtn.textContent = 'Undo';
-  undoBtn.addEventListener('click', () => {
-    chrome.runtime.sendMessage({ type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty, undo });
-    host.remove();
-  });
-  toastEl.append(dot, label, undoBtn);
-  shadow.append(style, toastEl);
-
-  document.documentElement.appendChild(host);
-  window.setTimeout(() => host.remove(), 3400);
+  showToast(`Added · ${title}`, '#C9975A', { type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty, undo });
 }
 
 function showBatchUndoToast(summary: string, restoreRecords: CartItemRecord[]): void {
-  const existing = document.getElementById('onebag-toast-host');
-  if (existing) existing.remove();
+  showToast(summary, '#B44A2C', { type: 'ONEBAG_RESTORE_ITEMS', records: restoreRecords });
+}
+
+/** Small Shadow-DOM-isolated toast whose Undo button sends `undoMessage`. Stays while hovered or focused. */
+function showToast(text: string, dotColor: string, undoMessage: Record<string, unknown>): void {
+  document.getElementById('onebag-toast-host')?.remove();
 
   const host = document.createElement('div');
   host.id = 'onebag-toast-host';
   const shadow = host.attachShadow({ mode: 'open' });
-  const shortSummary = summary.length > 44 ? `${summary.slice(0, 43)}…` : summary;
 
   const style = document.createElement('style');
   style.textContent = `
@@ -205,47 +185,65 @@ function showBatchUndoToast(summary: string, restoreRecords: CartItemRecord[]): 
       display: flex;
       align-items: center;
       gap: 12px;
+      max-width: min(420px, calc(100vw - 44px));
+      box-sizing: border-box;
       padding: 10px 14px;
       border-radius: 999px;
       background: #1F1B16;
       color: #FFFDF9;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      font-size: 12.5px;
+      font-size: 13px;
+      line-height: 1.3;
       font-weight: 500;
       box-shadow: 0 12px 32px rgba(31,27,22,0.28);
       border: 1px solid rgba(255,253,249,0.12);
     }
-    .dot { width: 7px; height: 7px; border-radius: 999px; background: #B44A2C; flex-shrink: 0; }
+    .dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; }
+    .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     button {
+      flex-shrink: 0;
       border: 0;
       background: rgba(255,253,249,0.16);
       color: #FFFDF9;
-      padding: 4px 10px;
+      padding: 5px 11px;
       border-radius: 999px;
-      font-size: 11.5px;
+      font: inherit;
+      font-size: 12px;
       font-weight: 600;
       cursor: pointer;
     }
     button:hover { background: rgba(255,253,249,0.26); }
+    button:focus-visible { outline: 2px solid #FFFDF9; outline-offset: 2px; }
   `;
   const toastEl = document.createElement('div');
   toastEl.className = 'toast';
   toastEl.setAttribute('role', 'status');
   const dot = document.createElement('span');
   dot.className = 'dot';
+  dot.style.background = dotColor;
   const label = document.createElement('span');
-  label.textContent = shortSummary;
+  label.className = 'label';
+  label.textContent = text;
   const undoBtn = document.createElement('button');
   undoBtn.textContent = 'Undo';
   undoBtn.addEventListener('click', () => {
-    chrome.runtime.sendMessage({ type: 'ONEBAG_RESTORE_ITEMS', records: restoreRecords });
+    void chrome.runtime.sendMessage(undoMessage).catch(() => {});
     host.remove();
   });
   toastEl.append(dot, label, undoBtn);
   shadow.append(style, toastEl);
-
   document.documentElement.appendChild(host);
-  window.setTimeout(() => host.remove(), 4200);
+
+  let timer = window.setTimeout(() => host.remove(), TOAST_MS);
+  const hold = () => window.clearTimeout(timer);
+  const release = () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => host.remove(), TOAST_MS / 2);
+  };
+  toastEl.addEventListener('mouseenter', hold);
+  toastEl.addEventListener('mouseleave', release);
+  undoBtn.addEventListener('focus', hold);
+  undoBtn.addEventListener('blur', release);
 }
 
 function handleSyncResponse(
@@ -264,19 +262,29 @@ function handleSyncResponse(
   }
 }
 
+/** Runs once per order page, and never for one reopened with Back: newer items are not part of that order. */
+function markPurchased(): void {
+  if (checkedThankYouForHref === window.location.href) return;
+  checkedThankYouForHref = window.location.href;
+  if (cameFromHistory()) return;
+  chrome.runtime.sendMessage(
+    { type: 'ONEBAG_MARK_PURCHASED', origin: window.location.origin, orderKey: orderKeyFromUrl(window.location.href) },
+    handleSyncResponse,
+  );
+}
+
 function checkCartLifecyclePages(): void {
   const path = window.location.pathname;
   const href = window.location.href;
 
   if (isThankYouPath(path) && checkedThankYouForHref !== href) {
-    checkedThankYouForHref = href;
-    chrome.runtime.sendMessage({ type: 'ONEBAG_MARK_PURCHASED', origin: window.location.origin }, handleSyncResponse);
+    markPurchased();
     return;
   }
 
   if (isCartPagePath(path) && !isThankYouPath(path) && checkedEmptyForHref !== href) {
     window.setTimeout(() => {
-      if (checkedEmptyForHref === href || isThankYouPath(window.location.pathname)) return;
+      if (checkedEmptyForHref === href || cameFromHistory() || isThankYouPath(window.location.pathname)) return;
       if (isExplicitEmptyCartPage(document, window.location.pathname)) {
         checkedEmptyForHref = href;
         chrome.runtime.sendMessage(
@@ -304,22 +312,30 @@ window.addEventListener('message', (event) => {
     if (net.origin !== window.location.origin) return;
     const plat = detectPlatformFromUrl(net.url);
     if (plat) detectedPlatform = plat;
+    net.activeCurrency = platformHints.currency ?? null;
+
+    // A GET only re-reads the cart. After Back, or when answered from the HTTP cache, it can be out of date.
+    const isReread = String(net.method).toUpperCase() === 'GET';
+    if (isReread && (net.fromCache === true || cameFromHistory())) return;
 
     const syncAction = parseCartSyncEvent(net);
     if (syncAction.kind !== 'none') {
       if (isThankYouPath(window.location.pathname)) {
-        checkedThankYouForHref = window.location.href;
-        chrome.runtime.sendMessage({ type: 'ONEBAG_MARK_PURCHASED', origin: window.location.origin }, handleSyncResponse);
+        markPurchased();
         return;
       }
-      lastNetworkSyncAt = Date.now();
+      if (!isReread) lastNetworkSyncAt = Date.now();
       if (syncAction.kind === 'snapshot') {
-        const enriched = syncAction.items.map((i) => ({
-          ...i,
-          currency: i.currency || platformHints.currency || null,
-        }));
         chrome.runtime.sendMessage(
-          { type: 'ONEBAG_SYNC_CART_SNAPSHOT', origin: window.location.origin, items: enriched, totalCount: syncAction.totalCount },
+          {
+            type: 'ONEBAG_SYNC_CART_SNAPSHOT',
+            origin: window.location.origin,
+            items: syncAction.items,
+            totalCount: syncAction.totalCount,
+            // Items go away when the shopper changes the cart, or opens the cart page and they are not in it.
+            // A theme re-reading the cart on some other page is not a reason to remove anything.
+            allowRemovals: !isReread || isCartPagePath(window.location.pathname),
+          },
           handleSyncResponse,
         );
       } else if (syncAction.kind === 'remove') {
@@ -341,27 +357,13 @@ window.addEventListener('message', (event) => {
     if (parsed.length === 0) return;
 
     lastNetworkCaptureAt = Date.now();
-    const jsonLd = extractFromJsonLd(document, window.location.href);
-    const og = extractFromOpenGraph(document, window.location.href);
-    const dom = extractFromDom(document, window.location.href);
-
+    const { jsonLd, candidates } = readPage();
     const cleanCurrent = window.location.href.split('?')[0]!.replace(/\/+$/, '');
-    for (const rawNetItem of parsed) {
-      const netItem: ExtractedProductCandidate = {
-        ...rawNetItem,
-        currency: rawNetItem.currency || platformHints.currency || null,
-      };
+    for (const netItem of parsed) {
       const cleanNetUrl = netItem.productUrl.split('?')[0]!.replace(/\/+$/, '');
-      const sameProductPage = cleanNetUrl === cleanCurrent;
-      const merged = sameProductPage
-        ? mergeCandidates([
-            netItem,
-            ...(jsonLd.candidate ? [jsonLd.candidate] : []),
-            ...(og ? [og] : []),
-            dom,
-          ])
-        : netItem;
-      if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo);
+      const withCurrency = { ...netItem, currency: netItem.currency || platformHints.currency || null };
+      const merged = cleanNetUrl === cleanCurrent ? mergeCandidates([withCurrency, ...candidates]) : withCurrency;
+      if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo, parsed.length > 1);
     }
   }
 });
@@ -387,7 +389,9 @@ document.addEventListener(
         const badgeDropped = preBadge !== null && postBadge !== null && postBadge < preBadge;
         const rowGone = Boolean(targetRow && !document.contains(targetRow));
         const becameEmpty = isExplicitEmptyCartPage(document, window.location.pathname);
-        if (!badgeDropped && !rowGone && !becameEmpty && !hints.removeAll) return;
+        // "Clear cart" often asks for confirmation: with a readable badge that didn't move, the shopper said no
+        const clearedUnseen = hints.removeAll && preBadge === null;
+        if (!badgeDropped && !rowGone && !becameEmpty && !clearedUnseen) return;
 
         if (hints.removeAll || becameEmpty) {
           chrome.runtime.sendMessage(
@@ -429,21 +433,15 @@ document.addEventListener(
       if (lastNetworkCaptureAt >= clickTime - 100) return;
 
       const postBadge = readCartBadgeCount(document);
-      const badgeConfirmed = preBadge !== null && postBadge !== null && postBadge > preBadge;
+      // Many stores only render the badge once the cart has something in it
+      const badgeConfirmed = postBadge !== null && postBadge > (preBadge ?? 0);
       const confidentPdp = jsonLd.hasProductSchema && preBadge === null;
 
       if (!badgeConfirmed && !confidentPdp) return;
 
-      const og = extractFromOpenGraph(document, window.location.href);
-      const dom = extractFromDom(document, window.location.href, btn);
-      const isCardQuickAdd = dom.productUrl !== window.location.href;
-      const merged = isCardQuickAdd
-        ? dom
-        : mergeCandidates([
-            ...(jsonLd.candidate ? [jsonLd.candidate] : []),
-            ...(og ? [og] : []),
-            dom,
-          ]);
+      const page = readPage(btn);
+      const isCardQuickAdd = page.dom.productUrl !== window.location.href;
+      const merged = isCardQuickAdd ? page.dom : mergeCandidates(page.candidates);
       if (merged && (merged.title || merged.priceMinor)) {
         sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo);
       }
@@ -455,14 +453,8 @@ document.addEventListener(
 // Support manual "Add current page" from Side Panel
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'ONEBAG_EXTRACT_CURRENT_PAGE') {
-    const jsonLd = extractFromJsonLd(document, window.location.href);
-    const og = extractFromOpenGraph(document, window.location.href);
-    const dom = extractFromDom(document, window.location.href);
-    const merged = mergeCandidates([
-      ...(jsonLd.candidate ? [jsonLd.candidate] : []),
-      ...(og ? [og] : []),
-      dom,
-    ]);
+    const { jsonLd, candidates } = readPage();
+    const merged = mergeCandidates(candidates);
     const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, jsonLd.orgLogo);
     const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
     if (inlineLogoSvg) logoCandidates.push(inlineLogoSvg);
@@ -493,3 +485,5 @@ window.setInterval(recheckRoute, 1200);
 
 runClassification();
 checkCartLifecyclePages();
+// The MAIN-world script announces platform and currency before this one is listening, so ask for a repeat
+window.postMessage({ __onebag: true, type: 'ONEBAG_REQUEST_HINTS' }, '*');
