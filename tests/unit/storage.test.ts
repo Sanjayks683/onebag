@@ -161,9 +161,37 @@ describe('answers that overtake each other', () => {
     expect(await live()).toHaveLength(1);
   });
 
+  it('lets the next look at the cart decide when an add and a cart without it were sent together', async () => {
+    const reread = { allowRemovals: false };
+    const a = at(5);
+    await capture({ ...a, quantity: 1 }, true, T + 20);
+    await reconcileStoreCartSnapshot(a.origin, [], 0, { sentAt: T + 10 });
+    expect(await live()).toHaveLength(1);
+    await reconcileStoreCartSnapshot(a.origin, [], 0, { ...reread, sentAt: T + 900 });
+    expect(await live()).toHaveLength(0);
+
+    const b = at(6);
+    await reconcileStoreCartSnapshot(b.origin, [], 0, { sentAt: T + 20 });
+    await capture({ ...b, quantity: 1 }, true, T + 10);
+    await reconcileStoreCartSnapshot(b.origin, [product(b)], 1, { ...reread, sentAt: T + 900 });
+    // Settled as really in the cart: later re-reads alone don't remove it any more
+    await reconcileStoreCartSnapshot(b.origin, [], 0, { ...reread, sentAt: T + 1800 });
+    expect(await live()).toHaveLength(1);
+  });
+
+  it('does the same for two whole carts sent together', async () => {
+    const s = at(7);
+    await capture({ ...s, quantity: 1 }, true, T);
+    await reconcileStoreCartSnapshot(s.origin, [product({ ...s, quantity: 3 })], 3, { sentAt: T + 405 });
+    await reconcileStoreCartSnapshot(s.origin, [], 0, { sentAt: T + 400 });
+    expect((await live())[0]!.quantity).toBe(3);
+    await reconcileStoreCartSnapshot(s.origin, [], 0, { allowRemovals: false, sentAt: T + 1500 });
+    expect(await live()).toHaveLength(0);
+  });
+
   it('settles a late add by the newer cart: right amount, or not at all', async () => {
     const s = at(4);
-    await reconcileStoreCartSnapshot(s.origin, [product({ ...s, quantity: 4 })], 4, { sentAt: T + 60 });
+    await reconcileStoreCartSnapshot(s.origin, [product({ ...s, quantity: 4 })], 4, { sentAt: T + 600 });
     await capture({ ...s, quantity: 1 }, true, T + 5);
     expect((await live())[0]!.quantity).toBe(4);
     const gone = await upsertCapturedProduct({ candidate: product({ ...s, title: 'Tee', productUrl: `${s.origin}/products/tee`, sku: 'T' }), inStoreCart: true, sentAt: T + 6 });

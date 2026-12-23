@@ -174,11 +174,17 @@ interface CartEntry {
  * The latest word from each store's cart, by when it was ASKED for. On a slow connection the answer to the first of
  * several quick clicks can arrive last, and must not overwrite newer ones. Only matters for seconds: memory is enough.
  */
-const latestCarts = new Map<string, { askedAt: number; entries: CartEntry[]; lines: Map<string, number> }>();
+const latestCarts = new Map<string, { askedAt: number; entries: CartEntry[]; lines: Map<string, number>; unsure: Set<string> }>();
+
+/**
+ * Two requests sent this close together (a store's free-gift script, two tabs) may have been handled in either order.
+ * An add and a cart without it are then both kept as "unsure", and the next fresh look at the cart decides.
+ */
+const TOO_CLOSE_MS = 250;
 
 function cartState(origin: string) {
   let state = latestCarts.get(origin);
-  if (!state) latestCarts.set(origin, (state = { askedAt: 0, entries: [], lines: new Map() }));
+  if (!state) latestCarts.set(origin, (state = { askedAt: 0, entries: [], lines: new Map(), unsure: new Set() }));
   return state;
 }
 
@@ -270,9 +276,14 @@ async function upsertInTransaction(
       const entry = state.entries.find(
         (e) => (c.sku && e.sku === norm(c.sku)) || (e.groupKey === groupKey && sameVariant(e.variantLabel, norm(variantText))),
       );
-      // Taken out of the cart again before this answer arrived
-      if (!entry || entry.quantity <= 0) return { item: null, merged: false, changed: false, previousQty: 0, undo: { mode: 'delete' } };
-      quantity = Math.min(99, entry.quantity);
+      if (entry && entry.quantity > 0) {
+        quantity = Math.min(99, entry.quantity);
+      } else if (state.askedAt - askedAt < TOO_CLOSE_MS) {
+        state.unsure.add(key);
+      } else {
+        // Taken out of the cart again before this answer arrived
+        return { item: null, merged: false, changed: false, previousQty: 0, undo: { mode: 'delete' } };
+      }
     } else {
       outdated = (state.lines.get(key) ?? 0) > askedAt;
       if (!outdated) state.lines.set(key, askedAt);
@@ -711,7 +722,6 @@ export async function reconcileStoreCartSnapshot(
   const allowRemovals = options.allowRemovals ?? true;
   const askedAt = options.sentAt ?? Date.now();
   const state = cartState(origin);
-  if (state.askedAt > askedAt) return NO_CHANGE;
 
   // Normalized snapshot entries; the same variant split over several cart lines (gift wrap, engraving) counts once
   const snapEntries: CartEntry[] = [];
@@ -731,6 +741,16 @@ export async function reconcileStoreCartSnapshot(
     );
     if (same) same.quantity += entry.quantity;
     else snapEntries.push(entry);
+  }
+  if (state.askedAt > askedAt) {
+    if (state.askedAt - askedAt < TOO_CLOSE_MS) {
+      const listed = new Set(snapEntries.map((e) => lineKey(e.groupKey, e.variantLabel)));
+      for (const e of state.entries) {
+        const key = lineKey(e.groupKey, e.variantLabel);
+        if (!listed.has(key)) state.unsure.add(key);
+      }
+    }
+    return NO_CHANGE;
   }
   state.askedAt = askedAt;
   state.entries = snapEntries;
@@ -786,12 +806,15 @@ export async function reconcileStoreCartSnapshot(
       const kept: ItemVariantLine[] = [];
       lines.forEach((line, i) => {
         const match = matches[i];
+        const key = lineKey(itemGroup, line.label);
         if (newer[i]) {
+          if (!match && (state.lines.get(key) ?? 0) - askedAt < TOO_CLOSE_MS) state.unsure.add(key);
           kept.push(line);
           return;
         }
+        const wasUnsure = state.unsure.delete(key);
         if (!match || match.quantity <= 0) {
-          if (allowRemovals && wasInStoreCart(item, line)) {
+          if ((allowRemovals || wasUnsure) && wasInStoreCart(item, line)) {
             visibleChange = true;
             removedItems += 1;
           } else {
