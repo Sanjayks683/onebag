@@ -228,6 +228,23 @@ export function extractInlineHeaderLogoSvg(doc: Document): string | null {
   return null;
 }
 
+/**
+ * Smaller version of a product photo where the image host can resize it. Shopify's originals often run to several
+ * megabytes, too big to keep in the browser and far more than a thumbnail needs.
+ */
+export function thumbnailUrl(imageUrl: string, width = 600): string {
+  try {
+    const u = new URL(imageUrl);
+    if (u.hostname !== 'cdn.shopify.com' && !u.pathname.startsWith('/cdn/shop/')) return imageUrl;
+    u.searchParams.delete('height');
+    u.searchParams.delete('crop');
+    u.searchParams.set('width', String(width));
+    return u.toString();
+  } catch {
+    return imageUrl;
+  }
+}
+
 export function resolveUrl(href: string, base: string): string | null {
   try {
     if (href.startsWith('data:image/')) return href;

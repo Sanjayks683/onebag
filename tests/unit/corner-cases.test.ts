@@ -34,6 +34,7 @@ import {
   sanitizeImportedItem,
   sanitizeImportedStore,
   sizesMatch,
+  thumbnailUrl,
   verifyOfferMatch,
   type CartItemRecord,
 } from '@onebag/core';
@@ -228,6 +229,13 @@ describe('page reading', () => {
   it('does not call a cart empty while it still lists products', () => {
     document.body.innerHTML = `<main class="cart"><p class="hidden-by-css">Your cart is empty</p><div class="cart-item"><a href="/products/tee">Tee</a><input name="updates[]" value="1"></div></main>`;
     expect(isExplicitEmptyCartPage(document, '/cart')).toBe(false);
+  });
+
+  it('asks for a small photo only where the host can resize', () => {
+    expect(thumbnailUrl('https://cdn.shopify.com/s/files/1/a.jpg?v=9&width=4000')).toBe('https://cdn.shopify.com/s/files/1/a.jpg?v=9&width=600');
+    expect(thumbnailUrl('https://shop.example/cdn/shop/files/a.png?v=1')).toContain('width=600');
+    expect(thumbnailUrl('https://images.example/a.jpg?sig=abc')).toBe('https://images.example/a.jpg?sig=abc');
+    expect(thumbnailUrl('not a url')).toBe('not a url');
   });
 
   it('links to the cart, not to a page about bags', () => {

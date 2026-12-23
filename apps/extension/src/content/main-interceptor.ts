@@ -44,6 +44,9 @@ function shouldIntercept(url: string, method: string): boolean {
   return CART_RE.test(absolute);
 }
 
+/** Wall-clock time with sub-millisecond steps, so two quick clicks still have an order. */
+const clock = (): number => performance.timeOrigin + performance.now();
+
 /** Stores also call "cart/add.js" without the leading slash. */
 function toAbsolute(url: string): string {
   try {
@@ -96,6 +99,10 @@ function sanitizeRequestBody(rawBody: unknown): Record<string, string | number> 
   return Object.keys(out).length > 0 ? out : null;
 }
 
+// A store that swaps pages without reloading leaves the previous product's data behind, so remember whose it was
+let describedProduct: unknown;
+let describedPath = '';
+
 function emitPlatformHint(): void {
   const w = window as unknown as Record<string, unknown>;
   const shopifyObj = w.Shopify as { currency?: { active?: string } } | undefined;
@@ -103,7 +110,19 @@ function emitPlatformHint(): void {
     shopifyObj?.currency && typeof shopifyObj.currency.active === 'string' && shopifyObj.currency.active.trim()
       ? shopifyObj.currency.active.trim().toUpperCase()
       : null;
+  const meta = (w.ShopifyAnalytics as { meta?: { product?: { variants?: unknown }; selectedVariantId?: unknown } } | undefined)?.meta;
+  const variants = Array.isArray(meta?.product?.variants) ? (meta.product.variants as Array<Record<string, unknown> | null>) : [];
+  if (meta?.product !== describedProduct) {
+    describedProduct = meta?.product;
+    describedPath = window.location.pathname;
+  }
   const hints = {
+    // Names of this product's sizes and colours, and which page they belong to
+    variantPath: describedPath,
+    selectedVariantId: meta?.selectedVariantId ? String(meta.selectedVariantId) : null,
+    variants: variants.slice(0, 250).flatMap((v) =>
+      v?.id ? [{ id: String(v.id), title: String(v.public_title ?? '').slice(0, 80), sku: String(v.sku ?? '').slice(0, 80) }] : [],
+    ),
     shopify: Boolean(w.Shopify),
     woocommerce: Boolean(w.wc_add_to_cart_params),
     bigcommerce: Boolean(w.BCData || w.stencilUtils),
@@ -120,6 +139,7 @@ function relay(
   status: number,
   text: string,
   requestBody: Record<string, string | number> | null,
+  sentAt: number,
 ): void {
   if (text.length > MAX_BODY_BYTES) return;
   const absoluteUrl = toAbsolute(url);
@@ -137,6 +157,7 @@ function relay(
         url: absoluteUrl,
         method,
         status,
+        sentAt,
         fromCache: method === 'GET' && servedFromCache(absoluteUrl),
         responseJson: parsed,
         requestBody,
@@ -180,13 +201,14 @@ function relay(
         requestBodyPromise = Promise.resolve(null);
       }
     }
+    const sentAt = clock();
     const res = await origFetch.apply(this, args);
 
     try {
       if (res.ok && res.status >= 200 && res.status < 300 && matched) {
         const clone = res.clone();
         Promise.all([clone.text(), requestBodyPromise])
-          .then(([body, reqSummary]) => relay(url, method, res.status, body, reqSummary))
+          .then(([body, reqSummary]) => relay(url, method, res.status, body, reqSummary, sentAt))
           .catch(() => {});
       }
     } catch {
@@ -216,6 +238,7 @@ function relay(
     const method = this.__obMethod || 'GET';
     if (shouldIntercept(url, method)) {
       const reqSummary = sanitizeRequestBody(body);
+      const sentAt = clock();
       this.addEventListener(
         'load',
         () => {
@@ -223,7 +246,7 @@ function relay(
             if (this.status < 200 || this.status >= 300) return;
             // Reading responseText throws when the store asked for parsed JSON
             const body = this.responseType === 'json' ? JSON.stringify(this.response) : this.responseText;
-            if (typeof body === 'string') relay(url, method, this.status, body, reqSummary);
+            if (typeof body === 'string') relay(url, method, this.status, body, reqSummary, sentAt);
           } catch {
             // Ignore binary/non-text responses
           }

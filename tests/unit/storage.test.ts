@@ -27,8 +27,13 @@ const S = 'https://s.example';
 const product = (over: Partial<ExtractedProductCandidate> = {}): ExtractedProductCandidate => ({
   origin: S, productUrl: `${S}/products/hoodie`, title: 'Boxy Hoodie', variantLabel: 'M', priceMinor: 100000, currency: 'INR', quantity: 1, sku: 'H-M', source: 'network', confidence: 0.9, ...over,
 });
-const inStore = (over?: Partial<ExtractedProductCandidate>) => upsertCapturedProduct({ candidate: product(over), inStoreCart: true });
-const savedOnly = (over?: Partial<ExtractedProductCandidate>) => upsertCapturedProduct({ candidate: product(over), inStoreCart: false });
+const capture = async (over: Partial<ExtractedProductCandidate> = {}, inStoreCart = true, sentAt?: number) => {
+  const res = await upsertCapturedProduct({ candidate: product(over), inStoreCart, sentAt });
+  if (!res.item) throw new Error('not captured');
+  return res;
+};
+const inStore = (over?: Partial<ExtractedProductCandidate>) => capture(over);
+const savedOnly = (over?: Partial<ExtractedProductCandidate>) => capture(over, false);
 const live = async (): Promise<CartItemRecord[]> => (await db.items.toArray()).filter((i) => !i.deletedAt && i.status === 'in_bag');
 
 beforeEach(async () => {
@@ -126,6 +131,44 @@ describe('cart sync quantities and prices', () => {
   it('leaves size M alone when size L is removed', async () => {
     await inStore();
     expect((await removeFromStoreCart(S, { title: 'Boxy Hoodie', variantLabel: 'L' })).changedCount).toBe(0);
+  });
+});
+
+describe('answers that overtake each other', () => {
+  const T = Date.now();
+  // Each test uses its own store: what was heard last is remembered per store
+  const at = (n: number) => ({ origin: `https://order${n}.example`, productUrl: `https://order${n}.example/products/hoodie`, quantityIsTotal: true });
+
+  it('keeps the newest total when an older answer arrives last', async () => {
+    const s = at(1);
+    await capture({ ...s, quantity: 3 }, true, T + 30);
+    await capture({ ...s, quantity: 1 }, true, T + 10);
+    expect((await live())[0]!.quantity).toBe(3);
+  });
+
+  it('ignores a cart that was asked for before a newer one', async () => {
+    const s = at(2);
+    await capture({ ...s, quantity: 1 }, true, T);
+    await reconcileStoreCartSnapshot(s.origin, [product({ ...s, quantity: 2 })], 2, { sentAt: T + 40 });
+    await reconcileStoreCartSnapshot(s.origin, [product({ ...s, quantity: 5 })], 5, { sentAt: T + 20 });
+    expect((await live())[0]!.quantity).toBe(2);
+  });
+
+  it('does not remove an item added after the cart was asked for', async () => {
+    const s = at(3);
+    await capture({ ...s, quantity: 1 }, true, T + 50);
+    await reconcileStoreCartSnapshot(s.origin, [], 0, { sentAt: T + 10 });
+    expect(await live()).toHaveLength(1);
+  });
+
+  it('settles a late add by the newer cart: right amount, or not at all', async () => {
+    const s = at(4);
+    await reconcileStoreCartSnapshot(s.origin, [product({ ...s, quantity: 4 })], 4, { sentAt: T + 60 });
+    await capture({ ...s, quantity: 1 }, true, T + 5);
+    expect((await live())[0]!.quantity).toBe(4);
+    const gone = await upsertCapturedProduct({ candidate: product({ ...s, title: 'Tee', productUrl: `${s.origin}/products/tee`, sku: 'T' }), inStoreCart: true, sentAt: T + 6 });
+    expect(gone.item).toBeNull();
+    expect(await live()).toHaveLength(1);
   });
 });
 
@@ -288,6 +331,17 @@ describe('orders', () => {
     await inStore({ title: 'Next Tee', productUrl: `${S}/products/tee`, sku: 'T' });
     expect((await markStorePurchasedOnThankYou(S, '/order-received/1234')).changedCount).toBe(0);
     expect((await markStorePurchasedOnThankYou(S, '/order-received/1235')).changedCount).toBe(1);
+  });
+
+  it('moves only the ordered size to history, and Undo puts the card back together', async () => {
+    await inStore();
+    await savedOnly({ variantLabel: 'L', sku: 'H-L', priceMinor: 120000 });
+    const res = await markStorePurchasedOnThankYou(S, '/orders/1001');
+    expect((await live())[0]).toMatchObject({ variantLabel: 'L', quantity: 1, priceMinor: 120000 });
+    expect((await db.items.toArray()).find((i) => i.status === 'purchased')).toMatchObject({ variantLabel: 'M', quantity: 1 });
+    await restoreItemRecords(res.restoreRecords, res.createdIds);
+    expect(await db.items.count()).toBe(1);
+    expect((await live())[0]!.variants).toHaveLength(2);
   });
 
   it('leaves items that were never in the store cart in the bag', async () => {

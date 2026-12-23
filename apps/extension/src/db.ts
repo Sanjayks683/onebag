@@ -160,6 +160,33 @@ function activeStoreItems(origin: string): Promise<CartItemRecord[]> {
     .toArray();
 }
 
+interface CartEntry {
+  sku: string;
+  groupKey: string;
+  baseTitle: string;
+  variantLabel: string;
+  quantity: number;
+  priceMinor: number;
+  currency: string | null;
+}
+
+/**
+ * The latest word from each store's cart, by when it was ASKED for. On a slow connection the answer to the first of
+ * several quick clicks can arrive last, and must not overwrite newer ones. Only matters for seconds: memory is enough.
+ */
+const latestCarts = new Map<string, { askedAt: number; entries: CartEntry[]; lines: Map<string, number> }>();
+
+function cartState(origin: string) {
+  let state = latestCarts.get(origin);
+  if (!state) latestCarts.set(origin, (state = { askedAt: 0, entries: [], lines: new Map() }));
+  return state;
+}
+
+const lineKey = (groupKey: string, label: string): string => `${groupKey}|${norm(label)}`;
+
+const sameVariant = (a: string, b: string): boolean =>
+  a === norm(STANDARD) || b === norm(STANDARD) ? a === b : doesVariantLabelMatch(a, b) || doesVariantLabelMatch(b, a);
+
 async function announceChange(): Promise<void> {
   notifySync();
   await updateExtensionBadge();
@@ -173,23 +200,29 @@ export async function upsertCapturedProduct(payload: {
   cartUrl?: string | null;
   /** True when the shopper added this to the store's own cart, false when it was only saved to OneBag. */
   inStoreCart?: boolean;
-}): Promise<{
+  /** When the store was asked, for answers that arrive out of order. */
+  sentAt?: number;
+}): Promise<CaptureResult> {
+  // One transaction, so two captures arriving together can't both miss each other and create duplicate cards
+  const result = await db.transaction('rw', db.items, db.stores, db.settings, db.logs, () => upsertInTransaction(payload));
+  if (result.item) await announceChange();
+  return result;
+}
+
+export type CaptureResult = CapturedItem | { item: null; merged: false; changed: false; previousQty: 0; undo: CaptureUndoInfo; previousItemSnapshot?: undefined };
+
+interface CapturedItem {
   item: CartItemRecord;
   merged: boolean;
   changed: boolean;
   previousQty: number;
   undo: CaptureUndoInfo;
   previousItemSnapshot?: CartItemRecord;
-}> {
-  // One transaction, so two captures arriving together can't both miss each other and create duplicate cards
-  const result = await db.transaction('rw', db.items, db.stores, db.settings, db.logs, () => upsertInTransaction(payload));
-  await announceChange();
-  return result;
 }
 
 async function upsertInTransaction(
   payload: Parameters<typeof upsertCapturedProduct>[0],
-): ReturnType<typeof upsertCapturedProduct> {
+): Promise<CaptureResult> {
   const settings = await getSettings();
   const c = payload.candidate;
   const now = Date.now();
@@ -221,11 +254,30 @@ async function upsertInTransaction(
   const variantText = extractedVariant || STANDARD;
   const groupKey = buildProductGroupKey(origin, safeProductUrl, resolvedTitle);
   const fingerprint = buildItemFingerprint(origin, safeProductUrl, variantText, c.sku);
-  const quantity = Math.min(99, Math.max(1, Math.round(Number(c.quantity ?? 1) || 1)));
+  let quantity = Math.min(99, Math.max(1, Math.round(Number(c.quantity ?? 1) || 1)));
   const priceMinor = c.priceMinor && Number.isFinite(c.priceMinor) && c.priceMinor > 0 ? Math.round(c.priceMinor) : 0;
   const inStoreCart = payload.inStoreCart ?? false;
   const cleanImg = c.imageUrl && !/no[-_]?image|blank\.gif/i.test(c.imageUrl) ? c.imageUrl : null;
   const safeImageUrl = cleanImg?.startsWith('data:image/') ? cleanImg : safeHttpUrl(cleanImg);
+
+  // Is there newer word about this line than this answer?
+  let outdated = false;
+  if (c.quantityIsTotal && inStoreCart) {
+    const askedAt = payload.sentAt ?? now;
+    const state = cartState(origin);
+    const key = lineKey(groupKey, variantText);
+    if (state.askedAt > askedAt) {
+      const entry = state.entries.find(
+        (e) => (c.sku && e.sku === norm(c.sku)) || (e.groupKey === groupKey && sameVariant(e.variantLabel, norm(variantText))),
+      );
+      // Taken out of the cart again before this answer arrived
+      if (!entry || entry.quantity <= 0) return { item: null, merged: false, changed: false, previousQty: 0, undo: { mode: 'delete' } };
+      quantity = Math.min(99, entry.quantity);
+    } else {
+      outdated = (state.lines.get(key) ?? 0) > askedAt;
+      if (!outdated) state.lines.set(key, askedAt);
+    }
+  }
 
   // Best match first: exact fingerprint, then same product page, then same title within this store.
   // Sample items never absorb real ones, or clearing the samples would delete a real item.
@@ -256,7 +308,7 @@ async function upsertInTransaction(
     if (prev) {
       lines[matchIdx] = {
         ...repriced(prev, priceMinor),
-        quantity: c.quantityIsTotal ? quantity : Math.min(99, prev.quantity + quantity),
+        quantity: outdated ? prev.quantity : c.quantityIsTotal ? quantity : Math.min(99, prev.quantity + quantity),
         sku: c.sku || prev.sku || null,
         inStoreCart: inStoreCart || wasInStoreCart(existing, prev),
       };
@@ -533,9 +585,12 @@ export async function softDeleteItems(ids: string[]): Promise<void> {
   await announceChange();
 }
 
-export async function restoreItemRecords(records: CartItemRecord[]): Promise<void> {
+export async function restoreItemRecords(records: CartItemRecord[], createdIds: string[] = []): Promise<void> {
   const clean = records.filter((r) => Boolean(r && typeof r.id === 'string'));
-  if (clean.length > 0) await db.items.bulkPut(clean.map(detachFromStoreCart));
+  await db.transaction('rw', db.items, async () => {
+    if (clean.length > 0) await db.items.bulkPut(clean.map(detachFromStoreCart));
+    if (createdIds.length > 0) await db.items.bulkDelete(createdIds);
+  });
   await announceChange();
 }
 
@@ -587,6 +642,8 @@ export interface SyncChangeResult {
   removedItems: number;
   updatedQty: number;
   restoreRecords: CartItemRecord[];
+  /** Cards this change split off; Undo has to take them away again. */
+  createdIds?: string[];
   summary: string | null;
 }
 
@@ -648,21 +705,16 @@ export async function reconcileStoreCartSnapshot(
   origin: string,
   snapshotItems: ExtractedProductCandidate[],
   expectedTotalCount?: number,
-  options: { allowRemovals?: boolean } = {},
+  options: { allowRemovals?: boolean; sentAt?: number } = {},
 ): Promise<SyncChangeResult> {
   if (!isAuthoritativeFullSnapshot(snapshotItems, expectedTotalCount)) return NO_CHANGE;
   const allowRemovals = options.allowRemovals ?? true;
+  const askedAt = options.sentAt ?? Date.now();
+  const state = cartState(origin);
+  if (state.askedAt > askedAt) return NO_CHANGE;
 
   // Normalized snapshot entries; the same variant split over several cart lines (gift wrap, engraving) counts once
-  const snapEntries: Array<{
-    sku: string;
-    groupKey: string;
-    baseTitle: string;
-    variantLabel: string;
-    quantity: number;
-    priceMinor: number;
-    currency: string | null;
-  }> = [];
+  const snapEntries: CartEntry[] = [];
   for (const s of snapshotItems) {
     const split = splitVariantTitleSuffix(s.title ?? '', s.variantLabel);
     const entry = {
@@ -680,6 +732,8 @@ export async function reconcileStoreCartSnapshot(
     if (same) same.quantity += entry.quantity;
     else snapEntries.push(entry);
   }
+  state.askedAt = askedAt;
+  state.entries = snapEntries;
 
   const result = await db.transaction('rw', db.items, db.logs, async (): Promise<SyncChangeResult> => {
     const active = await activeStoreItems(origin);
@@ -698,6 +752,8 @@ export async function reconcileStoreCartSnapshot(
         s.groupKey === itemGroup || Boolean(itemBase && s.baseTitle === itemBase);
       const free = () => snapEntries.map((s, idx) => ({ s, idx })).filter(({ idx }) => !used.has(idx));
 
+      // Lines the store has reported on since this snapshot was asked for keep what they have
+      const newer = lines.map((line) => (state.lines.get(lineKey(itemGroup, line.label)) ?? 0) > askedAt);
       const matches = lines.map((line) => {
         const lSku = norm(line.sku);
         const label = norm(line.label);
@@ -710,9 +766,7 @@ export async function reconcileStoreCartSnapshot(
           open.find(
             ({ s }) =>
               sameProduct(s) &&
-              (label === standard || s.variantLabel === standard
-                ? label === s.variantLabel
-                : doesVariantLabelMatch(label, s.variantLabel) || doesVariantLabelMatch(s.variantLabel, label)),
+              sameVariant(label, s.variantLabel),
           ) ||
           // Pass 3: one side has no label, and there is only one line it could be
           (lines.length === 1 && open.filter(({ s }) => sameProduct(s)).length === 1
@@ -732,6 +786,10 @@ export async function reconcileStoreCartSnapshot(
       const kept: ItemVariantLine[] = [];
       lines.forEach((line, i) => {
         const match = matches[i];
+        if (newer[i]) {
+          kept.push(line);
+          return;
+        }
         if (!match || match.quantity <= 0) {
           if (allowRemovals && wasInStoreCart(item, line)) {
             visibleChange = true;
@@ -833,7 +891,12 @@ export async function removeFromStoreCart(
 }
 
 /** Update exact quantity from a targeted store PATCH/PUT cart update. */
-export async function updateStoreCartItemQty(origin: string, target: CartTarget, quantity: number): Promise<SyncChangeResult> {
+export async function updateStoreCartItemQty(
+  origin: string,
+  target: CartTarget,
+  quantity: number,
+  sentAt = Date.now(),
+): Promise<SyncChangeResult> {
   if (quantity <= 0) return removeFromStoreCart(origin, target);
   const clamped = Math.min(99, Math.max(1, Math.round(quantity)));
 
@@ -842,6 +905,10 @@ export async function updateStoreCartItemQty(origin: string, target: CartTarget,
       const idx = findTargetLine(item, target);
       if (idx === null) continue;
       const lines = linesOf(item);
+      const state = cartState(origin);
+      const key = lineKey(groupKeyOf(item), lines[idx]!.label);
+      if (Math.max(state.askedAt, state.lines.get(key) ?? 0) > sentAt) return NO_CHANGE;
+      state.lines.set(key, sentAt);
       if (lines[idx]!.quantity === clamped) return NO_CHANGE;
       const restoreRecords = [structuredClone(item)];
       lines[idx] = { ...lines[idx]!, quantity: clamped, inStoreCart: true };
@@ -864,17 +931,38 @@ export async function markStorePurchasedOnThankYou(origin: string, orderKey?: st
     if (orderKey && store?.lastOrderKey === orderKey) return NO_CHANGE;
     if (orderKey && store) await db.stores.update(origin, { lastOrderKey: orderKey });
 
-    const bought = (await activeStoreItems(origin)).filter((i) => i.inStoreCart ?? i.captureSource !== 'manual');
-    if (bought.length === 0) return NO_CHANGE;
     const now = Date.now();
-    await db.items.bulkPut(bought.map((i) => ({ ...i, status: 'purchased' as const, updatedAt: now })));
-    await appendLog({ origin, source: 'network', status: 'merged', detail: `Order completed: marked ${bought.length} bought` });
+    const restoreRecords: CartItemRecord[] = [];
+    const toPut: CartItemRecord[] = [];
+    const createdIds: string[] = [];
+    for (const item of await activeStoreItems(origin)) {
+      const lines = linesOf(item);
+      const isBought = (v: ItemVariantLine) => v.inStoreCart ?? item.inStoreCart ?? item.captureSource !== 'manual';
+      const boughtLines = lines.filter(isBought);
+      const others = lines.filter((v) => !isBought(v));
+      if (boughtLines.length === 0) continue;
+      restoreRecords.push(structuredClone(item));
+      if (others.length === 0) {
+        toPut.push({ ...item, status: 'purchased', updatedAt: now });
+        continue;
+      }
+      // Only one size was in the order: that one moves to History, the sizes still being considered stay in the bag
+      const boughtId = makeId();
+      createdIds.push(boughtId);
+      toPut.push({ ...item, ...fieldsFromLines(boughtLines), id: boughtId, status: 'purchased', updatedAt: now });
+      toPut.push({ ...item, ...fieldsFromLines(others), updatedAt: now });
+    }
+    const count = restoreRecords.length;
+    if (count === 0) return NO_CHANGE;
+    await db.items.bulkPut(toPut);
+    await appendLog({ origin, source: 'network', status: 'merged', detail: `Order completed: marked ${count} bought` });
     return {
-      changedCount: bought.length,
+      changedCount: count,
       removedItems: 0,
-      updatedQty: bought.length,
-      restoreRecords: bought.map((i) => structuredClone(i)),
-      summary: `Marked ${bought.length} ${domainToDisplayName(origin)} item${bought.length === 1 ? '' : 's'} as bought`,
+      updatedQty: count,
+      restoreRecords,
+      createdIds,
+      summary: `Marked ${count} ${domainToDisplayName(origin)} item${count === 1 ? '' : 's'} as bought`,
     };
   });
   if (result.changedCount > 0) await announceChange();

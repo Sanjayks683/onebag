@@ -14,7 +14,7 @@ import {
   type CaptureUndoInfo,
   type SyncChangeResult,
 } from './db.ts';
-import { buildDirectStoreIconCandidates, type CartItemRecord, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
+import { buildDirectStoreIconCandidates, thumbnailUrl, type CartItemRecord, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
 
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
@@ -71,7 +71,7 @@ async function cacheProductImageAsDataUrl(imageUrl: string | null | undefined): 
   if (!imageUrl) return null;
   if (imageUrl.startsWith('data:image/')) return imageUrl;
   try {
-    const res = await fetch(imageUrl, { credentials: 'omit', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const res = await fetch(thumbnailUrl(imageUrl), { credentials: 'omit', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) return imageUrl;
     const blob = await res.blob();
     if (!blob.type.startsWith('image/') || blob.size < 200 || blob.size > 1500 * 1024) {
@@ -100,6 +100,7 @@ const handlers: Record<string, Handler> = {
       cartUrl?: string | null;
       /** Part of a whole-cart response: only announce it if something actually changed. */
       quiet?: boolean;
+      sentAt?: number;
     };
     const { candidate } = payload;
     const settings = await getSettings();
@@ -109,7 +110,9 @@ const handlers: Record<string, Handler> = {
       platform: payload.platform,
       cartUrl: payload.cartUrl,
       inStoreCart: true,
+      sentAt: payload.sentAt,
     });
+    if (!item) return { itemId: null };
     void cacheMediaInBackground(item, candidate, payload.logoUrls ?? [], settings.cacheThumbnails);
     return {
       itemId: item.id,
@@ -148,14 +151,14 @@ const handlers: Record<string, Handler> = {
         String(msg.origin),
         Array.isArray(msg.items) ? (msg.items as ExtractedProductCandidate[]) : [],
         typeof msg.totalCount === 'number' ? msg.totalCount : undefined,
-        { allowRemovals: msg.allowRemovals === true },
+        { allowRemovals: msg.allowRemovals === true, sentAt: typeof msg.sentAt === 'number' ? msg.sentAt : undefined },
       ),
     ),
 
   ONEBAG_REMOVE_FROM_CART: async (msg) => withToastSetting(removeFromStoreCart(String(msg.origin), msg.target ?? {})),
 
   ONEBAG_UPDATE_CART_QTY: async (msg) =>
-    withToastSetting(updateStoreCartItemQty(String(msg.origin), msg.target ?? {}, Number(msg.quantity))),
+    withToastSetting(updateStoreCartItemQty(String(msg.origin), msg.target ?? {}, Number(msg.quantity), msg.sentAt)),
 
   ONEBAG_MARK_PURCHASED: async (msg) =>
     withToastSetting(markStorePurchasedOnThankYou(String(msg.origin), typeof msg.orderKey === 'string' ? msg.orderKey : null)),
@@ -169,7 +172,10 @@ const handlers: Record<string, Handler> = {
   },
 
   ONEBAG_RESTORE_ITEMS: async (msg) => {
-    await restoreItemRecords(Array.isArray(msg.records) ? (msg.records as CartItemRecord[]) : []);
+    await restoreItemRecords(
+      Array.isArray(msg.records) ? (msg.records as CartItemRecord[]) : [],
+      Array.isArray(msg.createdIds) ? msg.createdIds.map(String) : [],
+    );
     return {};
   },
 };

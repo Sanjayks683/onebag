@@ -41,6 +41,9 @@ let platformHints: {
   magento?: boolean;
   sfcc?: boolean;
   currency?: string | null;
+  variantPath?: string;
+  selectedVariantId?: string | null;
+  variants?: Array<{ id: string; title: string; sku: string }>;
 } = {};
 
 let detectedPlatform: PlatformKind = 'custom';
@@ -71,15 +74,40 @@ window.addEventListener('pageshow', (e) => {
 });
 window.addEventListener('popstate', markHistoryPage);
 
+/**
+ * The size/colour selected on a Shopify product page, by the store's own id and name. Page buttons are labelled any
+ * which way ("color 1"), while this is exactly what the store's cart will call it.
+ */
+function selectedShopifyVariant(): { id: string; label: string | null; sku: string } | null {
+  if (!platformHints.variants?.length || platformHints.variantPath !== window.location.pathname) return null;
+  const formId = document.querySelector<HTMLInputElement | HTMLSelectElement>('form[action*="/cart/add"] [name="id"]')?.value;
+  const id = formId || new URL(window.location.href).searchParams.get('variant') || platformHints.selectedVariantId;
+  const variant = platformHints.variants.find((v) => v.id === id);
+  if (!variant) return null;
+  const label = variant.title.trim();
+  return { id: variant.id, sku: variant.sku, label: !label || /^(?:default title|null)$/i.test(label) ? null : label };
+}
+
 /** Product data from every source on the page, using the size/shade the shopper has selected. */
+function readJsonLd(variant = selectedShopifyVariant()): ReturnType<typeof extractFromJsonLd> {
+  const url = new URL(window.location.href);
+  if (variant) url.searchParams.set('variant', variant.id);
+  return extractFromJsonLd(document, url.href, variant?.label ?? extractSelectedVariant(document));
+}
+
 function readPage(button?: Element): {
   jsonLd: ReturnType<typeof extractFromJsonLd>;
   candidates: ExtractedProductCandidate[];
   dom: ExtractedProductCandidate;
 } {
-  const jsonLd = extractFromJsonLd(document, window.location.href, extractSelectedVariant(document));
+  const variant = selectedShopifyVariant();
+  const jsonLd = readJsonLd(variant);
   const og = extractFromOpenGraph(document, window.location.href);
   const dom = extractFromDom(document, window.location.href, button);
+  if (variant && dom.productUrl === window.location.href) {
+    for (const c of [jsonLd.candidate, og, dom]) if (c) c.variantLabel = variant.label;
+    dom.sku = variant.sku || variant.id;
+  }
   return { jsonLd, dom, candidates: [...(jsonLd.candidate ? [jsonLd.candidate] : []), ...(og ? [og] : []), dom] };
 }
 
@@ -112,7 +140,7 @@ function runClassification(): void {
   siteActive = result.tier !== 'silent';
 }
 
-function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null, quiet = false): void {
+function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | null, orgLogo?: string | null, quiet = false, sentAt?: number): void {
   const storeName = orgName || extractSiteNameFromMeta(document) || domainToDisplayName(window.location.origin);
   const logoCandidates = extractLogoCandidatesFromDom(document, window.location.origin, orgLogo);
   const inlineLogoSvg = extractInlineHeaderLogoSvg(document);
@@ -130,6 +158,7 @@ function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | nu
         platform: detectedPlatform,
         cartUrl,
         quiet,
+        sentAt,
       },
     },
     (res: {
@@ -164,8 +193,8 @@ function showUndoToast(
   showToast(`Added · ${title}`, '#C9975A', { type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty, undo });
 }
 
-function showBatchUndoToast(summary: string, restoreRecords: CartItemRecord[]): void {
-  showToast(summary, '#B44A2C', { type: 'ONEBAG_RESTORE_ITEMS', records: restoreRecords });
+function showBatchUndoToast(summary: string, restoreRecords: CartItemRecord[], createdIds: string[] = []): void {
+  showToast(summary, '#B44A2C', { type: 'ONEBAG_RESTORE_ITEMS', records: restoreRecords, createdIds });
 }
 
 /** Small Shadow-DOM-isolated toast, with an Undo button when there is an `undoMessage` to send. Stays while hovered or focused. */
@@ -248,7 +277,7 @@ function showToast(text: string, dotColor: string, undoMessage?: Record<string, 
 }
 
 function handleSyncResponse(
-  res: { ok?: boolean; changedCount?: number; summary?: string | null; restoreRecords?: CartItemRecord[]; showToast?: boolean } | undefined,
+  res: { ok?: boolean; changedCount?: number; summary?: string | null; restoreRecords?: CartItemRecord[]; createdIds?: string[]; showToast?: boolean } | undefined,
 ): void {
   if (chrome.runtime.lastError || !res?.ok) return;
   if (
@@ -259,7 +288,7 @@ function handleSyncResponse(
     Array.isArray(res.restoreRecords) &&
     res.restoreRecords.length > 0
   ) {
-    showBatchUndoToast(res.summary, res.restoreRecords);
+    showBatchUndoToast(res.summary, res.restoreRecords, res.createdIds);
   }
 }
 
@@ -277,7 +306,7 @@ function markPurchased(): void {
 /** On a product the shopper already has in OneBag, pass on today's price so they hear about a drop. */
 function checkSeenPrice(): void {
   if (!siteActive || cameFromHistory()) return;
-  const { candidate } = extractFromJsonLd(document, window.location.href, extractSelectedVariant(document));
+  const { candidate } = readJsonLd();
   if (!candidate?.priceMinor) return;
   chrome.runtime.sendMessage(
     { type: 'ONEBAG_PRICE_SEEN', origin: window.location.origin, candidate },
@@ -328,6 +357,8 @@ window.addEventListener('message', (event) => {
     const plat = detectPlatformFromUrl(net.url);
     if (plat) detectedPlatform = plat;
     net.activeCurrency = platformHints.currency ?? null;
+    // Answers can overtake each other; when the request was sent tells which one is the latest word
+    const sentAt = typeof net.sentAt === 'number' && Math.abs(Date.now() - net.sentAt) < 120_000 ? net.sentAt : undefined;
 
     // A GET only re-reads the cart. After Back, or when answered from the HTTP cache, it can be out of date.
     const isReread = String(net.method).toUpperCase() === 'GET';
@@ -347,6 +378,7 @@ window.addEventListener('message', (event) => {
             origin: window.location.origin,
             items: syncAction.items,
             totalCount: syncAction.totalCount,
+            sentAt,
             // Items go away when the shopper changes the cart, or opens the cart page and they are not in it.
             // A theme re-reading the cart on some other page is not a reason to remove anything.
             allowRemovals: !isReread || isCartPagePath(window.location.pathname),
@@ -360,7 +392,7 @@ window.addEventListener('message', (event) => {
         );
       } else if (syncAction.kind === 'qty') {
         chrome.runtime.sendMessage(
-          { type: 'ONEBAG_UPDATE_CART_QTY', origin: window.location.origin, target: syncAction, quantity: syncAction.quantity },
+          { type: 'ONEBAG_UPDATE_CART_QTY', origin: window.location.origin, target: syncAction, quantity: syncAction.quantity, sentAt },
           handleSyncResponse,
         );
       }
@@ -378,7 +410,7 @@ window.addEventListener('message', (event) => {
       const cleanNetUrl = netItem.productUrl.split('?')[0]!.replace(/\/+$/, '');
       const withCurrency = { ...netItem, currency: netItem.currency || platformHints.currency || null };
       const merged = cleanNetUrl === cleanCurrent ? mergeCandidates([withCurrency, ...candidates]) : withCurrency;
-      if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo, parsed.length > 1);
+      if (merged) sendCapture(merged, jsonLd.orgName, jsonLd.orgLogo, parsed.length > 1, sentAt);
     }
   }
 });
@@ -489,6 +521,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 const recheckRoute = () => {
   if (window.location.href !== lastObservedHref) {
     lastObservedHref = window.location.href;
+    window.postMessage({ __onebag: true, type: 'ONEBAG_REQUEST_HINTS' }, '*');
     window.setTimeout(() => {
       runClassification();
       checkCartLifecyclePages();
@@ -501,6 +534,7 @@ window.setInterval(recheckRoute, 1200);
 
 runClassification();
 checkCartLifecyclePages();
-checkSeenPrice();
+// A moment later, once the store's own size names have arrived
+window.setTimeout(checkSeenPrice, 800);
 // The MAIN-world script announces platform and currency before this one is listening, so ask for a repeat
 window.postMessage({ __onebag: true, type: 'ONEBAG_REQUEST_HINTS' }, '*');

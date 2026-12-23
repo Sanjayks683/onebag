@@ -502,6 +502,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
   const announceAdded = (captured: Awaited<ReturnType<typeof upsertCapturedProduct>>) => {
     const { item, previousItemSnapshot } = captured;
+    if (!item) return;
     setTab('bag');
     setToast({
       message: captured.merged ? `Now ${item.quantity} × ${shorten(item.title, 26)}` : `Added ${shorten(item.title)}`,
