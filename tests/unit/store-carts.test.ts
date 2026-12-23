@@ -31,6 +31,7 @@ import {
   type NetworkCartEvent,
 } from '@onebag/core';
 import {
+  countMissingFromBag,
   db,
   markStorePurchasedOnThankYou,
   reconcileStoreCartSnapshot,
@@ -218,7 +219,7 @@ describe('reading the bag off the page', () => {
       `<div class="a1"><div class="b2"><a href="/p/${t}"><img alt="${t}" src="/x.jpg"></a></div><div class="c3"><p><a href="/p/${t}">${t}</a></p>${size && `<p>Size: ${size}</p>`}<p>₹1,990</p>
        <div><button>-</button><span>${q}</span><button>+</button></div></div><button aria-label="Remove item"><svg></svg></button></div>`;
     expect(brief(`<main><h1>Bag</h1>${row('Linen Shirt', 'M', 2)}${row('Linen Shirt', 'L', 1)}${row('Glow Serum', '', 1)}<aside>Subtotal ₹7,960 <button>Checkout</button></aside></main>`)).toEqual([
-      ['Linen Shirt', 'M', 2, null],
+      ['Linen Shirt', 'M', 2, 199000],
       ['Linen Shirt', 'L', 1, 199000],
       ['Glow Serum', null, 1, 199000],
     ]);
@@ -236,6 +237,14 @@ describe('reading the bag off the page', () => {
       brief('<main><table><tr><td><a href="/p/1"><svg></svg></a></td><td><p data-testid="product-title">Phone Case</p><p>Variant: Default variant</p></td><td><button><svg></svg></button><select><option disabled value="">Select...</option><option value="1" selected>1</option><option value="2">2</option></select></td><td><span>$20.00</span></td></tr></table></main>'),
     ).toEqual([['Phone Case', null, 1, 2000]]);
     expect(brief('<main><div class="x"><a href="/77"><img alt=""></a><div><a href="/77">Men Linen Shirt</a><div><span>Size: 40</span></div><div><span>Qty: 3</span></div><div>₹1,990</div></div></div></main>')).toEqual([['Men Linen Shirt', '40', 3, null]]);
+  });
+
+  it('tells a unit price from a line total by the total of the bag', () => {
+    const row = (id: number, q: number, price: string) => `<div class="r"><a href="/p/${id}">Linen Shirt ${id}</a><b>${price}</b><button>-</button><span>${q}</span><button>+</button></div>`;
+    const prices = (total: string) => brief(`<main>${row(1, 2, '₹1,000')}${row(2, 1, '₹500')}<aside>Total ${total}</aside></main>`).map((r) => r[3]);
+    expect(prices('₹2,500')).toEqual([100000, 50000]);
+    expect(prices('₹1,500')).toEqual([50000, 50000]);
+    expect(prices('₹999')).toEqual([null, 50000]);
   });
 
   it('reads cards that stack brand, name and delivery note, and a bin in place of "−"', () => {
@@ -437,6 +446,34 @@ describe('picking up what the store has and OneBag missed', () => {
     expect((await live()).find((i) => i.title === 'Linen Shirt')).toMatchObject({ brand: 'Acme', inStoreCart: true, priceMinor: 199000 });
     expect((await sync([line({ quantity: 2 }), serum])).changedCount).toBe(0);
     expect(await bag()).toEqual(['Glow Serum - x1', 'Linen Shirt M x2']);
+  });
+
+  it('counts what is missing without changing anything', async () => {
+    await sync([serum]);
+    const before = JSON.stringify([await db.items.toArray(), await db.stores.toArray()]);
+    expect(await countMissingFromBag(S, [line({ quantity: 2 }), serum])).toBe(2);
+    expect(await countMissingFromBag(S, [serum])).toBe(0);
+    expect(JSON.stringify([await db.items.toArray(), await db.stores.toArray()])).toBe(before);
+    expect((await sync([line({ quantity: 2 }), serum])).addedUnits).toBe(2);
+  });
+
+  it('brings back something taken out earlier when asked, or when the shopper raises its quantity', async () => {
+    await sync([line(), serum]);
+    await softDeleteItems((await live()).map((i) => i.id));
+    await sync([line(), serum]);
+    expect(await bag()).toEqual([]);
+    expect(await countMissingFromBag(S, [line(), serum])).toBe(0);
+    expect(await countMissingFromBag(S, [line(), serum], true)).toBe(2);
+    await sync([line({ quantity: 2 }), serum]);
+    expect(await bag()).toEqual(['Linen Shirt M x2']);
+    await sync([serum], { partial: true, evenDismissed: true });
+    expect(await bag()).toEqual(['Glow Serum - x1', 'Linen Shirt M x2']);
+  });
+
+  it('says when a quantity change was about something it has not got', async () => {
+    expect((await updateStoreCartItemQty(S, { title: 'Linen Shirt', variantLabel: 'M' }, 3)).known).toBe(false);
+    await sync([line()]);
+    expect((await updateStoreCartItemQty(S, { title: 'Linen Shirt', variantLabel: 'M' }, 1)).known).toBe(true);
   });
 
   it('only adds when asked to, and never for a paused store', async () => {

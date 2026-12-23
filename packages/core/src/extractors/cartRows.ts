@@ -215,7 +215,8 @@ function readVariant(row: Element, title: string): string | null {
 
 const isRowNoise = (el: Element): boolean => /price|total|amount|qty|quantity|delivery|seller/i.test(typeof el.className === 'string' ? el.className : '');
 
-function readUnitPrice(row: Element, quantity: number | null, fallbackCurrency: string): { priceMinor: number; currency: string } | null {
+/** `sure` is false when the only amount shown may be for all units together. */
+function readUnitPrice(row: Element, quantity: number | null, fallbackCurrency: string): { priceMinor: number; currency: string; sure: boolean } | null {
   const prices: Array<{ priceMinor: number; currency: string }> = [];
   for (const el of Array.from(row.querySelectorAll('*'))) {
     if (el.childElementCount > 1 || el.closest('del, s, strike, option, [class*="strike" i], [class*="compare" i], [class*="mrp" i], [class*="original" i]')) continue;
@@ -227,7 +228,7 @@ function readUnitPrice(row: Element, quantity: number | null, fallbackCurrency: 
   if (prices.length === 0) return null;
   const lowest = prices.reduce((a, b) => (b.priceMinor < a.priceMinor ? b : a));
   // With several units a lone amount may be for all of them
-  return quantity === 1 || prices.some((p) => p.priceMinor > lowest.priceMinor) ? lowest : null;
+  return { ...lowest, sure: quantity === 1 || prices.some((p) => p.priceMinor > lowest.priceMinor) };
 }
 
 /** Everything that could be showing the bag right now: the cart page itself, or slide-out bags on any other page. */
@@ -246,10 +247,28 @@ export function findCartAreas(doc: Document, pathname: string, evenEmpty = false
   return areas.filter((el) => !areas.some((other) => other !== el && other.contains(el))).slice(0, 6);
 }
 
+/** Is "₹1,048" next to "2" for one or for both? The bag's own total tells; without a match the price stays open. */
+function settlePrices(rows: CartRow[], unsure: Set<CartRow>, doc: Document): void {
+  // Only amounts outside the rows can be the total
+  const around = rows.reduce((text, r) => text.replace(r.text, ' '), spacedText(doc.body));
+  const amounts = new Set(
+    Array.from(around.matchAll(/(?:₹|\bRs\.?|\bINR|\$|€|£|¥|\bAED)\s?\d[\d.,]*/gi), (m) => parsePrice(m[0], null, rows[0]?.currency ?? 'INR')?.priceMinor),
+  );
+  const known = rows.every((r) => r.priceMinor !== null && r.quantity !== null);
+  const sum = (each: (r: CartRow) => number) => rows.reduce((n, r) => n + each(r), 0);
+  const perUnit = known && amounts.has(sum((r) => r.priceMinor! * r.quantity!));
+  const perLine = known && amounts.has(sum((r) => (unsure.has(r) ? r.priceMinor! : r.priceMinor! * r.quantity!)));
+  for (const row of unsure) {
+    if (perUnit === perLine) row.priceMinor = null;
+    else if (perLine) row.priceMinor = Math.round(row.priceMinor! / row.quantity!);
+  }
+}
+
 export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
   const page = new URL(pageUrl);
   const fallbackCurrency = inferCurrencyFromOrigin(page.origin);
   const rows: CartRow[] = [];
+  const unsure = new Set<CartRow>();
   for (const area of findCartAreas(doc, page.pathname)) {
     const markers = Array.from(
       area.querySelectorAll('button, a, input, select, div, span, p, [role="button"], [class*="remove" i], [class*="delete" i], [class*="trash" i], [class*="minus" i], [class*="decre" i], [class*="plus" i], [class*="incre" i]'),
@@ -297,7 +316,7 @@ export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
       const href = productLinks(el)[0]?.getAttribute('href');
       const img = el.querySelector('img');
       const src = img?.currentSrc || img?.getAttribute('src') || img?.getAttribute('data-src');
-      rows.push({
+      const read: CartRow = {
         title,
         productUrl: href ? resolveUrl(href, page.href) : null,
         variantLabel: readVariant(el, title),
@@ -306,9 +325,12 @@ export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
         currency: price?.currency ?? null,
         imageUrl: src && !src.startsWith('data:') ? resolveUrl(src, page.href) : null,
         text: spacedText(el).slice(0, 300),
-      });
+      };
+      rows.push(read);
+      if (price && !price.sure) unsure.add(read);
     }
   }
+  if (unsure.size > 0) settlePrices(rows, unsure, doc);
   return rows;
 }
 

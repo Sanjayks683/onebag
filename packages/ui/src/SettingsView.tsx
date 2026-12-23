@@ -156,10 +156,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="ob-btn ob-btn-secondary"
               onClick={() => {
                 onClearSample();
-                setDataStatus('Sample items removed.');
+                setDataStatus('Example bag removed.');
               }}
             >
-              Clear Sample Items
+              Remove Example Bag
             </button>
           ) : (
             <button
@@ -167,10 +167,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="ob-btn ob-btn-secondary"
               onClick={() => {
                 onLoadSample();
-                setDataStatus('Sample bag loaded.');
+                setDataStatus('Example bag added.');
               }}
             >
-              Load Sample Bag
+              See Example Bag
             </button>
           )}
           <button

@@ -1586,3 +1586,13 @@ textarea.ob-input {
     font-size: 12.5px;
   }
 }
+
+/* The bag of the store in front of the shopper, when OneBag hasn't got all of it */
+.ob-store-offer {
+  display: flex;
+  margin-bottom: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--ob-accent-line);
+  border-radius: var(--ob-r-card);
+  background: var(--ob-accent-soft);
+}

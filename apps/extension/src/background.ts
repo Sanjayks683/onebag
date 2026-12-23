@@ -1,5 +1,6 @@
 import {
   attachCapturedMedia,
+  countMissingFromBag,
   db,
   getSettings,
   markStorePurchasedOnThankYou,
@@ -167,6 +168,7 @@ const handlers: Record<string, Handler> = {
         sentAt: typeof msg.sentAt === 'number' ? msg.sentAt : undefined,
         answeredAt: typeof msg.answeredAt === 'number' ? msg.answeredAt : undefined,
         read: msg.read === true,
+        evenDismissed: msg.evenDismissed === true,
         details,
         storeName: msg.storeName as string | undefined,
         platform: msg.platform as PlatformKind | undefined,
@@ -179,6 +181,10 @@ const handlers: Record<string, Handler> = {
     }
     return { ...res, addedRecords: undefined, showToast: settings.showCaptureToast };
   },
+
+  ONEBAG_COUNT_MISSING: async (msg) => ({
+    missing: await countMissingFromBag(String(msg.origin), Array.isArray(msg.items) ? (msg.items as ExtractedProductCandidate[]) : []),
+  }),
 
   ONEBAG_REMOVE_FROM_CART: async (msg) => withToastSetting(removeFromStoreCart(String(msg.origin), msg.target ?? {})),
 

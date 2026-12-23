@@ -1,7 +1,7 @@
 const TOAST_MS = 5000;
 
 /** Small Shadow-DOM-isolated toast, with an Undo button when there is an `undoMessage` to send. Stays while hovered or focused. */
-export function showToast(text: string, dotColor: string, undoMessage?: Record<string, unknown>): void {
+export function showToast(text: string, dotColor: string, undoMessage?: Record<string, unknown>, action: { label: string; run: () => void } | null = null): void {
   document.getElementById('onebag-toast-host')?.remove();
 
   const host = document.createElement('div');
@@ -58,16 +58,18 @@ export function showToast(text: string, dotColor: string, undoMessage?: Record<s
   label.className = 'label';
   label.textContent = text;
   const undoBtn = document.createElement('button');
-  undoBtn.textContent = undoMessage ? 'Undo' : 'OK';
+  undoBtn.textContent = action?.label ?? (undoMessage ? 'Undo' : 'OK');
   undoBtn.addEventListener('click', () => {
-    if (undoMessage) void chrome.runtime.sendMessage(undoMessage).catch(() => {});
-    host.remove();
+    if (action) action.run();
+    else if (undoMessage) void chrome.runtime.sendMessage(undoMessage).catch(() => {});
+    // An action may already have put up its own message
+    if (host.isConnected) host.remove();
   });
   toastEl.append(dot, label, undoBtn);
   shadow.append(style, toastEl);
   document.documentElement.appendChild(host);
 
-  let timer = window.setTimeout(() => host.remove(), TOAST_MS);
+  let timer = window.setTimeout(() => host.remove(), action ? TOAST_MS * 2 : TOAST_MS);
   const hold = () => window.clearTimeout(timer);
   const release = () => {
     window.clearTimeout(timer);

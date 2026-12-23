@@ -319,6 +319,7 @@ function confirmPendingAdd(): void {
 
 interface SyncResponse {
   ok?: boolean;
+  known?: boolean;
   changedCount?: number;
   addedItems?: number;
   summary?: string | null;
@@ -339,10 +340,10 @@ function handleSyncResponse(res: SyncResponse | undefined): void {
 /** Bring OneBag in line with a store's cart. */
 function sendCart(
   cart: { items: ExtractedProductCandidate[]; totalCount?: number; partial?: boolean },
-  options: AskTime & { read?: boolean; allowRemovals: boolean; addMissing: boolean; details?: ExtractedProductCandidate | null },
+  options: AskTime & { read?: boolean; evenDismissed?: boolean; allowRemovals: boolean; addMissing: boolean; details?: ExtractedProductCandidate | null },
   done?: (res: SyncResponse | undefined) => void,
 ): void {
-  const addMissing = options.addMissing && siteActive;
+  const addMissing = options.addMissing && (siteActive || options.evenDismissed === true);
   chrome.runtime.sendMessage(
     {
       type: 'ONEBAG_SYNC_CART_SNAPSHOT',
@@ -365,6 +366,46 @@ function sendCart(
 function sendRows(rows: CartRow[], details?: ExtractedProductCandidate | null): void {
   const items = cartRowsToLines(rows, window.location.origin);
   if (items.length > 0) sendCart({ items, partial: true }, { read: true, allowRemovals: false, addMissing: true, details });
+}
+
+function addRows(rows: CartRow[], evenDismissed: boolean): void {
+  sendCart({ items: cartRowsToLines(rows, window.location.origin), partial: true }, { read: true, allowRemovals: false, addMissing: true, evenDismissed });
+}
+
+/** The store's bag as last heard from the store itself, for offering to bring it over. */
+let heardCart: ExtractedProductCandidate[] | null = null;
+
+/** What is in this store's bag right now, from the best source there is. Null when it can't be read from this page. */
+async function readWholeBag(): Promise<ExtractedProductCandidate[] | null> {
+  if (canAskStore(detectedPlatform) && !heardCart) {
+    const cart = await askStoreForCart(detectedPlatform, platformHints.root ?? '/', platformHints.currency ?? null);
+    if (cart) heardCart = cart.items;
+  }
+  const rows = cartRowsToLines(readCartRows(document, window.location.href), window.location.origin);
+  // An open bag is never older than what the store said before
+  return heardCart && (heardCart.length >= rows.length || canAskStore(detectedPlatform)) ? heardCart : rows.length > 0 ? rows : heardCart;
+}
+
+const OFFERED_KEY = 'onebag-offered';
+
+/** Someone who already had a full bag here before OneBag should not have to open it to get it over. Asked once per visit. */
+async function offerWholeBag(): Promise<void> {
+  try {
+    if (!siteActive || isCartPagePath(window.location.pathname) || isThankYouPath(window.location.pathname) || sessionStorage.getItem(OFFERED_KEY)) return;
+    const items = await readWholeBag();
+    if (!items || items.length === 0) return;
+    sessionStorage.setItem(OFFERED_KEY, '1');
+    const res = (await chrome.runtime.sendMessage({ type: 'ONEBAG_COUNT_MISSING', origin: window.location.origin, items })) as { missing?: number } | undefined;
+    const n = res?.missing ?? 0;
+    // One that was just added is on its way in already
+    if (n === 0 || waitingAdds.length > 0) return;
+    showToast(`${n} ${n === 1 ? 'item' : 'items'} in your bag here ${n === 1 ? "isn't" : "aren't"} in OneBag yet`, '#C9975A', undefined, {
+      label: 'Add all',
+      run: () => sendCart({ items, partial: true }, { read: true, allowRemovals: false, addMissing: true, evenDismissed: true }),
+    });
+  } catch {
+    // Storage blocked, or OneBag was just updated: the side panel offers the same
+  }
 }
 
 function sendRemoval(target: Record<string, unknown>): void {
@@ -400,6 +441,7 @@ function askSoon(delays: number[], options: { removing: boolean; details?: Extra
         }
         return;
       }
+      heardCart = cart.items;
       sendCart(cart, {
         read: true,
         sentAt: cart.askedAt,
@@ -560,6 +602,8 @@ function lookAtRows(): void {
     // Once per visit to the cart page: pick up quantities, and anything OneBag missed
     if (steady && isCartPagePath(pathname) && sentRowsFor !== window.location.href && !cameFromHistory()) {
       sentRowsFor = window.location.href;
+      // The rows were not there yet when the page was first judged
+      if (!siteActive) runClassification();
       if (lastStoreWordAt < pageStartedAt) sendRows(rows, previousPageAdd?.candidate);
     }
   };
@@ -593,6 +637,7 @@ function lookAtRows(): void {
     // Something else altogether is on screen now
     if (!isCartPagePath(pathname) || bagRowsPath !== pathname) return settle();
   }
+  const bagBefore = bagRows;
   const targetOf = (row: CartRow) => ({
     title: row.title,
     productUrl: row.productUrl,
@@ -609,7 +654,12 @@ function lookAtRows(): void {
         target: targetOf(row),
         quantity: row.quantity,
       },
-      handleSyncResponse,
+      (res: SyncResponse | undefined) => {
+        handleSyncResponse(res);
+        // Not in OneBag yet: changing how many you want is a good moment to pick it up
+        const was = bagBefore.find((r) => r.title === row.title && r.variantLabel === row.variantLabel);
+        if (res?.known === false) addRows([{ ...row, priceMinor: row.priceMinor ?? was?.priceMinor ?? null, currency: row.currency ?? was?.currency ?? null }], (row.quantity ?? 0) > (was?.quantity ?? 0));
+      },
     );
   }
   bagRows = rows;
@@ -797,6 +847,7 @@ function applyCartAnswer(
 ): void {
   const onCartPage = isCartPagePath(window.location.pathname);
   if (action.kind === 'snapshot') {
+    if (!action.partial) heardCart = action.items;
     if (!action.partial && (!reading || onCartPage)) lastStoreWordAt = Date.now();
     const details = adding ? (waitingAdds[0]?.candidate ?? mergeCandidates(readPage().candidates)) : null;
     if (adding && !action.partial) finishAdds();
@@ -822,6 +873,8 @@ function applyCartAnswer(
 /** The store's answer to an add names what was added. */
 function captureAnswer(parsed: ExtractedProductCandidate[], time: AskTime): void {
   lastStoreWordAt = Date.now();
+  // Only names the new line: ask again before offering the whole bag
+  heardCart = null;
   finishAdds();
   const { jsonLd, candidates } = readPage();
   const bare = (url: string) => url.split('?')[0]!.replace(/\/+$/, '');
@@ -929,6 +982,13 @@ function watchUnreadableRow(cartAction: { el: Element; action: 'remove' | 'decre
 // Support manual "Add current page" from Side Panel
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'ONEBAG_START') start();
+  if (msg?.type === 'ONEBAG_BAG_STATUS' && started) {
+    void readWholeBag().then((items) => {
+      const isStore = siteActive || (items?.length ?? 0) > 0;
+      sendResponse(isStore ? { origin: window.location.origin, items, counter: readCartBadgeCount(document), onCartPage: isCartPagePath(window.location.pathname), ...describeStore() } : { notAStore: true });
+    });
+    return true;
+  }
   if (msg?.type === 'ONEBAG_EXTRACT_CURRENT_PAGE' && started) {
     const { jsonLd, candidates } = readPage();
     sendResponse({ candidate: mergeCandidates(candidates), ...describeStore(jsonLd.orgName, jsonLd.orgLogo) });
@@ -972,6 +1032,7 @@ function start(): void {
   }, 400);
   // Some cart pages fill in their list a little later
   window.setTimeout(confirmPendingAdd, 2200);
+  window.setTimeout(() => void offerWholeBag(), 3000);
   // Back to a cart page kept in memory: what it shows may be old, but the store can be asked again
   window.addEventListener('pageshow', (e) => {
     if (!e.persisted) return;

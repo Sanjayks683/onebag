@@ -85,7 +85,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
 
     <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
       <button type="button" className="ob-btn ob-btn-primary" onClick={onLoadSample}>
-        Load Sample Bag
+        See an Example
         <IconArrowRight size={14} className="ob-arrow" />
       </button>
       <button type="button" className="ob-btn ob-btn-secondary" onClick={onAddManual}>

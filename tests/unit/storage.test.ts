@@ -250,13 +250,19 @@ describe('capturing', () => {
     expect(getItemLineTotalMinor((await live())[0]!)).toBe(100000);
   });
 
-  it('never merges real items into samples', async () => {
+  it('swaps the example bag for the first real item, and keeps what is known about real stores', async () => {
     await loadSampleBag();
     const sample = (await live()).find((i) => i.isSample)!;
     await inStore({ origin: sample.origin, productUrl: sample.productUrl, title: sample.title, variantLabel: sample.variantLabel });
-    await consolidateExistingBagVariants();
+    expect((await live()).map((i) => Boolean(i.isSample))).toEqual([false]);
+    expect((await db.stores.toArray()).map((s) => s.origin)).toEqual([sample.origin]);
+
+    await db.stores.update(sample.origin, { lastOrderKey: 'mine' });
+    await loadSampleBag();
+    expect((await live()).length).toBeGreaterThan(1);
     await clearSampleBag();
     expect(await live()).toHaveLength(1);
+    expect(await db.stores.toArray()).toMatchObject([{ origin: sample.origin, lastOrderKey: 'mine' }]);
   });
 
   it('attaches the cached photo later without touching a photo changed meanwhile', async () => {

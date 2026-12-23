@@ -438,6 +438,7 @@ async function upsertInTransaction(
       updatedAt: now,
     };
     await db.items.put(updated);
+    await removeSamples();
     return { item: updated, merged: true, changed, previousQty, undo, previousItemSnapshot };
   }
 
@@ -487,6 +488,7 @@ async function upsertInTransaction(
   };
 
   await db.items.put(record);
+  await removeSamples();
   return { item: record, merged: false, changed: true, previousQty: 0, undo: { mode: 'delete' } };
 }
 
@@ -737,6 +739,10 @@ export interface SyncChangeResult {
   removedItems: number;
   updatedQty: number;
   addedItems?: number;
+  /** Units of everything added: 2 shirts and a serum are 3. */
+  addedUnits?: number;
+  /** False when a quantity change was about something OneBag hasn't got. */
+  known?: boolean;
   /** Items picked up from the store's cart, whose photos still have to be saved. */
   addedRecords?: CartItemRecord[];
   restoreRecords: CartItemRecord[];
@@ -833,6 +839,29 @@ function findTargetLine(item: CartItemRecord, target: CartTarget): number | null
   return named.length === 1 ? named[0]! : null;
 }
 
+class PreviewDone extends Error {
+  constructor(readonly outcome: SyncChangeResult) {
+    super('preview');
+  }
+}
+
+/** How many units of a store's bag OneBag hasn't got. Changes nothing. */
+export async function countMissingFromBag(origin: string, items: ExtractedProductCandidate[], evenDismissed = false): Promise<number> {
+  const remembered = latestCarts.get(origin);
+  // Work on a copy, so looking doesn't disturb what is remembered about the order of the store's answers
+  if (remembered) latestCarts.set(origin, { ...remembered, lines: new Map(remembered.lines), unsure: new Set(remembered.unsure) });
+  try {
+    await reconcileStoreCartSnapshot(origin, items, undefined, { partial: true, read: true, addMissing: true, evenDismissed, preview: true });
+    return 0;
+  } catch (err) {
+    if (err instanceof PreviewDone) return err.outcome.addedUnits ?? 0;
+    throw err;
+  } finally {
+    if (remembered) latestCarts.set(origin, remembered);
+    else latestCarts.delete(origin);
+  }
+}
+
 /**
  * Reconcile OneBag's active in_bag non-sample items for ONE store against an authoritative
  * live cart snapshot (Shopify /cart.js, /cart/change.js, /cart/update.js, /cart/clear.js, WooCommerce Store API).
@@ -854,6 +883,10 @@ export async function reconcileStoreCartSnapshot(
     partial?: boolean;
     /** Also put cart lines into the bag that OneBag hasn't got yet. */
     addMissing?: boolean;
+    /** The shopper asked for these lines, so having taken them out of OneBag earlier doesn't count. */
+    evenDismissed?: boolean;
+    /** Only work out what would change. */
+    preview?: boolean;
     /** What the product page said about the item just added: the cart itself knows less about it. */
     details?: ExtractedProductCandidate | null;
     storeName?: string | null;
@@ -900,6 +933,7 @@ export async function reconcileStoreCartSnapshot(
     }
     return NO_CHANGE;
   }
+  const before = state.entries;
   if (!partial) {
     state.word = word;
     state.entries = snapEntries;
@@ -1023,10 +1057,12 @@ export async function reconcileStoreCartSnapshot(
       const store = await db.stores.get(origin);
       for (const [idx, entry] of snapEntries.entries()) {
         if (used.has(idx) || entry.quantity <= 0 || !entry.baseTitle || store?.ignored) continue;
-        if (store?.dismissed?.some((k) => isDismissedEntry(k, entry))) continue;
-        // Rows read off a page need a product link and a price to be trusted as something new
+        // More of it in the store's bag than a moment ago: the shopper wants it after all
+        const raised = before.some((e) => e.groupKey === entry.groupKey && e.baseTitle === entry.baseTitle && e.variantLabel === entry.variantLabel && e.quantity < entry.quantity);
+        if (!options.evenDismissed && !raised && store?.dismissed?.some((k) => isDismissedEntry(k, entry))) continue;
+        // Rows read off a page need a link or a photo, and a price, to be trusted as something new
         const { source } = entry;
-        if (source.source === 'dom' && (!source.productUrl || (!source.priceMinor && entry.quantity === 1))) continue;
+        if (source.source === 'dom' && ((!source.productUrl && !source.imageUrl) || (!source.priceMinor && entry.quantity === 1))) continue;
         // The same product is in the bag under a size that couldn't be matched up: that is this line, not another one
         const twins = active.filter((i) => isProduct(i, entry));
         if (twins.length > 0 && (entry.variantLabel === norm(STANDARD) || (!allowRemovals && twins.some((i) => unmatched.includes(i))))) continue;
@@ -1066,16 +1102,20 @@ export async function reconcileStoreCartSnapshot(
           ? `Cleared ${plural(removedItems)} from ${storeName}`
           : `Removed ${plural(removedItems)} from OneBag`
         : `Synced ${storeName} cart`;
-    return {
+    const outcome: SyncChangeResult = {
       changedCount: restoreRecords.length + createdIds.length,
       removedItems,
       updatedQty,
       addedItems: added.length,
+      addedUnits: added.reduce((n, r) => n + r.item.quantity - r.previousQty, 0),
       addedRecords: added.map((r) => r.item),
       restoreRecords,
       createdIds,
       summary,
     };
+    // Throwing undoes everything this transaction did
+    if (options.preview) throw new PreviewDone(outcome);
+    return outcome;
   });
   if (result.changedCount > 0) await announceChange();
   return result;
@@ -1141,15 +1181,15 @@ export async function updateStoreCartItemQty(
       const key = lineKey(groupKeyOf(item), lines[idx]!.label);
       const word: Word = { sentAt, answeredAt, read: false };
       const last = state.lines.get(key);
-      if (laterBy(state.word, word) > 0 || (last && laterBy(last, word) > 0)) return NO_CHANGE;
+      if (laterBy(state.word, word) > 0 || (last && laterBy(last, word) > 0)) return { ...NO_CHANGE, known: true };
       state.lines.set(key, word);
-      if (lines[idx]!.quantity === clamped) return NO_CHANGE;
+      if (lines[idx]!.quantity === clamped) return { ...NO_CHANGE, known: true };
       const restoreRecords = [structuredClone(item)];
       lines[idx] = { ...lines[idx]!, quantity: clamped, inStoreCart: true };
       await db.items.update(item.id, { ...fieldsFromLines(lines), updatedAt: Date.now() });
-      return { changedCount: 1, removedItems: 0, updatedQty: 1, restoreRecords, summary: `Updated ${item.title.slice(0, 26)} (qty → ${clamped})` };
+      return { known: true, changedCount: 1, removedItems: 0, updatedQty: 1, restoreRecords, summary: `Updated ${item.title.slice(0, 26)} (qty → ${clamped})` };
     }
-    return NO_CHANGE;
+    return { ...NO_CHANGE, known: false };
   });
   if (result.changedCount > 0) await announceChange();
   return result;
@@ -1208,7 +1248,9 @@ export async function loadSampleBag(): Promise<void> {
   const settings = await getSettings();
   const { stores, items } = createSampleData(settings.deviceId);
   await db.transaction('rw', db.stores, db.items, async () => {
-    await db.stores.bulkPut(stores);
+    // Never replace what is known about a store the shopper really uses
+    const known = new Set((await db.stores.toArray()).map((s) => s.origin));
+    await db.stores.bulkPut(stores.filter((s) => !known.has(s.origin)));
     await db.items.bulkPut(items);
   });
   notifySync();
@@ -1216,16 +1258,20 @@ export async function loadSampleBag(): Promise<void> {
 }
 
 export async function clearSampleBag(): Promise<void> {
-  const sampleItems = await db.items.filter((i) => Boolean(i.isSample)).toArray();
-  const sampleIds = sampleItems.map((i) => i.id);
-  await db.items.bulkDelete(sampleIds);
-  // Remove stores left empty
-  const remainingOrigins = new Set((await db.items.filter((i) => !i.deletedAt).toArray()).map((i) => i.origin));
-  const stores = await db.stores.toArray();
-  const orphanOrigins = stores.filter((s) => !remainingOrigins.has(s.origin) && !s.allowlisted && !s.ignored).map((s) => s.origin);
-  await db.stores.bulkDelete(orphanOrigins);
-  notifySync();
-  await updateExtensionBadge();
+  await db.transaction('rw', db.items, db.stores, removeSamples);
+  await announceChange();
+}
+
+/** The example bag is only there to look at: it goes when asked, and by itself once something real comes in. */
+async function removeSamples(): Promise<void> {
+  const samples = await db.items.filter((i) => Boolean(i.isSample)).toArray();
+  if (samples.length === 0) return;
+  await db.items.bulkDelete(samples.map((i) => i.id));
+  for (const origin of new Set(samples.map((i) => i.origin))) {
+    const store = await db.stores.get(origin);
+    const used = store?.ignored || store?.allowlisted || store?.dismissed?.length || (await db.items.where('origin').equals(origin).count()) > 0;
+    if (!used) await db.stores.delete(origin);
+  }
 }
 
 export async function deleteAllData(): Promise<void> {

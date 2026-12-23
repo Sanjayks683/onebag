@@ -68,7 +68,9 @@ import {
   updateItemQty,
   updateItemVariantQty,
   upsertCapturedProduct,
+  type SyncChangeResult,
 } from './db.ts';
+import { StoreBagCard, bringBagOver, readActiveBag } from './StoreBagCard.tsx';
 
 type DashTab = 'bag' | 'saved' | 'history' | 'insights' | 'settings';
 
@@ -419,6 +421,27 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     setToast({ message: `Marked ${countLabel(targets.length)} as bought`, restore: () => restoreItemRecords(targets) });
   };
 
+  const handleClearBag = async () => {
+    // Read fresh, and leave examples out: Undo should only bring back the shopper's own things
+    const targets = (await db.items.where('status').equals('in_bag').toArray()).filter((i) => !i.deletedAt && !i.isSample);
+    await clearSampleBag();
+    if (targets.length === 0) return;
+    await softDeleteItems(targets.map((i) => i.id));
+    setInspectItemId(null);
+    setToast({ message: `Cleared your bag (${countLabel(targets.length)})`, restore: () => restoreItemRecords(targets) });
+  };
+
+  const sampleNotice = hasSampleItems && (
+    <section className="ob-store-offer" style={{ alignItems: 'center', gap: 12, justifyContent: 'space-between' }} aria-label="Example bag">
+      <div style={{ fontSize: 13, lineHeight: 1.45 }}>
+        <strong style={{ fontWeight: 600 }}>This is an example bag.</strong> It disappears when you add something of your own.
+      </div>
+      <button type="button" className="ob-btn ob-btn-secondary" style={{ padding: '7px 12px', fontSize: 12.5, flexShrink: 0 }} onClick={() => void clearSampleBag()}>
+        Remove example
+      </button>
+    </section>
+  );
+
   const handleClearStore = async (origin: string, scopedDept?: DepartmentId) => {
     const targets = storeTargets(origin, scopedDept);
     if (targets.length === 0) return;
@@ -552,6 +575,19 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     });
   };
 
+  const announceBrought = (res: SyncChangeResult | null, storeName: string) => {
+    if (!res || res.changedCount === 0) {
+      setToast({ message: `Nothing new in your ${storeName} bag` });
+      return;
+    }
+    const n = res.addedUnits ?? 0;
+    setTab('bag');
+    setToast({
+      message: n > 0 ? `Added ${n} ${n === 1 ? 'item' : 'items'} from ${shorten(storeName)}` : `Updated your ${shorten(storeName)} items`,
+      restore: () => restoreItemRecords(res.restoreRecords, res.createdIds),
+    });
+  };
+
   const openAddForm = (notice: string | null = null) => {
     setAddNotice(notice);
     setAddOpen(true);
@@ -565,6 +601,12 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     }
     setAdding(true);
     try {
+      // "Add this page" on a bag page means the whole bag, not a product called "Your bag"
+      const bag = await readActiveBag().catch(() => null);
+      if (bag?.status && !('notAStore' in bag.status) && bag.status.onCartPage && bag.status.items?.length) {
+        announceBrought(await bringBagOver(bag.status), bag.status.storeName);
+        return;
+      }
       const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!activeTab?.id) {
         openAddForm();
@@ -889,6 +931,14 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         </header>
 
         <div className="ob-sidepanel-scroll">
+          {tab !== 'settings' && sampleNotice}
+          {tab !== 'settings' && !loading && (
+            <StoreBagCard
+              unitsOf={(origin) => inBagItems.reduce((n, i) => (i.origin === origin ? n + i.quantity : n), 0)}
+              bagVersion={inBagItems}
+              onBrought={announceBrought}
+            />
+          )}
           {tab === 'settings' ? (
             <SettingsView
               settings={localSettings}
@@ -962,6 +1012,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               Open Full Dashboard
               <span className="ob-arrow">→</span>
             </button>
+            {!hasSampleItems && (
+              <button type="button" className="ob-text-btn" data-tone="danger" style={{ alignSelf: 'center' }} onClick={() => void handleClearBag()}>
+                Clear bag
+              </button>
+            )}
           </footer>
         )}
 
@@ -1048,6 +1103,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       </header>
 
       <main className="ob-dash-shell">
+        {tab !== 'settings' && sampleNotice}
+
         {tab === 'bag' && (
           loading ? (
             <BagSkeleton rows={3} />
@@ -1317,6 +1374,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     {!localSettings.monthlyBudgetMinor && (
                       <button type="button" className="ob-text-btn" onClick={() => setTab('settings')}>
                         Set a monthly budget
+                      </button>
+                    )}
+                    {!hasSampleItems && (
+                      <button type="button" className="ob-text-btn" data-tone="danger" onClick={() => void handleClearBag()}>
+                        Clear entire bag
                       </button>
                     )}
                   </div>
