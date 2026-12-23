@@ -18,10 +18,8 @@ import {
   getItemLineTotalMinor,
   isPlaceholderOrigin,
   pickMonogramColor,
-  runPriceMatch,
   safeHttpUrl,
   type AlternateOffer,
-  type CaptureLogEntry,
   type CartItemRecord,
   type CategoryId,
   type DepartmentId,
@@ -187,7 +185,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
   const itemsQuery = useStableItems(useLiveQuery(async () => db.items.toArray(), []));
   const storesQuery = useLiveQuery(async () => db.stores.toArray(), []);
-  const logsQuery = useLiveQuery(async () => db.logs.orderBy('timestamp').reverse().toArray(), []);
 
   useEffect(() => {
     void getSettings()
@@ -223,7 +220,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     for (const s of storesQuery ?? []) map.set(s.origin, s);
     return map;
   }, [storesQuery]);
-  const logs: CaptureLogEntry[] = logsQuery ?? [];
   const hasSampleItems = allItems.some((i) => i.isSample);
   const displayCurrency = localSettings.displayCurrency;
 
@@ -627,16 +623,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     }
   };
 
-  const handleRunPriceCheck = async (item: CartItemRecord) => {
-    const offers = await runPriceMatch(item, localSettings);
-    await db.items.update(item.id, {
-      alternateOffers: offers,
-      offersCheckedAt: Date.now(),
-      updatedAt: Date.now(),
-    });
-    notifySync();
-  };
-
   const handleApplyOffer = async (itemId: string, offer: AlternateOffer) => {
     if (!Number.isFinite(offer.priceMinor) || offer.priceMinor <= 0) return;
     const snapshot = await db.items.get(itemId);
@@ -907,7 +893,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             <SettingsView
               settings={localSettings}
               stores={storesQuery ?? []}
-              logs={logs}
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
               onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}
@@ -992,7 +977,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           onMarkBought={(id) => void handleMarkBought(id)}
           onRemove={(id) => void handleRemove(id)}
           onUpdateDetails={updateItemDetails}
-          onRunPriceCheck={handleRunPriceCheck}
           onFetchInci={handleFetchInci}
         />
 
@@ -1442,7 +1426,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             <SettingsView
               settings={localSettings}
               stores={storesQuery ?? []}
-              logs={logs}
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
               onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}
@@ -1468,7 +1451,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         onMarkBought={(id) => void handleMarkBought(id)}
         onRemove={(id) => void handleRemove(id)}
         onUpdateDetails={updateItemDetails}
-        onRunPriceCheck={handleRunPriceCheck}
         onFetchInci={handleFetchInci}
         onApplyOffer={(id, offer) => {
           void handleApplyOffer(id, offer);

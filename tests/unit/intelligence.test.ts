@@ -7,7 +7,6 @@ import {
   createSampleData,
   detectOverlaps,
   parseFabric,
-  parseSerpApiShopping,
   parseUnitSize,
   sizesMatch,
   verifyOfferMatch,
@@ -56,20 +55,6 @@ describe('buying intelligence, skincare conflicts, and price verification', () =
       source: 'serpapi',
     });
     expect(fakeLow.matchStatus).toBe('possible_counterfeit');
-  });
-
-  it('parses SerpApi shopping responses cleanly', () => {
-    const { items } = createSampleData();
-    const serum = items.find((i) => i.id === 'sample-niacinamide-1')!;
-    const offers = parseSerpApiShopping(serum, {
-      shopping_results: [
-        { source: 'Nykaa', title: 'Minimalist Niacinamide 30 ml', extracted_price: 599, product_link: 'https://www.nykaa.com/p' },
-        { source: 'Tira', title: 'Minimalist Niacinamide 30 ml', extracted_price: 499, product_link: 'https://www.tirabeauty.com/p' },
-      ],
-    });
-    expect(offers).toHaveLength(1);
-    expect(offers[0]!.merchant).toBe('Tira');
-    expect(offers[0]!.savingsMinor).toBe(10000);
   });
 
   it('flags expensive non-utility polyester while exempting rainwear', () => {

@@ -2,7 +2,6 @@ import type { AlternateOffer, CartItemRecord, MatchStatus, OneBagSettings } from
 import { safeHttpUrl } from '../schema.ts';
 import { buildItemFingerprint, buildProductGroupKey } from '../insights/index.ts';
 import { computeUnitPriceMinor, formatUnitSize, parseUnitSize, sizesMatch, totalUnits } from '../extractors/unitSize.ts';
-import { detectCurrency, parsePrice } from '../extractors/price.ts';
 
 export interface SmartCompareLink {
   label: string;
@@ -200,124 +199,6 @@ export function getBestVerifiedSaving(item: CartItemRecord): AlternateOffer | nu
     .filter((o) => o.matchStatus === 'exact_match' && o.savingsMinor !== null && o.savingsMinor > 0)
     .sort((a, b) => (b.savingsMinor ?? 0) - (a.savingsMinor ?? 0));
   return valid[0] ?? null;
-}
-
-/** Parse SerpApi Google Shopping JSON response cleanly into verified AlternateOffer entries. */
-export function parseSerpApiShopping(item: CartItemRecord, payload: unknown): AlternateOffer[] {
-  if (!payload || typeof payload !== 'object') return [];
-  const list = (payload as { shopping_results?: unknown[] }).shopping_results;
-  if (!Array.isArray(list)) return [];
-  const itemHost = safeHost(item.origin);
-  const offers: AlternateOffer[] = [];
-
-  for (const raw of list.slice(0, 12)) {
-    if (!raw || typeof raw !== 'object') continue;
-    const r = raw as Record<string, unknown>;
-    const merchant = typeof r.source === 'string' ? r.source.trim() : '';
-    const title = typeof r.title === 'string' ? r.title.trim() : '';
-    const url = typeof r.product_link === 'string' ? r.product_link : typeof r.link === 'string' ? r.link : '';
-    const extracted = typeof r.extracted_price === 'number' ? r.extracted_price : null;
-    // extracted_price is a bare number; the currency is only in the formatted price next to it
-    const priceText = typeof r.price === 'string' ? r.price : null;
-    const parsed = parsePrice(extracted ?? priceText, priceText ? detectCurrency(priceText, item.currency) : null, item.currency);
-    if (!merchant || !title || !url || !parsed) continue;
-    if (safeHost(url) === itemHost || merchant.toLowerCase() === itemHost.split('.')[0]) continue;
-    offers.push(
-      verifyOfferMatch(item, {
-        merchant,
-        title,
-        url,
-        priceMinor: parsed.priceMinor,
-        currency: parsed.currency,
-        source: 'serpapi',
-      }),
-    );
-  }
-  return offers.sort((a, b) => a.priceMinor - b.priceMinor).slice(0, 6);
-}
-
-/** Parse Serper.dev Shopping JSON response cleanly into verified AlternateOffer entries. */
-export function parseSerperShopping(item: CartItemRecord, payload: unknown): AlternateOffer[] {
-  if (!payload || typeof payload !== 'object') return [];
-  const list = (payload as { shopping?: unknown[] }).shopping;
-  if (!Array.isArray(list)) return [];
-  const itemHost = safeHost(item.origin);
-  const offers: AlternateOffer[] = [];
-
-  for (const raw of list.slice(0, 12)) {
-    if (!raw || typeof raw !== 'object') continue;
-    const r = raw as Record<string, unknown>;
-    const merchant = typeof r.source === 'string' ? r.source.trim() : '';
-    const title = typeof r.title === 'string' ? r.title.trim() : '';
-    const url = typeof r.link === 'string' ? r.link : '';
-    const parsed = parsePrice(typeof r.price === 'string' ? r.price : null, null, item.currency);
-    if (!merchant || !title || !url || !parsed) continue;
-    if (safeHost(url) === itemHost || merchant.toLowerCase() === itemHost.split('.')[0]) continue;
-    offers.push(
-      verifyOfferMatch(item, {
-        merchant,
-        title,
-        url,
-        priceMinor: parsed.priceMinor,
-        currency: parsed.currency,
-        source: 'serper',
-      }),
-    );
-  }
-  return offers.sort((a, b) => a.priceMinor - b.priceMinor).slice(0, 6);
-}
-
-export async function runPriceMatch(
-  item: CartItemRecord,
-  settings: OneBagSettings,
-): Promise<AlternateOffer[]> {
-  const query = buildSearchQuery(item);
-  if (settings.priceMatchProvider === 'serpapi' && settings.serpApiKey.trim()) {
-    const params = new URLSearchParams({
-      engine: 'google_shopping',
-      q: query,
-      gl: settings.region,
-      hl: 'en',
-      api_key: settings.serpApiKey.trim(),
-    });
-    const res = await fetch(`https://serpapi.com/search.json?${params.toString()}`);
-    if (!res.ok) throw new Error(`SerpApi error (${res.status})`);
-    return parseSerpApiShopping(item, await res.json());
-  }
-  if (settings.priceMatchProvider === 'serper' && settings.serperApiKey.trim()) {
-    const res = await fetch('https://google.serper.dev/shopping', {
-      method: 'POST',
-      headers: {
-        'X-API-KEY': settings.serperApiKey.trim(),
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ q: query, gl: settings.region, hl: 'en' }),
-    });
-    if (!res.ok) throw new Error(`Serper error (${res.status})`);
-    return parseSerperShopping(item, await res.json());
-  }
-  if (settings.priceMatchProvider === 'searxng' && settings.searxngUrl.trim()) {
-    const base = settings.searxngUrl.trim().replace(/\/+$/, '');
-    const res = await fetch(`${base}/search?q=${encodeQuery(query)}&format=json`);
-    if (!res.ok) throw new Error(`SearXNG error (${res.status})`);
-    const data = (await res.json()) as { results?: Array<{ title?: string; url?: string }> };
-    return (data.results ?? [])
-      .filter((r) => Boolean(safeHttpUrl(r.url)))
-      .slice(0, 5)
-      .map((r) => ({
-        merchant: safeHost(r.url ?? '').replace(/\..*$/, '') || 'Store',
-        title: r.title ?? query,
-        url: safeHttpUrl(r.url)!,
-        priceMinor: 0,
-        currency: item.currency,
-        matchStatus: 'unverified' as const,
-        unitPriceMinor: null,
-        savingsMinor: null,
-        source: 'searxng' as const,
-        fetchedAt: Date.now(),
-      }));
-  }
-  return [];
 }
 
 /**

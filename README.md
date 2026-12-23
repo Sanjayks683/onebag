@@ -21,7 +21,7 @@ OneBag runs locally in your browser (Chrome/Edge **Manifest V3** Side Panel + fu
 - **Real Brand Logos & Exact Product Photos** — Grabs the store's own logo and exact product image at capture time and caches them locally as data URLs (never invents fake logos or stock category art).
 - **Clean Department Separation** — Strictly separates **Wardrobe** (`clothes`, `footwear`), **Beauty** (`skincare`, `makeup`, `haircare`), and **Accessories & More** (auto-hidden when empty), with an SVG spend donut and boutique department accents.
 - **Buying Intelligence** — Skincare active-ingredient overlap checks + `AM` / `PM · Night A` / `PM · Night B` routine builder, fabric composition flags (with utility/rainwear exemptions), duplicate/color-type overlap detection, trim-to-budget simulator, and cost-per-wear estimates.
-- **Cross-Store Compare** — Zero-key smart compare links (Google Shopping, Myntra, Ajio, Nykaa, Tira, Amazon, Sephora, Ulta, ASOS, Nordstrom) plus optional BYO SerpApi / Serper / SearXNG with exact-size, unit-price, and counterfeit checks.
+- **Cross-Store Compare** — Zero-key smart compare links (Google Shopping, Myntra, Ajio, Nykaa, Tira, Amazon, Sephora, Ulta, ASOS, Nordstrom).
 
 ---
 
@@ -69,8 +69,7 @@ Open `http://localhost:5173`.
 - **Permissions:** strictly `["sidePanel", "favicon"]`.
 - **Off until you agree:** a welcome page explains what OneBag reads. Nothing runs on any page before you press "Agree and start".
 - **Storage:** 100% local in browser IndexedDB (`onebag_local_v1`) — persists after closing the browser.
-- **Outside services:** ingredient lookup, price search and the assistant are contacted only when you press their button; the last two also need your own setup first.
-- **Safe exports:** exported JSON backups automatically strip any saved API keys.
+- **Outside services:** only ingredient lookup, and only when you press its button.
 - **Sanitized network relay:** cookies, headers, and PII are stripped before leaving the page context.
 - **Only the store you're on:** to see what is in your cart, OneBag may ask that same store for it, exactly like the store's own pages do.
 - **Full details:** see the [Privacy Policy](PRIVACY.md).

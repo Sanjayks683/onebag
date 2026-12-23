@@ -243,18 +243,6 @@ export interface RoutineConflict {
   actives: string[];
 }
 
-export interface CaptureLogEntry {
-  id: string;
-  timestamp: number;
-  origin: string;
-  source: CaptureSource | 'classifier';
-  status: 'captured' | 'merged' | 'ignored' | 'failed';
-  detail: string;
-  confidence?: number;
-}
-
-export type PriceMatchProviderKind = 'smart-links' | 'serpapi' | 'serper' | 'searxng';
-export type AiProviderKind = 'off' | 'lmstudio' | 'gemini' | 'openai';
 
 export interface OneBagSettings {
   /** When the shopper agreed to OneBag reading store pages. Until then it does nothing on any page. */
@@ -264,15 +252,6 @@ export interface OneBagSettings {
   monthlyBudgetMinor: number | null;
   showCaptureToast: boolean;
   cacheThumbnails: boolean;
-  priceMatchProvider: PriceMatchProviderKind;
-  serpApiKey: string;
-  serperApiKey: string;
-  searxngUrl: string;
-  aiProvider: AiProviderKind;
-  lmStudioUrl: string;
-  lmStudioModel: string;
-  geminiApiKey: string;
-  openaiApiKey: string;
   deviceId: string;
 }
 
@@ -283,15 +262,6 @@ export const DEFAULT_SETTINGS: OneBagSettings = {
   monthlyBudgetMinor: null,
   showCaptureToast: true,
   cacheThumbnails: true,
-  priceMatchProvider: 'smart-links',
-  serpApiKey: '',
-  serperApiKey: '',
-  searxngUrl: '',
-  aiProvider: 'off',
-  lmStudioUrl: 'http://127.0.0.1:1234',
-  lmStudioModel: 'qwen/qwen3.5-9b',
-  geminiApiKey: '',
-  openaiApiKey: '',
   deviceId: 'local-browser',
 };
 

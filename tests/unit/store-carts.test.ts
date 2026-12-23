@@ -386,7 +386,7 @@ describe('answers that overtake each other', () => {
   // Every test gets its own stretch of time: the order of answers is remembered per store
   let t = T;
   beforeEach(async () => {
-    await Promise.all([db.items.clear(), db.stores.clear(), db.logs.clear(), db.settings.clear()]);
+    await Promise.all([db.items.clear(), db.stores.clear(), db.settings.clear()]);
     t += 100_000;
   });
 
@@ -426,7 +426,7 @@ describe('picking up what the store has and OneBag missed', () => {
   const bag = async () => (await live()).flatMap((i) => (i.variants ?? [{ label: '-', quantity: i.quantity }]).map((v) => `${i.title} ${v.label} x${v.quantity}`)).sort();
 
   beforeEach(async () => {
-    await Promise.all([db.items.clear(), db.stores.clear(), db.logs.clear(), db.settings.clear()]);
+    await Promise.all([db.items.clear(), db.stores.clear(), db.settings.clear()]);
     await sync([]);
   });
 

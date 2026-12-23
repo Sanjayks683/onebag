@@ -7,6 +7,7 @@ import {
   reconcileStoreCartSnapshot,
   removeFromStoreCart,
   restoreItemRecords,
+  saveSettings,
   undoCapturedItem,
   updateExtensionBadge,
   updateStoreCartItemQty,
@@ -19,6 +20,8 @@ import { buildDirectStoreIconCandidates, thumbnailUrl, type CartItemRecord, type
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
   void updateExtensionBadge();
+  // Writes the settings back without anything an older version kept
+  void saveSettings({});
   // Nothing works before the shopper has agreed, so ask right away
   void getSettings().then((s) => {
     if (!s.agreedAt) void chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') });

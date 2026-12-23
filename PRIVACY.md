@@ -21,7 +21,6 @@ On other pages OneBag does nothing further and does not record your visit.
 - Items in your bag, saved for later, bought or removed: the product details above, the link, quantity, price, dates, and any note you write.
 - The stores those items came from: name, logo, web address, and which order page was last counted.
 - Your settings, such as currency, region and monthly budget.
-- A short list of OneBag's latest 100 actions, such as "added" or "removed", with the item and the store.
 
 This is kept in your browser's own storage. OneBag does not add a password or encryption, so anyone who can use your browser profile can see it.
 
@@ -36,11 +35,6 @@ OneBag sends nothing to its makers. Your browser does contact others in these ca
 - **The store you are on.** OneBag may ask it for your current bag, the way the store's own pages do. Product photos and logos are loaded from the store or the image service it uses.
 - **Stores and search sites you choose.** If you press a compare link, that site opens with the product's name in the search.
 - **Open Beauty Facts.** If you ask OneBag to look up a product's ingredients, the product's barcode is sent to this public database.
-- **Services you set up yourself under "Advanced options".** These are off until you choose one and enter your own details for it:
-  - A price search service (SerpApi, Serper, or a SearXNG address you enter) receives the product's name and your shopping region when you ask for a price check.
-  - An assistant (Google Gemini, OpenAI, or a program on your own computer) receives your question and the items in your bag, with store, size, price and quantity, when you ask it something.
-
-  Keys you enter are saved in your browser and sent only to the service they belong to.
 
 Each of these sites handles what it receives under its own privacy policy.
 
@@ -51,8 +45,8 @@ OneBag never sells your data, never uses or passes it on for advertising, and ne
 - Everything stays until you delete it. Removed items leave the History screen after 30 days, but stay in your browser's storage until you delete all data.
 - **Settings → Delete all local data** erases everything OneBag has saved and switches it off until you agree again.
 - Removing OneBag from your browser also erases it.
-- **Settings → Export Backup** saves a copy as a file on your computer. That file has no keys in it, but it does list your items. You decide where it goes.
-- **Settings → Advanced options → Tracked sites** lets you pause a store.
+- **Settings → Export Backup** saves a copy as a file on your computer. It lists your items. You decide where it goes.
+- **Settings → Stores** lets you pause a store.
 
 ## Chrome Web Store user data policy
 

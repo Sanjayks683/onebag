@@ -25,7 +25,6 @@ import {
   sharesProductNumber,
   splitVariantTitleSuffix,
   variantLabelsOverlap,
-  type CaptureLogEntry,
   type CartItemRecord,
   type CategoryId,
   type ExtractedProductCandidate,
@@ -44,7 +43,6 @@ class OneBagDatabase extends Dexie {
   items!: Table<CartItemRecord, string>;
   stores!: Table<StoreRecord, string>;
   settings!: Table<SettingsRow, string>;
-  logs!: Table<CaptureLogEntry, string>;
 
   constructor() {
     super('onebag_local_v1');
@@ -54,6 +52,8 @@ class OneBagDatabase extends Dexie {
       settings: 'key',
       logs: 'id, timestamp, origin, status',
     });
+    // The activity log is gone; this deletes what older versions had recorded
+    this.version(2).stores({ logs: null });
   }
 }
 
@@ -67,7 +67,12 @@ export function notifySync(): void {
 
 export async function getSettings(): Promise<OneBagSettings> {
   const row = await db.settings.get('singleton');
-  return row ? { ...DEFAULT_SETTINGS, ...row.value } : { ...DEFAULT_SETTINGS, deviceId: makeId().slice(0, 12) };
+  if (row) {
+    // Leave behind settings this version no longer has, such as keys for outside services
+    const known = Object.entries(row.value).filter(([key]) => key in DEFAULT_SETTINGS);
+    return { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) };
+  }
+  return { ...DEFAULT_SETTINGS, deviceId: makeId().slice(0, 12) };
 }
 
 export async function saveSettings(patch: Partial<OneBagSettings>): Promise<OneBagSettings> {
@@ -279,7 +284,7 @@ export async function upsertCapturedProduct(payload: {
   read?: boolean;
 }): Promise<CaptureResult> {
   // One transaction, so two captures arriving together can't both miss each other and create duplicate cards
-  const result = await db.transaction('rw', db.items, db.stores, db.settings, db.logs, () => upsertInTransaction(payload));
+  const result = await db.transaction('rw', db.items, db.stores, db.settings, () => upsertInTransaction(payload));
   if (result.item) await announceChange();
   return result;
 }
@@ -433,15 +438,6 @@ async function upsertInTransaction(
       updatedAt: now,
     };
     await db.items.put(updated);
-    if (changed) {
-      await appendLog({
-        origin,
-        source: c.source,
-        status: 'merged',
-        detail: `${updated.title} (${updated.variantLabel ?? STANDARD} · qty ${updated.quantity})`,
-        confidence: c.confidence,
-      });
-    }
     return { item: updated, merged: true, changed, previousQty, undo, previousItemSnapshot };
   }
 
@@ -491,13 +487,6 @@ async function upsertInTransaction(
   };
 
   await db.items.put(record);
-  await appendLog({
-    origin,
-    source: c.source,
-    status: 'captured',
-    detail: record.title,
-    confidence: c.confidence,
-  });
   return { item: record, merged: false, changed: true, previousQty: 0, undo: { mode: 'delete' } };
 }
 
@@ -916,7 +905,7 @@ export async function reconcileStoreCartSnapshot(
     state.entries = snapEntries;
   }
 
-  const result = await db.transaction('rw', db.items, db.stores, db.settings, db.logs, async (): Promise<SyncChangeResult> => {
+  const result = await db.transaction('rw', db.items, db.stores, db.settings, async (): Promise<SyncChangeResult> => {
     const active = await activeStoreItems(origin);
     const now = Date.now();
     const restoreRecords: CartItemRecord[] = [];
@@ -1065,12 +1054,6 @@ export async function reconcileStoreCartSnapshot(
     }
 
     if (restoreRecords.length === 0 && createdIds.length === 0) return NO_CHANGE;
-    await appendLog({
-      origin,
-      source: 'network',
-      status: 'merged',
-      detail: `Cart synced: ${added.length} added, ${removedItems} removed, ${updatedQty} updated`,
-    });
 
     const storeName = domainToDisplayName(origin);
     const summary =
@@ -1106,7 +1089,7 @@ export async function removeFromStoreCart(
   // An emptied cart is just an empty snapshot: items that were never in that cart stay put
   if (target.removeAll) return reconcileStoreCartSnapshot(origin, [], 0);
 
-  const result = await db.transaction('rw', db.items, db.logs, async (): Promise<SyncChangeResult> => {
+  const result = await db.transaction('rw', db.items, async (): Promise<SyncChangeResult> => {
     const found = findTarget(await activeStoreItems(origin), target);
     if (found) {
       const { item, idx } = found;
@@ -1124,7 +1107,6 @@ export async function removeFromStoreCart(
 
       lines.splice(idx, 1);
       await db.items.update(item.id, lines.length > 0 ? { ...fieldsFromLines(lines), updatedAt: now } : { deletedAt: now, updatedAt: now });
-      await appendLog({ origin, source: 'network', status: 'merged', detail: `Removed ${item.title} (synced from store)` });
       return {
         changedCount: 1,
         removedItems: 1,
@@ -1178,7 +1160,7 @@ export async function updateStoreCartItemQty(
  * `orderKey` identifies the order page, so reopening it later doesn't mark newer items as bought.
  */
 export async function markStorePurchasedOnThankYou(origin: string, orderKey?: string | null): Promise<SyncChangeResult> {
-  const result = await db.transaction('rw', db.items, db.stores, db.logs, async (): Promise<SyncChangeResult> => {
+  const result = await db.transaction('rw', db.items, db.stores, async (): Promise<SyncChangeResult> => {
     const store = await db.stores.get(origin);
     if (orderKey && store?.lastOrderKey === orderKey) return NO_CHANGE;
     if (orderKey && store) await db.stores.update(origin, { lastOrderKey: orderKey });
@@ -1209,7 +1191,6 @@ export async function markStorePurchasedOnThankYou(origin: string, orderKey?: st
     const count = restoreRecords.length;
     if (count === 0) return NO_CHANGE;
     await db.items.bulkPut(toPut);
-    await appendLog({ origin, source: 'network', status: 'merged', detail: `Order completed: marked ${count} bought` });
     return {
       changedCount: count,
       removedItems: 0,
@@ -1221,20 +1202,6 @@ export async function markStorePurchasedOnThankYou(origin: string, orderKey?: st
   });
   if (result.changedCount > 0) await announceChange();
   return result;
-}
-
-export async function appendLog(entry: Omit<CaptureLogEntry, 'id' | 'timestamp'>): Promise<void> {
-  await db.logs.put({
-    ...entry,
-    id: makeId(),
-    timestamp: Date.now(),
-  });
-  // Keep latest 100 entries only
-  const count = await db.logs.count();
-  if (count > 100) {
-    const oldest = await db.logs.orderBy('timestamp').limit(count - 100).primaryKeys();
-    await db.logs.bulkDelete(oldest);
-  }
 }
 
 export async function loadSampleBag(): Promise<void> {
@@ -1262,11 +1229,9 @@ export async function clearSampleBag(): Promise<void> {
 }
 
 export async function deleteAllData(): Promise<void> {
-  await db.transaction('rw', db.items, db.stores, db.logs, db.settings, async () => {
+  await db.transaction('rw', db.items, db.stores, db.settings, async () => {
     await db.items.clear();
     await db.stores.clear();
-    await db.logs.clear();
-    // Saved API keys are local data too
     await db.settings.clear();
   });
   notifySync();
@@ -1300,15 +1265,7 @@ export async function exportBackupJson(): Promise<string> {
     db.stores.toArray(),
     getSettings(),
   ]);
-  // Strip API keys from exported backup JSON for safety
-  const safeSettings = {
-    ...settings,
-    serpApiKey: '',
-    serperApiKey: '',
-    geminiApiKey: '',
-    openaiApiKey: '',
-  };
-  return JSON.stringify({ schemaVersion: 1, exportedAt: Date.now(), items, stores, settings: safeSettings }, null, 2);
+  return JSON.stringify({ schemaVersion: 1, exportedAt: Date.now(), items, stores, settings }, null, 2);
 }
 
 export async function importBackupJson(raw: string): Promise<{ imported: number; skipped: number }> {

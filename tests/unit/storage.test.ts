@@ -15,6 +15,7 @@ import {
   reconcileStoreCartSnapshot,
   removeFromStoreCart,
   restoreItemRecords,
+  saveSettings,
   setItemsStatus,
   undoCapturedItem,
   updateItemDetails,
@@ -37,7 +38,7 @@ const savedOnly = (over?: Partial<ExtractedProductCandidate>) => capture(over, f
 const live = async (): Promise<CartItemRecord[]> => (await db.items.toArray()).filter((i) => !i.deletedAt && i.status === 'in_bag');
 
 beforeEach(async () => {
-  await Promise.all([db.items.clear(), db.stores.clear(), db.logs.clear(), db.settings.clear()]);
+  await Promise.all([db.items.clear(), db.stores.clear(), db.settings.clear()]);
 });
 
 describe('cart sync never removes what it should keep', () => {
@@ -391,5 +392,16 @@ describe('backups', () => {
   it('explains files that are not backups', async () => {
     await expect(importBackupJson('not json')).rejects.toThrow(/not a OneBag backup/);
     await expect(importBackupJson('null')).rejects.toThrow(/missing items/);
+  });
+});
+
+describe('settings from older versions', () => {
+  it('drops keys for outside services and keeps the rest', async () => {
+    await db.settings.put({ key: 'singleton', value: { displayCurrency: 'USD', geminiApiKey: 'secret', aiProvider: 'gemini' } as never });
+    await saveSettings({});
+    const stored = JSON.stringify(await db.settings.toArray());
+    expect(stored).toContain('USD');
+    expect(stored).not.toMatch(/secret|gemini/i);
+    expect(await exportBackupJson()).not.toMatch(/secret|gemini/i);
   });
 });

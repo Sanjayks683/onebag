@@ -59,7 +59,7 @@ const bagOf = (items: CartItemRecord[]): Record<Key, number> => {
 
 describe('random shopping sessions', () => {
   it.each(SEEDS)('bag always matches what the shopper did (seed %i)', async (seed) => {
-    await Promise.all([db.items.clear(), db.stores.clear(), db.logs.clear()]);
+    await Promise.all([db.items.clear(), db.stores.clear()]);
     const rand = rng(seed);
     const pick = <T,>(list: T[]): T => list[Math.floor(rand() * list.length)]!;
     const cart = new Map<Key, number>();

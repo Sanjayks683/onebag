@@ -28,7 +28,6 @@ import {
   parseFabric,
   parseNetworkCartEvent,
   parsePrice,
-  parseSerpApiShopping,
   parseUnitSize,
   readCartBadgeCount,
   sanitizeImportedItem,
@@ -349,11 +348,6 @@ describe('price comparison', () => {
   it('does not find a brand inside another word', () => {
     const cos = { ...serum, brand: 'COS', title: 'Wool Coat', unitSize: null };
     expect(verifyOfferMatch(cos, { merchant: 'Cosmetics Hub', title: 'Wool Coat', url: 'https://x.example', priceMinor: 1, currency: 'INR', source: 'serper' }).matchStatus).toBe('possible_dupe');
-  });
-
-  it('keeps the currency shown next to a bare extracted price', () => {
-    const [found] = parseSerpApiShopping(serum, { shopping_results: [{ source: 'Ulta', title: serum.title, extracted_price: 9.99, price: '$9.99', product_link: 'https://ulta.com/p' }] });
-    expect(found).toMatchObject({ currency: 'USD', priceMinor: 999 });
   });
 
   it('accepts only real barcodes', () => {

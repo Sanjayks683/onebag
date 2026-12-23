@@ -18,7 +18,7 @@ import {
   type OneBagSettings,
   type RoutineConflict,
 } from '@onebag/core';
-import { IconArrowUpRight, IconCheck, IconClose, IconRefresh, IconTrash } from './Icons.tsx';
+import { IconArrowUpRight, IconCheck, IconClose, IconTrash } from './Icons.tsx';
 import { EditDetails, type ItemDetailsPatch } from './EditDetails.tsx';
 import { useDialog } from './useDialog.ts';
 
@@ -44,7 +44,6 @@ interface ItemInsightsDrawerProps {
   onRemove: (id: string) => void;
   onUpdateDetails: (id: string, patch: ItemDetailsPatch) => Promise<void>;
   onApplyOffer?: (itemId: string, offer: CartItemRecord['alternateOffers'][number]) => void;
-  onRunPriceCheck?: (item: CartItemRecord) => Promise<void>;
   onFetchInci?: (item: CartItemRecord) => Promise<void>;
 }
 
@@ -61,16 +60,12 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
   onRemove,
   onUpdateDetails,
   onApplyOffer,
-  onRunPriceCheck,
   onFetchInci,
 }) => {
-  const [checkingPrices, setCheckingPrices] = useState(false);
-  const [priceError, setPriceError] = useState<string | null>(null);
   const [fetchingInci, setFetchingInci] = useState(false);
   const [inciError, setInciError] = useState<string | null>(null);
 
   useEffect(() => {
-    setPriceError(null);
     setInciError(null);
   }, [item?.id]);
 
@@ -89,24 +84,6 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
   const exactOffers = item.alternateOffers.filter((o) => o.matchStatus === 'exact_match');
   const excludedOffers = item.alternateOffers.filter((o) => o.matchStatus !== 'exact_match');
   const cpwMinor = computeCostPerWear(currentMinor, item.estimatedWears || 30);
-  const canAutoCheck =
-    (settings.priceMatchProvider === 'serpapi' && Boolean(settings.serpApiKey.trim())) ||
-    (settings.priceMatchProvider === 'serper' && Boolean(settings.serperApiKey.trim())) ||
-    (settings.priceMatchProvider === 'searxng' && Boolean(settings.searxngUrl.trim()));
-
-  const handlePriceCheck = async () => {
-    if (!onRunPriceCheck) return;
-    setCheckingPrices(true);
-    setPriceError(null);
-    try {
-      await onRunPriceCheck(item);
-    } catch (err) {
-      setPriceError(err instanceof Error ? err.message : 'Price lookup failed.');
-    } finally {
-      setCheckingPrices(false);
-    }
-  };
-
   const handleFetchInci = async () => {
     if (!onFetchInci) return;
     setFetchingInci(true);
@@ -171,17 +148,6 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
           <section className="ob-panel">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
               <h3 className="ob-panel-title" style={{ margin: 0 }}>Compare elsewhere</h3>
-              {canAutoCheck && onRunPriceCheck && (
-                <button
-                  type="button"
-                  className="ob-text-btn"
-                  disabled={checkingPrices}
-                  onClick={handlePriceCheck}
-                >
-                  <IconRefresh size={12} />
-                  {checkingPrices ? 'Checking…' : 'Refresh prices'}
-                </button>
-              )}
             </div>
 
             {exactOffers.length > 0 && (
@@ -252,10 +218,6 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
               </div>
             )}
 
-            {priceError && (
-              <div style={{ fontSize: 12, color: 'var(--ob-danger)', marginBottom: 10 }}>{priceError}</div>
-            )}
-
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {compareLinks.map((link) => {
                 const safeLinkUrl = safeHttpUrl(link.url);
@@ -275,11 +237,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                 );
               })}
             </div>
-            {!canAutoCheck && (
-              <div style={{ marginTop: 10, fontSize: 11.5, color: 'var(--ob-muted)' }}>
-                Each link searches that store for this product.
-              </div>
-            )}
+            <div style={{ marginTop: 10, fontSize: 11.5, color: 'var(--ob-muted)' }}>Each link searches that store for this product.</div>
           </section>
 
           {/* Skincare Actives & Conflicts */}

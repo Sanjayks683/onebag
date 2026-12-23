@@ -26,4 +26,3 @@ We aim to acknowledge reports within **72 hours** and share a fix plan as quickl
 - Strict URL sanitization (`safeHttpUrl()`) on external links and imported backups.
 - No `innerHTML` with untrusted site data inside content scripts or Shadow-DOM toasts.
 - Only whitelisted cart-mutation fields are relayed from `world: "MAIN"` (cookies, headers, and PII are stripped).
-- API keys are stripped from exported JSON backups.

@@ -3,7 +3,6 @@ import {
   DEPARTMENT_META,
   DEPARTMENT_ORDER,
   analyzeSkincareBag,
-  askBagAdvisor,
   buildRoutinePlan,
   computeBudgetTrimPlan,
   convertMinor,
@@ -18,7 +17,6 @@ import {
   type OneBagSettings,
 } from '@onebag/core';
 import { CategoryDonut } from './CategoryDonut.tsx';
-import { IconArrowRight } from './Icons.tsx';
 
 interface InsightsViewProps {
   items: CartItemRecord[];
@@ -38,10 +36,6 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   onSwitchCheaper,
 }) => {
   const [dept, setDept] = useState<DepartmentId | 'all'>(initialDepartment);
-  const [question, setQuestion] = useState('');
-  const [aiReply, setAiReply] = useState<string | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
 
   const active = useMemo(() => items.filter((i) => i.status === 'in_bag' && !i.deletedAt), [items]);
   const displayCurrency = settings.displayCurrency;
@@ -122,24 +116,10 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
       .sort((a, b) => b.amountMinor - a.amountMinor);
   }, [scopedItems, displayCurrency]);
 
-  const runAdvisor = async (prompt: string) => {
-    setAiLoading(true);
-    setAiError(null);
-    setAiReply(null);
-    try {
-      const reply = await askBagAdvisor(prompt, scopedItems, settings);
-      setAiReply(reply);
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Advisor request failed.');
-    } finally {
-      setAiLoading(false);
-    }
-  };
-
   if (active.length === 0) {
     return (
       <div className="ob-panel" style={{ padding: 32, textAlign: 'center', color: 'var(--ob-muted)' }}>
-        Add items to your bag to unlock department spend charts, wardrobe overlap checks, skincare routine planning, and verified savings.
+        Add items to your bag to unlock department spend charts, wardrobe overlap checks, and skincare routine planning.
       </div>
     );
   }
@@ -207,15 +187,14 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
           </div>
         </div>
 
-        <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-success)' } as React.CSSProperties}>
-          <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>Verified savings</div>
-          <div
-            className="ob-tabular"
-            style={{ fontSize: 22, fontWeight: 600, marginTop: 4, color: savingsTotalMinor > 0 ? 'var(--ob-success)' : 'var(--ob-ink)' }}
-          >
-            {formatMoney(savingsTotalMinor, displayCurrency)}
+        {savingsTotalMinor > 0 && (
+          <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-success)' } as React.CSSProperties}>
+            <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>Verified savings</div>
+            <div className="ob-tabular" style={{ fontSize: 22, fontWeight: 600, marginTop: 4, color: 'var(--ob-success)' }}>
+              {formatMoney(savingsTotalMinor, displayCurrency)}
+            </div>
           </div>
-        </div>
+        )}
 
         {(effectiveDept === 'all' || effectiveDept === 'wardrobe') && wardrobeItems.length > 0 && (
           <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-wardrobe)' } as React.CSSProperties}>
@@ -573,61 +552,6 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
         </section>
       )}
 
-      {/* Opt-in Ask My Bag Advisor — shown ONLY when user enables it in Advanced settings */}
-      {settings.aiProvider !== 'off' && (
-        <section className="ob-panel">
-          <h2 className="ob-serif" style={{ margin: '0 0 10px', fontSize: 20, fontWeight: 500 }}>
-            Ask about your bag
-          </h2>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {[
-                'What should I drop first to save money?',
-                'Put together an outfit from my bag',
-                'Am I missing any skincare basic?',
-              ].map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  className="ob-chip"
-                  disabled={aiLoading}
-                  onClick={() => {
-                    setQuestion(prompt);
-                    void runAdvisor(prompt);
-                  }}
-                >
-                  {prompt}
-                </button>
-              ))}
-            </div>
-            <form
-              style={{ display: 'flex', gap: 8 }}
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!question.trim()) return;
-                void runAdvisor(question.trim());
-              }}
-            >
-              <input
-                className="ob-input"
-                placeholder="Ask anything about items in your bag…"
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-              />
-              <button type="submit" className="ob-btn ob-btn-primary" disabled={aiLoading || !question.trim()}>
-                {aiLoading ? 'Thinking…' : 'Ask'}
-                {!aiLoading && <IconArrowRight size={13} className="ob-arrow" />}
-              </button>
-            </form>
-            {aiError && <div style={{ fontSize: 12, color: 'var(--ob-danger)' }}>{aiError}</div>}
-            {aiReply && (
-              <div style={{ padding: 12, borderRadius: 10, background: 'var(--ob-bg)', border: '1px solid var(--ob-border)', fontSize: 13, lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
-                {aiReply}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
     </div>
   );
 };

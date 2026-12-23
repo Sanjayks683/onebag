@@ -2,7 +2,6 @@ import type {
   CartItemRecord,
   CategoryId,
   CurrencyCode,
-  OneBagSettings,
   OverlapGroup,
 } from '../schema.ts';
 import { getItemLineTotalMinor, stableHash } from '../schema.ts';
@@ -382,96 +381,6 @@ export function computeBudgetTrimPlan(
     suggestions,
     projectedTotalMinor: Math.max(0, currentTotal - totalSaved),
   };
-}
-
-/** Opt-in local LM Studio / BYO Gemini or OpenAI chat advisor grounded ONLY in user's bag JSON. */
-export async function askBagAdvisor(
-  prompt: string,
-  items: CartItemRecord[],
-  settings: OneBagSettings,
-): Promise<string> {
-  if (settings.aiProvider === 'off') {
-    throw new Error('Enable Local LM Studio or add an API key in Settings first.');
-  }
-
-  const compactBag = items
-    .filter((i) => i.status === 'in_bag' && !i.deletedAt)
-    .map((i) => ({
-      title: i.title,
-      brand: i.brand,
-      store: i.origin,
-      category: i.category,
-      variant: i.variantLabel,
-      priceMinor: i.priceMinor,
-      currency: i.currency,
-      qty: i.quantity,
-      fabric: i.fabric?.raw ?? null,
-      actives: i.detectedActives,
-    }));
-
-  const systemPrompt =
-    'You are a concise, practical personal shopping assistant. Answer strictly using the JSON bag provided. Keep replies under 120 words, plain English, no fluff.';
-  const userContent = `Bag:\n${JSON.stringify(compactBag)}\n\nQuestion: ${prompt}`;
-
-  if (settings.aiProvider === 'lmstudio') {
-    const base = settings.lmStudioUrl.replace(/\/+$/, '');
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: settings.lmStudioModel || 'qwen/qwen3.5-9b',
-        reasoning_effort: 'none',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-        temperature: 0.3,
-        max_tokens: 300,
-      }),
-    });
-    if (!res.ok) throw new Error(`LM Studio returned ${res.status}. Make sure the server is running.`);
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    return data.choices?.[0]?.message?.content?.trim() || 'No response returned.';
-  }
-
-  if (settings.aiProvider === 'openai') {
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${settings.openaiApiKey.trim()}`,
-      },
-      body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-        temperature: 0.3,
-        max_tokens: 300,
-      }),
-    });
-    if (!res.ok) throw new Error(`OpenAI API returned ${res.status}.`);
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    return data.choices?.[0]?.message?.content?.trim() || 'No response returned.';
-  }
-
-  // Gemini generateContent API
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(settings.geminiApiKey.trim())}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userContent }] }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 300 },
-      }),
-    },
-  );
-  if (!res.ok) throw new Error(`Gemini API returned ${res.status}.`);
-  const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-  return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'No response returned.';
 }
 
 function titleCase(s: string): string {
