@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { IconMinus, IconPlus, IconTrash } from './Icons.tsx';
 
 interface QtyStepperProps {
@@ -9,12 +9,41 @@ interface QtyStepperProps {
 
 /** Apple-Bag-inspired pill stepper: minus smoothly morphs into trash icon at qty 1. */
 export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onChange }) => {
-  const [popKey, setPopKey] = useState(0);
-  const isOne = quantity <= 1;
+  // Count clicks from what the shopper sees, not from what has been saved so far: quick clicks outrun the save
+  const [shown, setShown] = useState(quantity);
+  const latest = useRef(quantity);
+  const waiting = useRef(false);
+  const settle = useRef(0);
+  const saved = useRef(quantity);
+  saved.current = quantity;
+  const isOne = shown <= 1;
+
+  const show = (value: number) => {
+    latest.current = value;
+    setShown(value);
+  };
 
   useEffect(() => {
-    setPopKey((k) => k + 1);
+    if (!waiting.current) show(quantity);
+    else if (quantity === latest.current) waiting.current = false;
   }, [quantity]);
+  useEffect(() => () => window.clearTimeout(settle.current), []);
+
+  const step = (delta: number) => {
+    const next = Math.min(99, latest.current + delta);
+    if (next === latest.current) return;
+    if (next > 0) {
+      waiting.current = true;
+      show(next);
+      window.clearTimeout(settle.current);
+      // If saving went another way, fall back to what is really stored
+      settle.current = window.setTimeout(() => {
+        waiting.current = false;
+        show(saved.current);
+      }, 2500);
+    }
+    onChange(next);
+  };
 
   return (
     <div className="ob-stepper" role="group" aria-label={`Quantity for ${itemTitle}`}>
@@ -23,19 +52,19 @@ export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onC
         className="ob-step-btn"
         data-trash={isOne ? 'true' : 'false'}
         aria-label={isOne ? `Remove ${itemTitle}` : `Decrease quantity for ${itemTitle}`}
-        onClick={() => onChange(quantity - 1)}
+        onClick={() => step(-1)}
       >
         {isOne ? <IconTrash key="trash" size={12.5} /> : <IconMinus key="minus" size={13} />}
       </button>
-      <span key={popKey} className="ob-step-val ob-qty-pop" aria-live="polite">
-        {quantity}
+      <span key={shown} className="ob-step-val ob-qty-pop" aria-live="polite">
+        {shown}
       </span>
       <button
         type="button"
         className="ob-step-btn"
         aria-label={`Increase quantity for ${itemTitle}`}
-        disabled={quantity >= 99}
-        onClick={() => onChange(quantity + 1)}
+        disabled={shown >= 99}
+        onClick={() => step(1)}
       >
         <IconPlus size={13} />
       </button>

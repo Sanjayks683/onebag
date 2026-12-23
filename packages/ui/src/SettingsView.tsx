@@ -58,7 +58,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setBudgetMsg({ text: 'Budget cleared.', ok: true });
       return;
     }
-    const parsed = /^\s*-/.test(budgetDraft) ? null : parsePrice(budgetDraft, settings.displayCurrency);
+    const parsed = parsePrice(budgetDraft, settings.displayCurrency);
     if (!parsed) {
       setBudgetMsg({ text: 'Enter an amount above zero, for example 15000.', ok: false });
       return;

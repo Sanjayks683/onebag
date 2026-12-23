@@ -30,6 +30,8 @@ const CURRENCY_TOKENS: Array<{ source: string; code: string }> = [
 const CURRENCY_MATCHERS = CURRENCY_TOKENS.map(({ source, code }) => ({ re: new RegExp(source, 'i'), code }));
 const ANY_CURRENCY = CURRENCY_TOKENS.map((t) => `(?:${t.source})`).join('|');
 const CURRENCY_BEFORE_RE = new RegExp(`(?:${ANY_CURRENCY})[\\s:]*$`, 'i');
+/** "-₹500" is a discount or a slip of the keyboard, never what something costs. */
+const NEGATIVE_RE = new RegExp(`^[-−]\\s*(?:${ANY_CURRENCY})?\\s*\\d`, 'i');
 const CURRENCY_AFTER_RE = new RegExp(`^\\s*(?:${ANY_CURRENCY})`, 'i');
 
 export const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'KRW', 'VND', 'CLP', 'ISK', 'PYG', 'UGX', 'XAF', 'XOF', 'XPF', 'RWF']);
@@ -107,7 +109,7 @@ export function parsePrice(
   }
 
   const raw = input.trim();
-  if (!raw) return null;
+  if (!raw || NEGATIVE_RE.test(raw)) return null;
 
   const currency = explicitCurrency?.trim()
     ? explicitCurrency.trim().toUpperCase()

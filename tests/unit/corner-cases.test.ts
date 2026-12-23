@@ -74,6 +74,9 @@ describe('prices', () => {
 
   it('does not invent a price from a bare percentage', () => {
     expect(parsePrice('20% off')).toBeNull();
+    expect(parsePrice('-₹500')).toBeNull();
+    expect(parsePrice('-5', 'INR')).toBeNull();
+    expect(parsePrice('₹999-₹1,499')).toMatchObject({ priceMinor: 99900 });
   });
 
   it('infers currency from the real country part of the host only', () => {
@@ -229,6 +232,13 @@ describe('page reading', () => {
   it('does not call a cart empty while it still lists products', () => {
     document.body.innerHTML = `<main class="cart"><p class="hidden-by-css">Your cart is empty</p><div class="cart-item"><a href="/products/tee">Tee</a><input name="updates[]" value="1"></div></main>`;
     expect(isExplicitEmptyCartPage(document, '/cart')).toBe(false);
+  });
+
+  it('reads brand and old price from an Amazon-style page', () => {
+    document.body.innerHTML = `<main><h2 class="brand-story">From the Brand</h2><a id="bylineInfo">Visit the Symbol Store</a><span id="productTitle">Cotton Shirt</span>
+      <span class="a-price"><span class="a-offscreen">₹389.00</span><span aria-hidden="true">₹389</span></span>
+      <span class="a-price a-text-price" data-a-strike="true"><span class="a-offscreen">₹1,999.00</span><span aria-hidden="true">₹1,999</span></span></main>`;
+    expect(extractFromDom(document, 'https://www.amazon.in/dp/B0')).toMatchObject({ brand: 'Symbol', priceMinor: 38900, mrpMinor: 199900 });
   });
 
   it('asks for a small photo only where the host can resize', () => {

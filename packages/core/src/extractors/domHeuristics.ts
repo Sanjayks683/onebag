@@ -246,7 +246,7 @@ export function extractFromDom(
       tag === 'del' ||
       tag === 's' ||
       /strike|mrp|original|compare[-_]?at|was[-_]?price|old[-_]?price/i.test(cls) ||
-      Boolean(node.closest('del, s'));
+      Boolean(node.closest('del, s, [data-a-strike="true"]'));
     const parsed = parsePrice(txt, null, fallbackCurrency);
     if (!parsed) continue;
     if (isStrike) {
@@ -316,20 +316,11 @@ export function extractFromDom(
 
   const { specsText, ingredientsRaw } = card ? { specsText: null, ingredientsRaw: null } : extractSpecsAndInci(doc);
 
-  const rawBrand = scope.querySelector('[class*="brand" i], [itemprop="brand"]')?.textContent?.trim() ?? null;
-  const cleanBrand = rawBrand
-    ? rawBrand
-        .replace(/\s+/g, ' ')
-        .replace(/^(?:brand\s*:?\s+|visit\s+the\s+)/i, '')
-        .replace(/\s+store$/i, '')
-        .trim() || null
-    : null;
-
   return {
     origin,
     productUrl,
     title,
-    brand: cleanBrand,
+    brand: extractBrand(scope),
     imageUrl: bestImg,
     variantLabel: extractSelectedVariant(scope),
     priceMinor,
@@ -343,10 +334,26 @@ export function extractFromDom(
   };
 }
 
+/** Brand name shown with the product, skipping section headings such as "From the Brand". */
+function extractBrand(scope: Document | Element): string | null {
+  for (const el of Array.from(scope.querySelectorAll('[itemprop="brand"], #bylineInfo, [class*="brand" i]')).slice(0, 12)) {
+    if (el.closest('header, nav, footer')) continue;
+    const text = (el.getAttribute('content') || el.textContent || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^(?:brand\s*:?\s+|visit\s+the\s+)/i, '')
+      .replace(/\s+store$/i, '')
+      .trim();
+    if (!text || text.length > 40 || /^(?:from|about|more|shop|explore|see|view|our|all)\b/i.test(text) || /^brands?$/i.test(text)) continue;
+    return text;
+  }
+  return null;
+}
+
 const OUTSIDE_PRODUCT_SEL =
   'header, nav, footer, [class*="recommend" i], [class*="upsell" i], [class*="related" i], [class*="recently" i], [class*="mini-cart" i], [class*="cart-drawer" i]';
 const STRUCK_PRICE_SEL =
-  'del, s, strike, [class*="strike" i], [class*="compare" i], [class*="original" i], [class*="was-price" i], [class*="old-price" i], [class*="mrp" i]';
+  'del, s, strike, [data-a-strike="true"], [class*="strike" i], [class*="compare" i], [class*="original" i], [class*="was-price" i], [class*="old-price" i], [class*="mrp" i]';
 const SR_ONLY_SEL = '.sr-only, .visually-hidden, .screen-reader-text';
 
 /**

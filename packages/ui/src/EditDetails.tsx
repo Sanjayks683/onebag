@@ -39,7 +39,7 @@ export const EditDetails: React.FC<EditDetailsProps> = ({ item, onSave }) => {
     const patch: ItemDetailsPatch = { note, category };
     if (!manySizes && price.trim() !== asInput(item)) {
       const parsed = parsePrice(price, item.currency);
-      if (!parsed || /^\s*-/.test(price)) {
+      if (!parsed) {
         setMessage({ text: 'Enter a price above zero, for example 1499.', ok: false });
         return;
       }
