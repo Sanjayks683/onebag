@@ -27,6 +27,7 @@ import {
   isCartPagePath,
   isExplicitEmptyCartPage,
   isRefusal,
+  isSizeLabel,
   isThankYouPath,
   mergeCandidates,
   orderKeyFromUrl,
@@ -155,16 +156,37 @@ function runClassification(): void {
   });
 
   detectedPlatform = result.platform;
-  siteActive = result.tier !== 'silent';
+  siteActive = result.tier !== 'silent' || knownStore();
+  if (siteActive) rememberStore();
+}
+
+/** A cart page alone says little about what a store sells; the product page before it did. */
+const STORE_KEY = 'onebag-store';
+function knownStore(): boolean {
+  try {
+    return sessionStorage.getItem(STORE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function rememberStore(): void {
+  try {
+    sessionStorage.setItem(STORE_KEY, '1');
+  } catch {
+    // Storage is blocked on this site: every page is judged by itself
+  }
 }
 
 /** The product an Add button belongs to: its card on a listing page, otherwise the page itself. */
-function readAddedProduct(button: Element): { candidate: ExtractedProductCandidate; orgName: string | null; orgLogo: string | null } | null {
+function readAddedProduct(
+  button: Element,
+): { candidate: ExtractedProductCandidate; orgName: string | null; orgLogo: string | null; fromCard: boolean } | null {
   const { jsonLd, dom, candidates } = readPage(button);
-  const candidate = dom.productUrl !== window.location.href ? dom : mergeCandidates(candidates);
+  const fromCard = dom.productUrl !== window.location.href;
+  const candidate = fromCard ? dom : mergeCandidates(candidates);
   // Only the page knows how many the shopper chose
   if (candidate) candidate.quantity = dom.quantity;
-  return candidate ? { candidate, orgName: jsonLd.orgName, orgLogo: jsonLd.orgLogo } : null;
+  return candidate ? { candidate, orgName: jsonLd.orgName, orgLogo: jsonLd.orgLogo, fromCard } : null;
 }
 
 /** When the store was asked something, and when it answered: answers can overtake each other. */
@@ -422,6 +444,9 @@ let bagRows: CartRow[] = [];
 let bagRowsPath = '';
 /** The store's counter before the change. */
 let bagBadge = 0;
+let removePressedAt = 0;
+/** Since when the bag shows no rows at all. */
+let noRowsSince = 0;
 let actedAt = 0;
 let lastDifference = '';
 let sentRowsFor = '';
@@ -523,6 +548,7 @@ function lookAtRows(): void {
   const rows = readCartRows(document, window.location.href);
   const look = JSON.stringify(rows.map((r) => [r.title, r.variantLabel, r.quantity]));
   const steady = look === lastLook;
+  if (rows.length > 0) noRowsSince = 0;
   lastLook = look;
   const settle = () => {
     lastDifference = '';
@@ -546,10 +572,17 @@ function lookAtRows(): void {
     lastDifference = difference;
     return;
   }
+  // A row nobody has seen before while an old one seems gone: usually a question in front of it ("Remove … from bag?")
+  const inTheWay = removed.length > 0 && rows.some((r) => !bagRows.some((b) => b.title === r.title));
+  if (inTheWay && removed.some((r) => plain(document.body.innerText).includes(plain(r.title)))) return;
   if (removed.length === bagRows.length) {
     if (rows.length === 0) {
-      // Closed, or really empty?
-      if (!bagLooksEmpty()) return;
+      // Closed, or really empty? Not every store says so: the last item gone for good after "Remove" is just as clear
+      const now = Date.now();
+      noRowsSince ||= now;
+      const lastOneRemoved =
+        bagRows.length === 1 && now - noRowsSince > 2500 && removePressedAt > now - ROWS_WAIT_MS && isCartPagePath(pathname) && bagRowsPath === pathname;
+      if (!bagLooksEmpty() && !lastOneRemoved) return;
       bagRows = [];
       lastDifference = '';
       sendRemoval({ removeAll: true });
@@ -558,13 +591,20 @@ function lookAtRows(): void {
     // Something else altogether is on screen now
     if (!isCartPagePath(pathname) || bagRowsPath !== pathname) return settle();
   }
-  for (const row of removed) sendRemoval({ title: row.title, productUrl: row.productUrl, variantLabel: row.variantLabel, text: row.text });
+  const targetOf = (row: CartRow) => ({
+    title: row.title,
+    productUrl: row.productUrl,
+    variantLabel: row.variantLabel,
+    text: row.text,
+    onlyRow: bagRows.filter((r) => r.title === row.title).length === 1,
+  });
+  for (const row of removed) sendRemoval(targetOf(row));
   for (const row of changed) {
     chrome.runtime.sendMessage(
       {
         type: 'ONEBAG_UPDATE_CART_QTY',
         origin: window.location.origin,
-        target: { title: row.title, productUrl: row.productUrl, variantLabel: row.variantLabel, text: row.text },
+        target: targetOf(row),
         quantity: row.quantity,
       },
       handleSyncResponse,
@@ -575,8 +615,9 @@ function lookAtRows(): void {
 }
 
 /** The shopper used something in the bag: a button, a quantity field, a "Remove?" question. */
-function noteCartAction(certain: boolean): void {
+function noteCartAction(certain: boolean, removing = false): void {
   const now = Date.now();
+  if (removing) removePressedAt = now;
   if (canAskStore(detectedPlatform)) {
     rememberRows(readCartRows(document, window.location.href));
     askSoon(certain ? [800, 2500, 6000] : [900], { removing: true });
@@ -599,6 +640,18 @@ function noteCartAction(certain: boolean): void {
 }
 
 const pageStartedAt = Date.now();
+/** The size last pressed on this product: many stores mark the choice with nothing but a colour. */
+let pickedOption: { path: string; label: string } | null = null;
+
+function withPickedOption(candidate: ExtractedProductCandidate): ExtractedProductCandidate {
+  if (pickedOption?.path !== window.location.pathname) return candidate;
+  const { label } = pickedOption;
+  const parts = (candidate.variantLabel ?? '').split(/[/·,|]/).map((s) => s.replace(/^\s*size\s+/i, '').trim());
+  // The page already says which size it is, whether that is this one or a later choice
+  if (parts.some((part) => part && (part.toLowerCase() === label.toLowerCase() || isSizeLabel(part)))) return candidate;
+  return { ...candidate, variantLabel: [candidate.variantLabel, label].filter(Boolean).join(' · ') };
+}
+
 let openedCartFor = '';
 
 /** On the cart page: make OneBag match it, whatever happened before. */
@@ -693,7 +746,7 @@ function onCartRequest(net: CartRequestMessage | null | undefined): void {
   const adding = !reading && isAddRequest(net.url, net.method, net.operation);
   if (net.status >= 400 || isRefusal(net.responseJson)) {
     // Sold out, or a size still to choose: don't take silence for success
-    if (adding) for (const add of waitingAdds) add.assume = false;
+    if (!reading) for (const add of waitingAdds) add.assume = false;
     return;
   }
 
@@ -792,13 +845,16 @@ document.addEventListener(
     if (!add) {
       // "Add" first asks for a size on many stores; the choice is what adds it
       const option = readOptionLabel(target);
+      if (option) pickedOption = { path: window.location.pathname, label: option };
       const last = waitingAdds[waitingAdds.length - 1];
       if (option && last) {
         last.candidate = { ...last.candidate, variantLabel: option };
         last.at = Date.now();
         if (canAskStore(detectedPlatform)) askSoon([1200, 3000, 7000], { removing: false, details: last.candidate });
       }
-      if (cartAction || isInBag(target)) noteCartAction(Boolean(cartAction) || /^[-+−–]$/.test(target.textContent?.trim() ?? ''));
+      if (cartAction || isInBag(target)) {
+        noteCartAction(Boolean(cartAction) || /^[-+−–]$/.test(target.textContent?.trim() ?? ''), cartAction?.action === 'remove');
+      }
       if (cartAction && bagRows.length === 0 && !canAskStore(detectedPlatform)) watchUnreadableRow(cartAction);
       return;
     }
@@ -821,7 +877,8 @@ function noteAddClick(button: Element, sure: boolean): void {
   const jsonLd = extractFromJsonLd(document, window.location.href);
   if (!passesProximityGuard(button, sure && jsonLd.hasProductSchema)) return;
   const product = readAddedProduct(button);
-  if (!product?.candidate.title && !product?.candidate.priceMinor) return;
+  if (!product || (!product.candidate.title && !product.candidate.priceMinor)) return;
+  if (!product.fromCard) product.candidate = withPickedOption(product.candidate);
 
   const badge = readCartBadgeCount(document);
   const add: WaitingAdd = {

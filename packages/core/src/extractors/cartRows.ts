@@ -24,9 +24,10 @@ export interface CartRow {
 
 const QTY_WORD = '(?:qty|quantity|quantité|quantità|cantidad|quantidade|anzahl|menge|aantal|antal|ilość|adet|jumlah|数量|數量|수량)';
 const QTY_NAME_RE = new RegExp(`${QTY_WORD}|^updates\\b`, 'i');
-const QTY_TEXT_RE = new RegExp(`${QTY_WORD}\\s*[:.\\-]?\\s*(\\d{1,2})(?!\\d)`, 'i');
+const QTY_TEXT_RE = new RegExp(`${QTY_WORD}\\s*[:.,\\-]?\\s*(\\d{1,2})(?!\\d)`, 'i');
 const QTY_ONLY_RE = new RegExp(`^${QTY_WORD}\\s*[:.\\-]?\\s*\\d{1,2}$`, 'i');
 const MINUS_RE = /\b(?:decrease|decrement|minus|reduce|less|subtract)\b|(?:^|[-_])(?:minus|decrease|decrement)(?:[-_]|$)/i;
+const PLUS_RE = /\b(?:increase|increment|plus)\b|(?:^|[-_])(?:plus|increase|increment)(?:[-_]|$)/i;
 const SAVED_ROW_RE = /\bmove\s+(?:back\s+)?to\s+(?:my\s+)?(?:bag|cart|basket)\b|\badd\s+to\s+(?:bag|cart|basket)\b/i;
 const SUMMARY_RE = /\b(?:sub\s?total|order\s+(?:summary|total)|grand\s+total|proceed\s+to\s+checkout)\b/i;
 const ACTION_TEXT_RE =
@@ -36,7 +37,9 @@ const BARE_SIZE_RE = /^(?:x{0,3}s|m|x{0,4}l|\d{1,2}xl|free\s?size|one\s?size|(?:
 const ASIDE_SEL =
   '[class*="recommend" i], [class*="upsell" i], [class*="related" i], [class*="recently" i], [class*="wishlist" i], [class*="saved" i], [id*="saved" i], [class*="cross-sell" i]';
 
-const TITLE_SEL = '[class*="title" i], [class*="name" i], [data-testid*="title" i], [data-testid*="name" i], h2, h3, h4, h5';
+const TITLE_SEL =
+  '[class*="title" i], [class*="name" i], [data-testid*="title" i], [data-testid*="name" i], [data-test-id*="title" i], [data-test-id*="name" i], [data-test*="title" i], [data-test*="name" i], h2, h3, h4, h5';
+const NOT_A_NAME_RE = /(?:\.\.\.|…)$|^(?:ships?|deliver\w*|arriv\w*|only\s+\d|sold\s+by|by\s|save\s|mrp|you\s+save)/i;
 
 const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
 
@@ -57,11 +60,15 @@ function isShown(el: Element): boolean {
 }
 
 const namesOf = (el: Element): string =>
-  [el.getAttribute('aria-label'), el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('data-testid'), el.id, typeof el.className === 'string' ? el.className : '']
+  [...['aria-label', 'name', 'title', 'data-testid', 'data-test-id', 'data-test', 'data-qa', 'data-cy'].map((a) => el.getAttribute(a)), el.id, typeof el.className === 'string' ? el.className : '']
     .filter(Boolean)
     .join(' ');
 
-type MarkerKind = 'field' | 'minus' | 'remove';
+type MarkerKind = 'field' | 'minus' | 'plus' | 'remove';
+interface Marker {
+  el: Element;
+  kind: MarkerKind;
+}
 
 function markerKind(el: Element): MarkerKind | null {
   const tag = el.tagName.toLowerCase();
@@ -82,13 +89,15 @@ function markerKind(el: Element): MarkerKind | null {
     if (type === 'hidden' || type === 'checkbox' || type === 'radio') return null;
   }
   if (isRemoveControl(el)) return 'remove';
-  if (/^[-−–]$/.test(clean(el.textContent)) || (MINUS_RE.test(namesOf(el)) && clean(el.textContent).length <= 24)) return 'minus';
+  const text = clean(el.textContent);
+  if (/^[-−–]$/.test(text) || (MINUS_RE.test(namesOf(el)) && text.length <= 24)) return 'minus';
+  if (/^[+＋]$/.test(text) || (PLUS_RE.test(namesOf(el)) && text.length <= 24)) return 'plus';
   return null;
 }
 
-/** Number shown next to a − button. */
-function stepperNumber(minus: Element, row: Element): number | null {
-  let cur: Element | null = minus.parentElement;
+/** Number shown between the − and + buttons. */
+function stepperNumber(button: Element, row: Element): number | null {
+  let cur: Element | null = button.parentElement;
   for (let i = 0; i < 4 && cur && row.contains(cur); i += 1, cur = cur.parentElement) {
     for (const leaf of Array.from(cur.querySelectorAll('*'))) {
       if (leaf.childElementCount === 0 && !leaf.closest('option') && /^\d{1,2}$/.test(clean(leaf.textContent))) return Number(clean(leaf.textContent));
@@ -106,7 +115,7 @@ function waitsForUpdate(field: HTMLInputElement): boolean {
   );
 }
 
-function readQuantity(row: Element, markers: Array<{ el: Element; kind: MarkerKind }>): number | null {
+function readQuantity(row: Element, markers: Marker[]): number | null {
   const toCount = (raw: string | null | undefined): number | null => (/^\d{1,3}$/.test(clean(raw)) ? Number(clean(raw)) : null);
   const inside = markers.filter((m) => row.contains(m.el));
   const field = inside.find((m) => m.kind === 'field')?.el;
@@ -119,10 +128,10 @@ function readQuantity(row: Element, markers: Array<{ el: Element; kind: MarkerKi
     const input = field as HTMLInputElement;
     return toCount(waitsForUpdate(input) ? input.defaultValue : input.value);
   }
-  const minus = inside.find((m) => m.kind === 'minus')?.el;
+  const step = inside.find((m) => m.kind === 'minus' || m.kind === 'plus')?.el;
   const holder = row.matches('[data-quantity], [data-qty]') ? row : row.querySelector('[data-quantity], [data-qty]');
   return (
-    (minus ? stepperNumber(minus, row) : null) ??
+    (step ? stepperNumber(step, row) : null) ??
     toCount(holder?.getAttribute('data-quantity') ?? holder?.getAttribute('data-qty')) ??
     toCount(spacedText(row).match(QTY_TEXT_RE)?.[1]) ??
     toCount(spacedText(row).match(/(?:^|\s)[x×]\s?(\d{1,2})(?!\S)/i)?.[1])
@@ -136,6 +145,17 @@ function productLinks(row: Element): HTMLAnchorElement[] {
   });
 }
 
+/** A link around a whole card holds the brand, the name and a delivery note: the longest proper part is the name. */
+function nameWithin(el: Element, usable: (raw: string | null | undefined) => string | null): string | null {
+  const ownText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && clean(n.textContent));
+  if (ownText || el.childElementCount < 2) return el.textContent;
+  const parts = Array.from(el.querySelectorAll('*'))
+    .filter((e) => e.childElementCount === 0)
+    .flatMap((e) => usable(e.textContent) ?? [])
+    .filter((t) => !NOT_A_NAME_RE.test(t) && !SIZE_LABEL_RE.test(t));
+  return parts.length > 0 ? parts.reduce((a, b) => (b.length > a.length ? b : a)) : el.textContent;
+}
+
 function readTitle(row: Element): string | null {
   const usable = (raw: string | null | undefined) => {
     const text = clean(raw);
@@ -147,11 +167,11 @@ function readTitle(row: Element): string | null {
     // A cell called "product-name" often holds the size as well: the link or innermost name is the name itself
     if (named.some((inner) => inner !== el && el.contains(inner) && usable(inner.textContent))) continue;
     const link = links.find((a) => el.contains(a) && usable(a.textContent));
-    const text = usable((link ?? el).textContent);
+    const text = usable(nameWithin(link ?? el, usable));
     if (text && !SIZE_LABEL_RE.test(text)) return text;
   }
   for (const a of links) {
-    const text = usable(a.textContent);
+    const text = usable(nameWithin(a, usable));
     if (text) return text;
   }
   for (const img of Array.from(row.querySelectorAll('img[alt]'))) {
@@ -173,17 +193,20 @@ function readVariant(row: Element, title: string): string | null {
   }
   if (found.length === 0) {
     for (const el of Array.from(row.querySelectorAll('*'))) {
-      if (el.closest('select, option, button, script, style, svg') || isRowNoise(el)) continue;
-      const text = clean(el.textContent);
-      if (!text || text.length > 60) continue;
+      if (el.closest('select, option, script, style, svg') || isRowNoise(el) || (el.textContent ?? '').length > 60) continue;
+      const text = spacedText(el);
       const labelled = text.match(SIZE_LABEL_RE);
       if (labelled && !/guide|chart/i.test(text)) push(labelled[1]);
-      else if (el.childElementCount === 0 && BARE_SIZE_RE.test(text)) push(text);
+      else if (el.childElementCount === 0 && !el.closest('button') && BARE_SIZE_RE.test(text)) push(text);
     }
   }
   if (found.length === 0) {
     const el = row.querySelector('[class*="variant" i], [class*="variation" i], [class*="option" i]');
     if (el && !el.querySelector('button, input, select, a')) push(el.textContent);
+  }
+  if (found.length === 0) {
+    const href = productLinks(row)[0]?.getAttribute('href') ?? '';
+    for (const [key, value] of new URLSearchParams(href.split('?')[1] ?? '')) if (/^(?:colou?r|size|shade)$/i.test(key)) push(value);
   }
   // An outer "Size: M Colour: Red" repeats what its parts already said
   const parts = found.filter((f) => !found.some((g) => g !== f && f.toLowerCase().includes(g.toLowerCase()) && f.length > g.length + 3));
@@ -229,15 +252,25 @@ export function readCartRows(doc: Document, pageUrl: string): CartRow[] {
   const rows: CartRow[] = [];
   for (const area of findCartAreas(doc, page.pathname)) {
     const markers = Array.from(
-      area.querySelectorAll('button, a, input, select, div, span, p, [role="button"], [class*="remove" i], [class*="delete" i], [class*="trash" i], [class*="minus" i], [class*="decre" i]'),
+      area.querySelectorAll('button, a, input, select, div, span, p, [role="button"], [class*="remove" i], [class*="delete" i], [class*="trash" i], [class*="minus" i], [class*="decre" i], [class*="plus" i], [class*="incre" i]'),
     ).flatMap((el) => {
       if (/^(?:DIV|SPAN|P)$/.test(el.tagName) && (el.textContent ?? '').length > 60) return [];
       const kind = markerKind(el);
-      return kind && isShown(el) && !el.closest(`footer, nav, ${ASIDE_SEL}`) ? [{ el, kind }] : [];
+      if (!kind || !isShown(el) || el.closest(`footer, nav, ${ASIDE_SEL}`)) return [];
+      // "Remove this from your bag?" is a question about a row, not a row
+      const question = el.closest('[role="dialog"], [role="alertdialog"], dialog');
+      return question && question !== area && area.contains(question) ? [] : [{ el, kind }];
     });
     // An icon inside its own button is one control, not two
     const single = markers.filter((m) => !markers.some((o) => o !== m && o.kind === m.kind && o.el.contains(m.el)));
-    const crowded = (el: Element) => (['field', 'minus', 'remove'] as const).some((k) => single.filter((m) => m.kind === k && el.contains(m.el)).length > 1);
+    const crowded = (el: Element) => {
+      const count = (kind: MarkerKind) => single.filter((m) => m.kind === kind && el.contains(m.el)).length;
+      if (count('field') > 1 || count('minus') > 1 || count('plus') > 1) return true;
+      if (count('remove') <= 1) return false;
+      // At quantity 1 many stores turn "−" into a second bin: still one row, as long as it is about one product
+      const steps = count('field') + count('minus') + count('plus');
+      return steps === 0 || new Set(productLinks(el).map((a) => a.pathname)).size > 1;
+    };
 
     const found: Element[] = [];
     for (const { el } of single) {
@@ -325,6 +358,7 @@ export function cartRowsToLines(rows: CartRow[], origin: string): ExtractedProdu
             imageUrl: r.imageUrl,
             quantity: r.quantity,
             quantityIsTotal: true,
+            rowText: r.text,
             source: 'dom' as const,
             confidence: 0.6,
           },

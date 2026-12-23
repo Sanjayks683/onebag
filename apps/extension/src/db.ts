@@ -773,6 +773,35 @@ interface CartTarget {
   variantLabel?: string | null;
   /** Everything written in the store's cart row, for rows that don't label the size. */
   text?: string | null;
+  /** The store's cart has this product in one size only. */
+  onlyRow?: boolean;
+}
+
+/** The row on the store's page spells out this item's whole name, among other things. */
+function isWrittenIn(item: CartItemRecord, text: string | null | undefined): boolean {
+  const name = baseTitleOf(item);
+  if (!text || name.length < 8) return false;
+  const words = (t: string) => ` ${norm(t).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+  return words(text).includes(words(name));
+}
+
+/**
+ * The item and line a store-cart change is about. An exact name or link decides; only when no item has that, a single
+ * item whose name is written in the row will do, so "Classic Hoodie" is never taken for "Classic Hoodie Zip".
+ */
+function findTarget(items: CartItemRecord[], target: CartTarget): { item: CartItemRecord; idx: number } | null {
+  for (const item of items) {
+    const idx = findTargetLine(item, target);
+    if (idx !== null) return { item, idx };
+  }
+  const item = onlyOne(longestNames(items.filter((i) => isWrittenIn(i, target.text))));
+  const idx = item ? findTargetLine(item, { ...target, title: item.title, productUrl: null, sku: null }) : null;
+  return item && idx !== null ? { item, idx } : null;
+}
+
+function longestNames(items: CartItemRecord[]): CartItemRecord[] {
+  const longest = Math.max(0, ...items.map((i) => baseTitleOf(i).length));
+  return items.filter((i) => baseTitleOf(i).length === longest);
 }
 
 /** Index of the size/variant line a store-cart change refers to, or null when it isn't this item (or is ambiguous). */
@@ -803,7 +832,10 @@ function findTargetLine(item: CartItemRecord, target: CartTarget): number | null
     if (byLabel >= 0) return byLabel;
     // A different size than the one in the bag: leave the bag alone
     const only = lines.length === 1 ? lines[0]! : null;
-    return only && (only.label === STANDARD || variantLabelsOverlap(only.label, target.variantLabel)) ? 0 : null;
+    if (!only) return null;
+    const sameChoice = only.label === STANDARD || variantLabelsOverlap(only.label, target.variantLabel);
+    // One size there and one size here, known to be from that cart: the two just call it differently
+    return sameChoice || (target.onlyRow && wasInStoreCart(item, only)) ? 0 : null;
   }
   if (lines.length === 1) return 0;
   // Never guess which size was meant when several are on the card, unless the row names exactly one of them
@@ -892,8 +924,12 @@ export async function reconcileStoreCartSnapshot(
     let removedItems = 0;
     let updatedQty = 0;
     const used = new Set<number>();
-    const isProduct = (item: CartItemRecord, s: CartEntry) =>
+    const isSame = (item: CartItemRecord, s: CartEntry) =>
       s.groupKey === groupKeyOf(item) || sameTitle(s.baseTitle, baseTitleOf(item), item.brand) || sharesProductNumber(item.productUrl, s.source.productUrl);
+    const writtenIn = new Map(
+      snapEntries.map((s) => [s, s.source.rowText && !active.some((i) => isSame(i, s)) ? onlyOne(longestNames(active.filter((i) => isWrittenIn(i, s.source.rowText)))) : undefined]),
+    );
+    const isProduct = (item: CartItemRecord, s: CartEntry) => isSame(item, s) || writtenIn.get(s) === item;
     /** Bag lines the cart didn't mention, or not in a way that could be told apart. */
     const unmatched: CartItemRecord[] = [];
 
@@ -1071,9 +1107,9 @@ export async function removeFromStoreCart(
   if (target.removeAll) return reconcileStoreCartSnapshot(origin, [], 0);
 
   const result = await db.transaction('rw', db.items, db.logs, async (): Promise<SyncChangeResult> => {
-    for (const item of await activeStoreItems(origin)) {
-      const idx = findTargetLine(item, target);
-      if (idx === null) continue;
+    const found = findTarget(await activeStoreItems(origin), target);
+    if (found) {
+      const { item, idx } = found;
       const restoreRecords = [structuredClone(item)];
       const now = Date.now();
       const lines = linesOf(item);
@@ -1115,9 +1151,9 @@ export async function updateStoreCartItemQty(
   const clamped = Math.min(99, Math.max(1, Math.round(quantity)));
 
   const result = await db.transaction('rw', db.items, async (): Promise<SyncChangeResult> => {
-    for (const item of await activeStoreItems(origin)) {
-      const idx = findTargetLine(item, target);
-      if (idx === null) continue;
+    const found = findTarget(await activeStoreItems(origin), target);
+    if (found) {
+      const { item, idx } = found;
       const lines = linesOf(item);
       const state = cartState(origin);
       const key = lineKey(groupKeyOf(item), lines[idx]!.label);

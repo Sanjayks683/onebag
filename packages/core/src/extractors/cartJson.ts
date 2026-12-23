@@ -60,7 +60,7 @@ function readQuantity(o: Obj): number | null {
 function readText(o: Obj, keys: string[]): string | null {
   for (const key of keys) {
     const v = o[key];
-    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (typeof v === 'string' && v.trim()) return v.replace(/\s+/g, ' ').trim();
     if (typeof v === 'number' && Number.isFinite(v)) return String(v);
   }
   return null;
@@ -136,10 +136,10 @@ function readVariant(line: Obj, parts: Obj[]): string | null {
   const title = variant && readText(variant, ['title', 'name']);
   if (title) return /^default title$/i.test(title) ? null : title;
   const found: string[] = [];
-  for (const keys of [['color', 'colour', 'colorName', 'shade'], ['size', 'selectedSize', 'sizeName', 'sizeLabel']]) {
+  for (const keys of [['color', 'colour', 'colorName', 'shade'], ['size', 'selectedSize', 'sizeName', 'sizeLabel', 'selectedVariant']]) {
     for (const part of parts) {
       const raw = keys.map((k) => part[k]).find((v) => v !== undefined && v !== null && v !== '');
-      const text = isObj(raw) ? readText(raw, ['name', 'label', 'value', 'displayName']) : typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : null;
+      const text = isObj(raw) ? readText(raw, ['label', 'name', 'value', 'displayName', 'size']) : typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : null;
       if (text && text.length <= 40) {
         found.push(text);
         break;
@@ -154,7 +154,8 @@ function readTitle(parts: Obj[]): string | null {
   // The product's own name wins over the line's or the variant's ("M", "Linen Shirt - M")
   const product = parts.find((p) => parts.some((q) => q.product === p));
   for (const part of product ? [product, ...parts] : parts) {
-    const title = readText(part, TITLE_KEYS);
+    // Some stores put the name itself under "product"
+    const title = readText(part, TITLE_KEYS) ?? (typeof part.product === 'string' ? part.product.trim() : null);
     if (title && title.length >= 2 && !/^\d+$/.test(title)) return title;
   }
   return null;
@@ -229,7 +230,9 @@ export function findCartInJson(json: unknown, ctx: CartContext): JsonCart | null
 
   const lines = best.lines.filter((l) => l.quantity !== 0);
   const units = lines.reduce((s, l) => s + (l.quantity ?? 1), 0);
-  const totals = best.owners.flatMap((o) =>
+  // The total stands next to the list, or in a little summary of its own: {cart_count: {total_count: 2}}
+  const summaries = best.owners.flatMap((o) => Object.entries(o).flatMap(([k, v]) => (isObj(v) && /count|summary|total/i.test(k) && !NOT_CART_KEY_RE.test(k) ? [v] : [])));
+  const totals = [...best.owners, ...summaries].flatMap((o) =>
     Object.entries(o).flatMap(([k, v]) => {
       const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,3}$/.test(v) ? Number(v) : Number.NaN;
       return TOTAL_KEY_RE.test(k) && Number.isInteger(n) && n >= 0 && n < 1000 ? [n] : [];

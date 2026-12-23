@@ -63,8 +63,13 @@ export function graphqlOperation(body: string): string | null {
   return [kind, name, ...inline, field].filter(Boolean).join(' ');
 }
 
-/** Shopify's headless kit sends every cart change to one address and says in a form field which one it is. */
+/**
+ * Some shops send every cart change to one address and say inside which one it is: Shopify's headless kit in a form
+ * field, WooCommerce's cart blocks as the paths of a batch.
+ */
 export function formOperation(body: string): string | null {
+  const paths = /"requests"\s*:/.test(body) ? Array.from(body.matchAll(/"path"\s*:\s*"([^"]{1,200})"/g), (m) => m[1]!.split('/').pop()) : [];
+  if (paths.length > 0) return `mutation cart ${paths.slice(0, 5).join(' ')}`;
   const field = body.match(/(?:^|&)cartFormInput=([^&]{1,4000})/)?.[1];
   if (!field) return null;
   try {
@@ -106,5 +111,6 @@ export function isAddRequest(url: string, method: string, operation?: string | n
   const words = wordsOf(operation || url.replace(/^[a-z]+:\/\/[^/]+/i, '').split('?')[0]!.concat(' ', url.match(/wc-ajax=\w+|add-to-cart=/i)?.[0] ?? ''));
   if (words.some((w) => /^(?:remove|delete|update|change|clear|empty|edit|set|decrease|removefrom\w+|removeitem|updateitem|updatecart)$/.test(w))) return false;
   if (words.some((w) => /^(?:add|addto\w+|additem)$/.test(w))) return true;
-  return !operation && /^POST$/i.test(method);
+  // Without a verb, posting to the list itself adds to it: "/api/bag/items", not "/api/cart/pincode"
+  return !operation && /^POST$/i.test(method) && /^(?:carts?|bag|baskets?|items?|lines?|entries|products?|current|default|mine)$/.test(words.filter((w) => !/^\d+$|^js(?:on)?$/.test(w)).pop() ?? '');
 }

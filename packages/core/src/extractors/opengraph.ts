@@ -2,6 +2,7 @@ import { decodeHtmlEntities, type ExtractedProductCandidate } from '../schema.ts
 import { hasCurrencyToken, inferCurrencyFromOrigin, parsePrice } from './price.ts';
 import { resolveUrl } from './logo.ts';
 import { safeOrigin } from './jsonld.ts';
+import { plainProductTitle } from './domHeuristics.ts';
 
 function readMeta(doc: Document, selectors: string[]): string | null {
   for (const sel of selectors) {
@@ -29,7 +30,8 @@ export function extractFromOpenGraph(doc: Document, pageUrl: string): ExtractedP
     'meta[property="og:price:currency"]',
   ]);
 
-  const title = readMeta(doc, ['meta[property="og:title"]', 'meta[name="twitter:title"]']);
+  const rawTitle = readMeta(doc, ['meta[property="og:title"]', 'meta[name="twitter:title"]']);
+  const title = rawTitle && plainProductTitle(rawTitle, doc.querySelector('h1')?.textContent);
   const imageRaw = readMeta(doc, ['meta[property="og:image:secure_url"]', 'meta[property="og:image"]', 'meta[name="twitter:image"]']);
   const brand = readMeta(doc, ['meta[property="product:brand"]', 'meta[property="og:brand"]']);
   const description = readMeta(doc, ['meta[property="og:description"]', 'meta[name="description"]']);

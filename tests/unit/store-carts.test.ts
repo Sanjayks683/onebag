@@ -8,6 +8,7 @@ import {
   extractSelectedVariant,
   findAddButton,
   findCartInJson,
+  formOperation,
   graphqlOperation,
   hasOpenChoice,
   isAddRequest,
@@ -16,6 +17,7 @@ import {
   isRefusal,
   parseCartSyncEvent,
   parseNetworkCartEvent,
+  plainProductTitle,
   readCartBadgeCount,
   readCartRows,
   readNotices,
@@ -23,6 +25,7 @@ import {
   readOptionLabel,
   saysAdded,
   saysCartIsEmpty,
+  scoreLifestyleStore,
   type CartItemRecord,
   type ExtractedProductCandidate,
   type NetworkCartEvent,
@@ -92,9 +95,20 @@ describe('recognising cart requests', () => {
     expect(body('mutation AddToBag { a }')).not.toContain('secret');
   });
 
+  it('looks inside requests that share one address', () => {
+    const batch = formOperation(JSON.stringify({ requests: [{ path: '/wc/store/v1/cart/add-item', body: { id: 1 } }] }));
+    expect(isAddRequest('/wp-json/wc/store/v1/batch', 'POST', batch)).toBe(true);
+    const form = (action: string) => formOperation(`cartFormInput=${encodeURIComponent(JSON.stringify({ action, inputs: { secret: 1 } }))}&x=1`);
+    expect([form('LinesAdd'), form('LinesRemove')].map((op) => isAddRequest('/cart.data', 'POST', op))).toEqual([true, false]);
+    expect(form('LinesAdd')).not.toContain('secret');
+    expect(formOperation('id=1&quantity=2')).toBeNull();
+  });
+
   it('tells adding from changing', () => {
     expect(isAddRequest('/api/bag/items', 'POST')).toBe(true);
     expect(isAddRequest('/cart/add', 'POST')).toBe(true);
+    expect(isAddRequest('/api/v3/cart?platform=web', 'POST')).toBe(true);
+    expect(isAddRequest('/api/cart/updatecartpincode?version=V10', 'POST')).toBe(false);
     expect(isAddRequest('/graphql', 'POST', 'mutation addToCart')).toBe(true);
     expect(isAddRequest('/graphql', 'POST', 'mutation updateCartEntry')).toBe(false);
     expect(isAddRequest('/api/bag/items/3', 'PATCH')).toBe(false);
@@ -140,6 +154,15 @@ describe('finding the cart in any store answer', () => {
     expect(readPageCurrency(document)).toBe('EUR');
     document.body.innerHTML = '<script type="application/ld+json">{"offers":{"priceCurrency":"GBP"}}</script><span class="price">$5</span>';
     expect(readPageCurrency(document)).toBe('GBP');
+  });
+
+  it('reads a chosen size among all sizes, a name kept under "product", and a total kept apart', () => {
+    const variants = ['S', 'M', 'L'].map((label) => ({ id: label, label }));
+    expect(find({ groups: [{ items: [{ title: "Men's  Black Joggers", quantity: 1, color: 'Jet Black', selectedVariant: { id: '2', label: 'M' }, variants }] }], itemCount: 1 })?.lines).toMatchObject([
+      { title: "Men's Black Joggers", variantLabel: 'Jet Black / M', quantity: 1 },
+    ]);
+    const cart = { products: { items: [{ prod_id: 1, product: 'Guardian Jersey', size: 'M', quantity: 2, price: 1299 }] }, widgets: { items: [] }, cart_count: { total_count: 2, line_count: 1 } };
+    expect(find(cart)).toMatchObject({ complete: true, lines: [{ title: 'Guardian Jersey', variantLabel: 'M', quantity: 2 }] });
   });
 
   it('never mistakes suggestions for the cart, and says when the list may be incomplete', () => {
@@ -213,6 +236,18 @@ describe('reading the bag off the page', () => {
       brief('<main><table><tr><td><a href="/p/1"><svg></svg></a></td><td><p data-testid="product-title">Phone Case</p><p>Variant: Default variant</p></td><td><button><svg></svg></button><select><option disabled value="">Select...</option><option value="1" selected>1</option><option value="2">2</option></select></td><td><span>$20.00</span></td></tr></table></main>'),
     ).toEqual([['Phone Case', null, 1, 2000]]);
     expect(brief('<main><div class="x"><a href="/77"><img alt=""></a><div><a href="/77">Men Linen Shirt</a><div><span>Size: 40</span></div><div><span>Qty: 3</span></div><div>₹1,990</div></div></div></main>')).toEqual([['Men Linen Shirt', '40', 3, null]]);
+  });
+
+  it('reads cards that stack brand, name and delivery note, and a bin in place of "−"', () => {
+    expect(
+      brief('<main><div class="x"><a href="/p/1"><span>Bewakoof Air® 1.0</span><span>Men\'s Black Joggers</span><span>Ships in 1-2 days</span></a><button>Size : M</button><button>Qty : 2</button><b>₹1,099</b><button aria-label="Remove Product">×</button></div></main>'),
+    ).toEqual([["Men's Black Joggers", 'M', 2, null]]);
+    expect(
+      brief('<main><div class="x"><a href="/p/1?Color=Navy&amp;Size=M"><span>LOV Navy…</span><span>LOV Navy Dress</span></a><div><button aria-label="Remove item"></button><span>1</span><button aria-label="Increase quantity"></button></div><button aria-label="Remove"></button><p>₹1,999</p></div></main>'),
+    ).toEqual([['LOV Navy Dress', 'Navy / M', 1, 199900]]);
+    expect(
+      brief('<main><div class="x"><a href="/p/9"><img></a><div><span data-test-id="cart-product-brand">KIPRUN</span><span>|</span><span data-test-id="cart-product-name">Running T-shirt</span></div><div><span>Size</span> <button><span>M</span></button></div><div><span>Qty</span><div><button data-test-id="qty-decrease-button"></button><span>3</span><button data-test-id="qty-increase-button"></button></div></div><b>₹499</b></div></main>'),
+    ).toEqual([['Running T-shirt', 'M', 3, null]]);
   });
 
   it('leaves out the saved list, suggestions, promo codes and the quantity still being typed', () => {
@@ -320,6 +355,25 @@ describe('recognising "Add to bag"', () => {
     expect(extractSelectedVariant(document)).toBe('34');
     document.body.innerHTML = '<div class="cart-drawer"><input name="quantity" value="9"></div><h1>Linen Shirt</h1><form><select name="qty"><option>1</option><option selected>3</option></select><button>Add to bag</button></form>';
     expect(extractFromDom(document, PAGE, document.querySelector('button')).quantity).toBe(3);
+  });
+});
+
+describe('knowing what is sold', () => {
+  const signals = (title: string, pathname: string) => ({
+    origin: S, pathname, title, textSample: '', hasProductSchema: false, hasOpenGraphProduct: false, hasCartAffordance: true, hasCurrencySymbol: true, platformHints: {},
+  });
+
+  it('recognises a clothing page by any product OneBag can sort', () => {
+    expect(scoreLifestyleStore(signals("Buy Men's Black Joggers Online", '/p/mens-black-solid-jogger')).tier).not.toBe('silent');
+    expect(scoreLifestyleStore(signals('Power drill 500W', '/p/power-drill')).tier).toBe('silent');
+  });
+
+  it('takes the product name out of a page title written for search engines', () => {
+    expect(plainProductTitle("Buy Men's Black Joggers Online at Bewakoof")).toBe("Men's Black Joggers");
+    expect(plainProductTitle('Buy LOV Navy A-Line Dress from Westside')).toBe('LOV Navy A-Line Dress');
+    expect(plainProductTitle('Buy Tibetan Tales: Guardian Men Oversized Jerseys Online', 'Tibetan Tales: Guardian')).toBe('Tibetan Tales: Guardian');
+    expect(plainProductTitle('Shop Coat in Wool')).toBe('Shop Coat in Wool');
+    expect(plainProductTitle('Linen Shirt', 'Sale')).toBe('Linen Shirt');
   });
 });
 
@@ -459,6 +513,26 @@ describe('picking up what the store has and OneBag missed', () => {
     await updateStoreCartItemQty(S, { title: 'Linen Shirt', text: 'Linen Shirt Black L ₹1,990' }, 5);
     expect(await bag()).toEqual(['Linen Shirt Black · L x5', 'Linen Shirt Black · M x2']);
     expect((await removeFromStoreCart(S, { title: 'Linen Shirt', text: 'Linen Shirt ₹1,990' })).changedCount).toBe(0);
+  });
+
+  it('finds an item whose name is only part of what the row says, but never a longer-named sibling', async () => {
+    await upsertCapturedProduct({ candidate: line({ title: 'Classic Hoodie', variantLabel: null, productUrl: `${S}/p/hoodie` }), inStoreCart: true });
+    await upsertCapturedProduct({ candidate: line({ title: 'Classic Hoodie Zip', variantLabel: null, productUrl: `${S}/p/hoodie-zip` }), inStoreCart: true });
+    await updateStoreCartItemQty(S, { title: 'Acme Studio', text: 'Acme Studio Classic Hoodie Zip Ships soon Qty 3' }, 3);
+    expect(await bag()).toEqual(['Classic Hoodie - x1', 'Classic Hoodie Zip - x3']);
+    await sync([line({ title: 'Acme Studio', rowText: 'Acme Studio Classic Hoodie Zip ₹1,990', variantLabel: null, productUrl: '', quantity: 5, source: 'dom', confidence: 0.6 })], { partial: true });
+    expect(await bag()).toEqual(['Classic Hoodie - x1', 'Classic Hoodie Zip - x5']);
+  });
+
+  it('follows the only size in the cart even when it is called something else, but not one saved by hand', async () => {
+    const row = { title: 'Linen Shirt', variantLabel: 'M', text: 'Linen Shirt M', onlyRow: true };
+    await upsertCapturedProduct({ candidate: line({ variantLabel: 'Navy' }), inStoreCart: true });
+    await updateStoreCartItemQty(S, row, 2);
+    expect(await bag()).toEqual(['Linen Shirt Navy x2']);
+    await db.items.clear();
+    await upsertCapturedProduct({ candidate: line({ variantLabel: 'L' }), inStoreCart: false });
+    await updateStoreCartItemQty(S, row, 2);
+    expect(await bag()).toEqual(['Linen Shirt L x1']);
   });
 
   it('does not double a line whose size the page and the cart call differently', async () => {

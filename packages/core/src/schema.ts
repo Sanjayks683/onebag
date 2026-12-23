@@ -306,6 +306,8 @@ export interface ExtractedProductCandidate {
   currency?: string | null;
   quantity?: number;
   /** `quantity` is the line's full quantity in the store cart, not the amount just added. */
+/** Everything written in the store's cart row, for matching it when the name isn't exactly the same. */
+  rowText?: string;
   quantityIsTotal?: boolean;
   gtin?: string | null;
   sku?: string | null;

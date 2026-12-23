@@ -131,12 +131,16 @@ export function readNotices(doc: Document): { added: number; chooseFirst: number
   return { added, chooseFirst };
 }
 
+export function isSizeLabel(text: string): boolean {
+  return /^(?:x{0,3}s|m|x{0,4}l|\d{1,2}xl|free\s?size|one\s?size|(?:uk|us|eu|ind?)?\s?\d{1,2}(?:\.5)?|\d{2}[a-h]{1,2}|\d{1,4}\s?(?:ml|g|gm|oz))$/i.test(text.trim());
+}
+
 /** A size or colour picked in the little window that opens after "Add". */
 export function readOptionLabel(el: Element | null): string | null {
   const option = el?.closest('button, li, label, a, [role="option"], [role="radio"], [role="button"]');
   if (!option || !isSingleControl(option)) return null;
   const text = (option.textContent || option.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-  return /^(?:x{0,3}s|m|x{0,4}l|\d{1,2}xl|free\s?size|one\s?size|(?:uk|us|eu|ind?)?\s?\d{1,2}(?:\.5)?|\d{2}[a-h]{1,2}|\d{1,4}\s?(?:ml|g|gm|oz))$/i.test(text) ? text : null;
+  return isSizeLabel(text) ? text : null;
 }
 
 /** Walk up 6 ancestors / enclosing form to avoid firing on unrelated buttons (e.g. "Add item" in SaaS). */
@@ -232,6 +236,7 @@ export function extractSelectedVariant(root: Element | Document): string | null 
       const rawTxt = (node.getAttribute('aria-label') || node.textContent || '').trim().replace(/\s+/g, ' ');
       const cleaned = rawTxt
         .replace(/^(?:select|choose|pick)\s+/i, '')
+        .replace(/^(?:size|colou?r|shade)\s*[:\-]?\s+(?=\S)/i, '')
         .replace(/\s+(?:color|colour|shade|size)\s*$/i, '')
         .replace(/,\s*selected$/i, '')
         .trim();
@@ -256,6 +261,15 @@ export function extractSelectedVariant(root: Element | Document): string | null 
   return parts.length > 0 ? parts.slice(0, 2).join(' · ') : null;
 }
 
+/** Page titles are written for search engines: "Buy Men's Black Joggers Online at Bewakoof". */
+export function plainProductTitle(title: string, heading?: string | null): string {
+  const text = title.replace(/\s+/g, ' ').trim();
+  const h1 = heading?.replace(/\s+/g, ' ').trim() ?? '';
+  if (h1.length >= 4 && h1.length < text.length && text.toLowerCase().includes(h1.toLowerCase())) return h1;
+  const inner = text.match(/^(?:buy|shop|order)\s+(.{4,}?)\s+(?:online\b.*|(?:from|at|on|only\s+at)\s+\S.{0,40})$/i)?.[1];
+  return inner ?? text;
+}
+
 function extractBestTitle(scope: Document | Element, doc: Document, isCard: boolean): string | null {
   const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   const candidates = isCard
@@ -276,7 +290,7 @@ function extractBestTitle(scope: Document | Element, doc: Document, isCard: bool
     return txt;
   }
   // Split only on separators with spaces around them, so "T-Shirt | Brand" doesn't become "T"
-  const fallback = clean(doc.title.split(/\s*\|\s*|\s+[-–—]\s+/)[0]);
+  const fallback = plainProductTitle(clean(doc.title.split(/\s*\|\s*|\s+[-–—]\s+/)[0]));
   return fallback && !TITLE_NOISE_RE.test(fallback) ? fallback : null;
 }
 
@@ -617,7 +631,7 @@ const NOT_AN_ITEM_RE = /coupon|promo|voucher|code|discount|filter|address|gift|n
 /** A button or link that takes one item out of a list, wherever it is on the page. */
 export function isRemoveControl(el: Element): boolean {
   if (!isSingleControl(el)) return false;
-  const label = `${el.textContent?.trim() ?? ''} ${['aria-label', 'title', 'value', 'data-testid', 'data-action'].map((a) => el.getAttribute(a) ?? '').join(' ')}`;
+  const label = `${el.textContent?.trim() ?? ''} ${['aria-label', 'title', 'value', 'data-testid', 'data-test-id', 'data-test', 'data-action'].map((a) => el.getAttribute(a) ?? '').join(' ')}`;
   const names = `${typeof el.className === 'string' ? el.className : ''} ${el.id} ${el.getAttribute('name') ?? ''} ${el.getAttribute('href') ?? ''}`;
   if (NOT_AN_ITEM_RE.test(`${label} ${names}`)) return false;
   if (CLEAR_CART_RE.test(label)) return false;
