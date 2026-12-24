@@ -3,8 +3,6 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const ID = 'onebag@sanjayks683.github.io';
-const UUID = '6f1d2c1e-0b1a-4c55-9d0e-0a1b2c3d4e5f';
 const PORT = 4711;
 const android = process.env.ANDROID;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -21,13 +19,14 @@ export async function launch(dist, { agree = true } = {}) {
   process.on('exit', () => driver.kill());
   for (let i = 0; i < 50 && !(await fetch(`http://127.0.0.1:${PORT}/status`).catch(() => null)); i += 1) await sleep(200);
   const options = {
-    prefs: { 'extensions.webextensions.uuids': JSON.stringify({ [ID]: UUID }), 'xpinstall.signatures.required': false },
+    prefs: { 'xpinstall.signatures.required': false },
     ...(android ? { androidPackage: android } : { args: ['-headless'] }),
   };
   const { sessionId, capabilities } = await call('POST', '/session', { capabilities: { alwaysMatch: { 'moz:firefoxOptions': options } } });
   const s = `/session/${sessionId}`;
   console.log('Firefox', capabilities.browserVersion, capabilities.platformName);
   await call('POST', `${s}/timeouts`, { script: 25000, pageLoad: 30000 });
+  const before = await call('GET', `${s}/window/handles`);
   await call('POST', `${s}/moz/addon/install`, android ? { addon: fs.readFileSync(path.resolve(dist)).toString('base64'), temporary: true } : { path: path.resolve(dist), temporary: true });
 
   // One command at a time: which tab is in front is shared by all of them
@@ -44,11 +43,9 @@ export async function launch(dist, { agree = true } = {}) {
     const port = /^http:\/\/127\.0\.0\.1:(\d+)/.exec(url)?.[1];
     if (android && port) execFileSync('adb', ['reverse', `tcp:${port}`, `tcp:${port}`]);
   };
-  const open = async (url) => {
-    const { handle } = await call('POST', `${s}/window/new`, { type: 'tab' });
+  const pageIn = (handle) => {
     const go = (work) => inTab(handle, work);
-    const page = {
-      targetId: handle,
+    return {
       ev: async (js) => {
         const out = await go(() => call('POST', `${s}/execute/async`, { script: `const done = arguments[arguments.length - 1]; (async () => (${js}))().then((v) => done({ v }), (e) => done({ e: String(e?.message ?? e) }))`, args: [] }));
         if (out?.e !== undefined) throw new Error(out.e);
@@ -67,18 +64,38 @@ export async function launch(dist, { agree = true } = {}) {
       shot: async (file) => fs.writeFileSync(file, Buffer.from(await go(() => call('GET', `${s}/screenshot`)), 'base64')),
       close: () => go(() => call('DELETE', `${s}/window`)),
     };
+  };
+  const open = async (url) => {
+    const page = pageIn((await call('POST', `${s}/window/new`, { type: 'tab' })).handle);
     if (url) await page.goto(url);
     return page;
   };
-  const extension = (page) => `moz-extension://${UUID}/${page}`;
+  // Firefox lets only the add-on itself open its pages, as OneBag does right after installing
+  const newTab = async (before) => {
+    for (let i = 0; i < 60; i += 1) {
+      const handle = (await call('GET', `${s}/window/handles`)).find((h) => !before.includes(h));
+      if (handle) return pageIn(handle);
+      await sleep(250);
+    }
+    throw new Error('OneBag did not open its page');
+  };
+  const first = await newTab(before);
+  await sleep(1500);
+  const openExtension = async (file) => {
+    const known = await call('GET', `${s}/window/handles`);
+    await first.ev(`chrome.tabs.create({ url: chrome.runtime.getURL('${file}') }).then(() => true)`);
+    const page = await newTab(known);
+    await sleep(1500);
+    return page;
+  };
   if (agree) {
-    const page = await open(extension('dashboard.html'));
-    await page.ev(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Agree and start').click()`);
+    await first.ev(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Agree and start').click()`);
     await sleep(800);
   }
   return {
     open,
-    extension,
+    openExtension,
+    first,
     close: async () => {
       await call('DELETE', s).catch(() => {});
       driver.kill();

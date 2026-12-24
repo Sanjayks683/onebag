@@ -3,7 +3,7 @@
 import { launch, sleep } from './firefox.mjs';
 import { store, KINDS } from './stores.mjs';
 const only = process.argv[3]?.split(','); const PAR = Number(process.env.PAR ?? 6);
-const b = await launch(process.argv[2]); const t0 = Date.now(); const dash = await b.open(b.extension('dashboard.html'));
+const b = await launch(process.argv[2]); const t0 = Date.now(); const dash = b.first;
 const bag = (o) => dash.ev(`new Promise((res) => { const q = indexedDB.open('onebag_local_v1'); q.onsuccess = () => { const d = q.result; const g = d.transaction('items').objectStore('items').getAll(); g.onsuccess = () => { d.close(); res(g.result.filter(i => i.origin === '${o}' && !i.deletedAt && i.status==='in_bag').flatMap(i => (i.variants?.length ? i.variants : [{label: i.variantLabel ?? '', quantity: i.quantity, priceMinor: i.priceMinor}]).map(v => i.title + '|' + (v.label ?? '').replace(/^size:?\\s*/i,'').replace('Standard','') + '|' + v.quantity + '|' + v.priceMinor/100)).sort().join(', ') || '(empty)'); }; }; })`);
 const want = (s) => s.lines().map((l) => `${l.t}|${l.size}|${l.q}|${l.price}`).sort().join(', ') || '(empty)';
 async function run(kind) {
