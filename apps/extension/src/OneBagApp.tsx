@@ -44,6 +44,7 @@ import {
   ItemInsightsDrawer,
   ManualAddModal,
   SettingsView,
+  SlideList,
   StoreGroupCard,
   StoreLogoTile,
   UndoToast,
@@ -833,7 +834,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     );
     const units = items.reduce((s, i) => s + i.quantity, 0);
     return (
-      <section
+      <SlideList
+        as="section"
         key={deptId}
         id={`dept-section-${deptId}`}
         className="ob-dept-section"
@@ -892,7 +894,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             onIgnoreStore={on.ignoreStore}
           />
         ))}
-      </section>
+      </SlideList>
     );
   };
 

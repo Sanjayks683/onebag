@@ -1,14 +1,30 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { fadeAway } from './motion.tsx';
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
 /**
  * Keyboard behaviour every modal needs: focus moves in on open, Tab stays inside, Escape closes, the page behind
- * doesn't scroll, and focus returns to the control that opened it.
+ * doesn't scroll, and focus returns to the control that opened it. It also fades away instead of vanishing.
  */
 export function useDialog(ref: RefObject<HTMLElement | null>, open: boolean, onClose: () => void): void {
   const close = useRef(onClose);
   close.current = onClose;
+
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!open || !root) return;
+    const parent = root.parentElement;
+    const scrolled = new Map<Element, number>();
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Element) scrolled.set(e.target, e.target.scrollTop);
+    };
+    root.addEventListener('scroll', onScroll, true);
+    return () => {
+      root.removeEventListener('scroll', onScroll, true);
+      fadeAway(root, parent, scrolled);
+    };
+  }, [open, ref]);
 
   useEffect(() => {
     const root = ref.current;

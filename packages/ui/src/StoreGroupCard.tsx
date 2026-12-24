@@ -16,6 +16,7 @@ import {
 import { IconArrowUpRight, IconCheck, IconChevronDown, IconPause, IconTrash } from './Icons.tsx';
 import { StoreLogoTile } from './StoreLogoTile.tsx';
 import { CartItemRow } from './CartItemRow.tsx';
+import { SlideList } from './motion.tsx';
 
 interface StoreGroupCardProps {
   origin: string;
@@ -216,7 +217,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
         </div>
       </header>
 
-      <div>
+      <SlideList fadeNew>
         {items.map((item) => (
           <CartItemRow
             key={item.id}
@@ -230,7 +231,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
             onSaveToggle={onSaveToggle}
           />
         ))}
-      </div>
+      </SlideList>
     </section>
   );
 }, sameProps);

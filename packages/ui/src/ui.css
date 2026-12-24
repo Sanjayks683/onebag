@@ -720,6 +720,13 @@
   box-shadow: 0 12px 32px rgba(31, 27, 22, 0.14);
   padding: 5px;
   z-index: 40;
+  transform-origin: top right;
+  animation: ob-menu-in var(--ob-dur-fast) var(--ob-ease) both;
+}
+
+@keyframes ob-menu-in {
+  from { opacity: 0; transform: scale(0.97) translateY(-4px); }
+  to { opacity: 1; transform: none; }
 }
 
 .ob-menu-item {
@@ -1094,19 +1101,6 @@
   border-radius: 999px;
   overflow: hidden;
   transition: width 420ms var(--ob-ease), background-color 260ms var(--ob-ease);
-}
-
-.ob-budget-fill::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 253, 249, 0.34) 50%, transparent 100%);
-  animation: ob-bar-sheen 2.8s ease-in-out infinite;
-}
-
-@keyframes ob-bar-sheen {
-  0% { transform: translateX(-100%); }
-  65%, 100% { transform: translateX(100%); }
 }
 
 @keyframes ob-scrim-in {
@@ -1595,6 +1589,7 @@ textarea.ob-input {
   border: 1px solid var(--ob-accent-line);
   border-radius: var(--ob-r-card);
   background: var(--ob-accent-soft);
+  animation: ob-fade-up var(--ob-dur) var(--ob-ease) both;
 }
 
 .ob-return-row {
@@ -1631,4 +1626,11 @@ textarea.ob-input {
   font: 11.5px/1.55 var(--ob-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Closed a moment ago and fading out: must not play its entrance again */
+[data-leaving],
+[data-leaving] * {
+  animation: none !important;
+  pointer-events: none !important;
 }

@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { t } from '@onebag/core';
+import { fadeAway } from './motion.tsx';
 
 interface UndoToastProps {
   message: string;
@@ -27,8 +28,17 @@ export const UndoToast: React.FC<UndoToastProps> = ({ message, onUndo, onDismiss
     return hold;
   }, [message]);
 
+  const root = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const el = root.current;
+    const parent = el?.parentElement ?? null;
+    return () => {
+      if (el) fadeAway(el, parent);
+    };
+  }, []);
+
   return (
-    <div className="ob-toast" role="status" onMouseEnter={hold} onMouseLeave={start} onFocus={hold} onBlur={start}>
+    <div ref={root} className="ob-toast" role="status" onMouseEnter={hold} onMouseLeave={start} onFocus={hold} onBlur={start}>
       <span className="ob-toast-label">{message}</span>
       <button type="button" className="ob-toast-action" onClick={onUndo ?? onDismiss}>
         {onUndo ? t('Undo') : 'OK'}
