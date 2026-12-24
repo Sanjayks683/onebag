@@ -2,6 +2,13 @@
 
 The order follows the developer dashboard. Images are in [images](images).
 
+## Before you start
+
+1. Consider a new email address just for this. The account's address can't be changed later, and the contact address you verify is shown on the store page.
+2. Open the [developer dashboard](https://chrome.google.com/webstore/devconsole), accept the agreement and pay the one-time registration fee.
+3. On the **Account** page, fill in the publisher name (shown as "Offered by") and verify the contact email.
+4. Go to **Items**, add a new item and upload `onebag-0.1.0.zip`. Then fill in the tabs below.
+
 ## Store listing tab
 
 **Title and summary** come from the uploaded file:
@@ -105,3 +112,26 @@ Shoppers can use any online store, and there is no fixed list of them. OneBag ne
 Leave the others empty. Then tick all three statements: data isn't sold or passed on outside the approved uses, isn't used for anything unrelated, and isn't used for credit or lending.
 
 **Privacy policy URL:** https://github.com/Sanjayks683/onebag/blob/main/PRIVACY.md
+
+## Distribution tab
+
+- **Visibility:** Unlisted. Only people with the link can find it. Change it to Public when you are ready.
+- **Regions:** All regions.
+
+Then submit it for review. Google says most reviews take a few days and some take a few weeks. New developers and add-ons that work on every website can take longer. If it is still waiting after three weeks, contact developer support.
+
+## Message for the first testers
+
+Put the store link in place of LINK. It also works in Microsoft Edge, which may first ask to allow add-ons from other stores.
+
+```text
+Hi! I made OneBag. It shows what you've put in the bags of different online stores in one place, with one total. Could you try it for a week?
+
+1. On a computer, open this in Chrome or Edge and add it: LINK
+2. Press "Agree and start", then shop as you normally do. You don't have to buy anything.
+3. Click the OneBag icon next to the address bar to see your bag.
+
+If a store doesn't work, stay on that page, scroll down in OneBag and press "This store isn't working?", then "Copy report", and paste it here. You can read the whole report before you send it.
+
+Your bag stays in your own browser. I can't see it.
+```
