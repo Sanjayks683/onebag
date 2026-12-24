@@ -46,6 +46,7 @@ export async function launch(dist, { agree = true } = {}) {
   const pageIn = (handle) => {
     const go = (work) => inTab(handle, work);
     return {
+      handle,
       ev: async (js) => {
         const out = await go(() => call('POST', `${s}/execute/async`, { script: `const done = arguments[arguments.length - 1]; (async () => (${js}))().then((v) => done({ v }), (e) => done({ e: String(e?.message ?? e) }))`, args: [] }));
         if (out?.e !== undefined) throw new Error(out.e);
@@ -66,7 +67,8 @@ export async function launch(dist, { agree = true } = {}) {
     };
   };
   const open = async (url) => {
-    const page = pageIn((await call('POST', `${s}/window/new`, { type: 'tab' })).handle);
+    // From OneBag's own tab: the one used last may have been closed
+    const page = pageIn((await inTab(first.handle, () => call('POST', `${s}/window/new`, { type: 'tab' }))).handle);
     if (url) await page.goto(url);
     return page;
   };
