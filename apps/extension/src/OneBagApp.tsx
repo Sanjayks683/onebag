@@ -749,8 +749,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const openFullDashboard = () => {
-    if (typeof chrome !== 'undefined' && chrome.runtime?.getURL) {
-      window.open(chrome.runtime.getURL('dashboard.html'), '_blank');
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+      // On phones this screen lies over the browser, and would hide the new tab
+      void chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') }).then(() => {
+        if (!chrome.sidePanel) window.close();
+      });
     } else {
       window.open('./dashboard.html', '_blank');
     }

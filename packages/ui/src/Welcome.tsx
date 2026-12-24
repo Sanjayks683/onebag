@@ -15,7 +15,7 @@ const POINTS: Array<[string, string]> = [
     'On store pages: the product (name, size, price, photo), your clicks on buttons like “Add to bag”, what is in the store’s bag, and whether an order went through.',
   ],
   ['What it’s for', 'Showing everything you’ve put in different stores’ bags in one list, and keeping that list up to date.'],
-  ['Where it stays', 'In this browser, on your computer. OneBag’s makers never receive it. There is no account and there are no ads.'],
+  ['Where it stays', 'In this browser, on this device. OneBag’s makers never receive it. There is no account and there are no ads.'],
 ];
 
 /** Shown before anything else. Nothing is read on any page until the button is pressed. */

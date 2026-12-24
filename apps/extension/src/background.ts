@@ -56,7 +56,7 @@ async function fetchLogoAsDataUrl(urls: string[], pageOrigin: string): Promise<s
     if (!candidates.includes(fallback)) candidates.push(fallback);
   }
   // Chrome built-in favicon cache serves the visited site's exact real icon offline
-  candidates.push(chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(pageOrigin)}&size=128`));
+  if (chrome.runtime.getManifest().permissions?.includes('favicon')) candidates.push(chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(pageOrigin)}&size=128`));
 
   for (const src of candidates) {
     try {

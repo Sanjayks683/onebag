@@ -1,0 +1,87 @@
+// Drives Firefox (desktop, or Android with ANDROID=<package>) through geckodriver, with OneBag installed.
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ID = 'onebag@sanjayks683.github.io';
+const UUID = '6f1d2c1e-0b1a-4c55-9d0e-0a1b2c3d4e5f';
+const PORT = 4711;
+const android = process.env.ANDROID;
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function call(method, route, body) {
+  const res = await fetch(`http://127.0.0.1:${PORT}${route}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined });
+  const { value } = await res.json();
+  if (!res.ok) throw new Error(`${route.split('/').slice(3).join('/')}: ${value?.error} ${value?.message}`);
+  return value;
+}
+
+export async function launch(dist, { agree = true } = {}) {
+  const driver = spawn(process.env.GECKODRIVER ?? 'geckodriver', ['--port', String(PORT), ...(android ? ['--android-storage', 'app'] : [])], { stdio: ['ignore', 'inherit', 'inherit'] });
+  process.on('exit', () => driver.kill());
+  for (let i = 0; i < 50 && !(await fetch(`http://127.0.0.1:${PORT}/status`).catch(() => null)); i += 1) await sleep(200);
+  const options = {
+    prefs: { 'extensions.webextensions.uuids': JSON.stringify({ [ID]: UUID }), 'xpinstall.signatures.required': false },
+    ...(android ? { androidPackage: android } : { args: ['-headless'] }),
+  };
+  const { sessionId, capabilities } = await call('POST', '/session', { capabilities: { alwaysMatch: { 'moz:firefoxOptions': options } } });
+  const s = `/session/${sessionId}`;
+  console.log('Firefox', capabilities.browserVersion, capabilities.platformName);
+  await call('POST', `${s}/timeouts`, { script: 25000, pageLoad: 30000 });
+  await call('POST', `${s}/moz/addon/install`, android ? { addon: fs.readFileSync(path.resolve(dist)).toString('base64'), temporary: true } : { path: path.resolve(dist), temporary: true });
+
+  // One command at a time: which tab is in front is shared by all of them
+  let line = Promise.resolve();
+  const inTab = (handle, work) => {
+    const run = line.then(async () => {
+      await call('POST', `${s}/window`, { handle });
+      return work();
+    });
+    line = run.catch(() => {});
+    return run;
+  };
+  const reach = (url) => {
+    const port = /^http:\/\/127\.0\.0\.1:(\d+)/.exec(url)?.[1];
+    if (android && port) execFileSync('adb', ['reverse', `tcp:${port}`, `tcp:${port}`]);
+  };
+  const open = async (url) => {
+    const { handle } = await call('POST', `${s}/window/new`, { type: 'tab' });
+    const go = (work) => inTab(handle, work);
+    const page = {
+      targetId: handle,
+      ev: async (js) => {
+        const out = await go(() => call('POST', `${s}/execute/async`, { script: `const done = arguments[arguments.length - 1]; (async () => (${js}))().then((v) => done({ v }), (e) => done({ e: String(e?.message ?? e) }))`, args: [] }));
+        if (out?.e !== undefined) throw new Error(out.e);
+        return out?.v;
+      },
+      goto: async (to) => {
+        reach(to);
+        await go(() => call('POST', `${s}/url`, { url: to }));
+        await sleep(1200);
+      },
+      back: async () => {
+        await go(() => call('POST', `${s}/back`));
+        await sleep(3000);
+      },
+      size: (width, height) => go(() => call('POST', `${s}/window/rect`, { width, height })),
+      shot: async (file) => fs.writeFileSync(file, Buffer.from(await go(() => call('GET', `${s}/screenshot`)), 'base64')),
+      close: () => go(() => call('DELETE', `${s}/window`)),
+    };
+    if (url) await page.goto(url);
+    return page;
+  };
+  const extension = (page) => `moz-extension://${UUID}/${page}`;
+  if (agree) {
+    const page = await open(extension('dashboard.html'));
+    await page.ev(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Agree and start').click()`);
+    await sleep(800);
+  }
+  return {
+    open,
+    extension,
+    close: async () => {
+      await call('DELETE', s).catch(() => {});
+      driver.kill();
+    },
+  };
+}

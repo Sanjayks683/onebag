@@ -313,7 +313,7 @@ export const HINDI: Record<string, string> = {
   "What it’s for": "किसलिए",
   "Showing everything you’ve put in different stores’ bags in one list, and keeping that list up to date.": "अलग-अलग स्टोर के बैग में डाली हर चीज़ एक सूची में दिखाने और उसे सही रखने के लिए।",
   "Where it stays": "कहाँ रहता है",
-  "In this browser, on your computer. OneBag’s makers never receive it. There is no account and there are no ads.": "इसी ब्राउज़र में, आपके कंप्यूटर पर। OneBag बनाने वालों तक कभी नहीं पहुँचता। न अकाउंट है, न विज्ञापन।",
+  "In this browser, on this device. OneBag’s makers never receive it. There is no account and there are no ads.": "इसी ब्राउज़र में, इसी डिवाइस पर। OneBag बनाने वालों तक कभी नहीं पहुँचता। न अकाउंट है, न विज्ञापन।",
   "same product": "यही प्रोडक्ट",
   "bigger pack": "बड़ा पैक",
   "different size": "अलग साइज़",

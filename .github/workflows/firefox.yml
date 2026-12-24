@@ -1,0 +1,66 @@
+name: Firefox
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/**', 'packages/**', 'scripts/**', 'tests/browser/**', 'package-lock.json', '.github/workflows/firefox.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firefox-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  computer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:firefox
+      - run: GECKODRIVER=$GECKOWEBDRIVER/geckodriver node tests/browser/matrix.mjs apps/extension/dist-firefox
+
+  phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:firefox
+      - run: cd apps/extension/dist-firefox && zip -qr ../onebag.xpi .
+      - name: Get Firefox for Android
+        run: |
+          version=$(curl -s https://product-details.mozilla.org/1.0/mobile_versions.json | jq -r .version)
+          curl -sSfo firefox.apk "https://ftp.mozilla.org/pub/fenix/releases/$version/android/fenix-$version-android-x86_64/fenix-$version.multi.android-x86_64.apk"
+      - name: Allow the emulator to use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            adb install -r firefox.apk
+            ANDROID=org.mozilla.firefox PAR=1 GECKODRIVER=$GECKOWEBDRIVER/geckodriver node tests/browser/matrix.mjs apps/extension/onebag.xpi opaque,shopify-ajax || (adb exec-out screencap -p > phone.png; adb logcat -d | grep -iE "gecko|marionette|onebag" | tail -80; exit 1)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-pictures
+          path: '*.png'
+          if-no-files-found: ignore

@@ -20,6 +20,7 @@
   "scripts": {
     "dev": "npm --workspace @onebag/extension run dev",
     "build": "npm --workspace @onebag/extension run build",
+    "build:firefox": "npm run build && node scripts/build-firefox.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.base.json",
     "test": "vitest run",
     "test:watch": "vitest",

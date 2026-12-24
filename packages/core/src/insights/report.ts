@@ -57,8 +57,8 @@ export function buildStoreReport(input: { url: string; problem: ReportProblem; c
 
 /** "Chrome 159 on Windows": enough to try the same, without the full browser signature. */
 export function describeBrowser(userAgent: string): string {
-  const name = /Edg\/(\d+)/.exec(userAgent) ? 'Edge' : 'Chrome';
-  const version = /(?:Edg|Chrome)\/(\d+)(?!.*Edg\/)/.exec(userAgent)?.[1] ?? /Edg\/(\d+)/.exec(userAgent)?.[1] ?? '';
-  const system = /Windows/.test(userAgent) ? 'Windows' : /CrOS/.test(userAgent) ? 'ChromeOS' : /Mac OS/.test(userAgent) ? 'Mac' : /Linux/.test(userAgent) ? 'Linux' : 'another system';
-  return `${name} ${version} on ${system}`.replace(/\s+/g, ' ');
+  const [, brand = '', version = ''] = /(Edg|EdgA|Firefox)\/(\d+)/.exec(userAgent) ?? /(Chrome)\/(\d+)/.exec(userAgent) ?? [];
+  const name = brand.startsWith('Edg') ? 'Edge' : brand || 'Unknown browser';
+  const system = [['Android', /Android/], ['Windows', /Windows/], ['ChromeOS', /CrOS/], ['Mac', /Mac OS/], ['Linux', /Linux/]].find(([, re]) => (re as RegExp).test(userAgent))?.[0] ?? 'another system';
+  return `${name} ${version} on ${system as string}`.replace(/\s+/g, ' ');
 }

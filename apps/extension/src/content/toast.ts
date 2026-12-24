@@ -48,6 +48,12 @@ export function showToast(text: string, dotColor: string, undoMessage?: Record<s
       cursor: pointer;
     }
     button:hover { background: rgba(255,253,249,0.26); }
+    /* Phones: above the store's own bar at the bottom, with a button a thumb can hit */
+    @media (max-width: 640px) {
+      .toast { left: 12px; right: 12px; bottom: 84px; max-width: none; justify-content: space-between; }
+      .label { flex: 1; }
+      button { padding: 10px 16px; font-size: 13px; }
+    }
     button:focus-visible { outline: 2px solid #FFFDF9; outline-offset: 2px; }
   `;
   const toastEl = document.createElement('div');

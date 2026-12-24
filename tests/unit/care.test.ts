@@ -176,6 +176,7 @@ describe('store reports', () => {
     const chrome = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
     expect(describeBrowser(chrome)).toBe('Chrome 159 on Windows');
     expect(describeBrowser(`${chrome} Edg/158.0.1.2`)).toBe('Edge 158 on Windows');
+    expect(describeBrowser('Mozilla/5.0 (Android 15; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0')).toBe('Firefox 150 on Android');
   });
 });
 
