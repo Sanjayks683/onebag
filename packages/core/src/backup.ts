@@ -112,6 +112,9 @@ export function sanitizeImportedItem(raw: unknown): CartItemRecord | null {
     captureSource: SOURCES.has(raw.captureSource as string) ? (raw.captureSource as CartItemRecord['captureSource']) : 'manual',
     confidence: typeof raw.confidence === 'number' && Number.isFinite(raw.confidence) ? raw.confidence : 1,
     isSample: raw.isSample === true ? true : undefined,
+    boughtAt: money(raw.boughtAt) || undefined,
+    returnBy: raw.returnBy === null ? null : money(raw.returnBy) || undefined,
+    returnReminded: raw.returnReminded === true ? true : undefined,
     createdAt: time(raw.createdAt, now),
     updatedAt: time(raw.updatedAt, now),
     deletedAt: typeof raw.deletedAt === 'number' ? raw.deletedAt : null,
@@ -134,6 +137,7 @@ export function sanitizeImportedStore(raw: unknown): StoreRecord | null {
     allowlisted: raw.allowlisted === true ? true : undefined,
     ignored: raw.ignored === true ? true : undefined,
     lastOrderKey: text(raw.lastOrderKey),
+    returnDays: money(raw.returnDays) || undefined,
     dismissed: Array.isArray(raw.dismissed) ? raw.dismissed.filter((d): d is string => typeof d === 'string' && d.length < 400).slice(-200) : undefined,
     updatedAt: time(raw.updatedAt, Date.now()),
   };

@@ -38,14 +38,18 @@ import {
   readCartRows,
   readNotices,
   readPageCurrency,
+  readReturnDays,
   readOptionLabel,
   saysAdded,
   saysCartIsEmpty,
   scoreLifestyleStore,
+  setLanguage,
+  t,
   type CartItemRecord,
   type CartRow,
   type CartSyncAction,
   type ExtractedProductCandidate,
+  type LanguageSetting,
   type NetworkCartEvent,
   type PlatformKind,
 } from '@onebag/core';
@@ -208,6 +212,7 @@ function describeStore(orgName?: string | null, orgLogo?: string | null) {
     logoUrls,
     platform: detectedPlatform,
     cartUrl: findCartUrl(document, window.location.origin, detectedPlatform),
+    returnDays: readReturnDays((document.body?.innerText ?? '').slice(0, 60_000)),
   };
 }
 
@@ -251,7 +256,7 @@ function showUndoToast(
   previousQty?: number,
   undo?: { mode?: string; variantLabel?: string; previousQty?: number },
 ): void {
-  showToast(`Added · ${title}`, '#C9975A', { type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty, undo });
+  showToast(t('Added · {title}', { title }), '#C9975A', { type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty, undo });
 }
 
 /**
@@ -402,8 +407,8 @@ async function offerWholeBag(): Promise<void> {
     const n = res?.missing ?? 0;
     // One that was just added is on its way in already
     if (n === 0 || waitingAdds.length > 0) return;
-    showToast(`${n} ${n === 1 ? 'item' : 'items'} in your bag here ${n === 1 ? "isn't" : "aren't"} in OneBag yet`, '#C9975A', undefined, {
-      label: 'Add all',
+    showToast(t("{n} item in your bag here isn't in OneBag yet|{n} items in your bag here aren't in OneBag yet", { n }), '#C9975A', undefined, {
+      label: t('Add all'),
       run: () => sendCart({ items, partial: true }, { read: true, allowRemovals: false, addMissing: true, evenDismissed: true }),
     });
   } catch {
@@ -752,7 +757,28 @@ function checkSeenPrice(): void {
     { type: 'ONEBAG_PRICE_SEEN', origin: window.location.origin, candidate },
     (res: { ok?: boolean; drop?: { title: string; dropMinor: number; currency: string } | null } | undefined) => {
       if (chrome.runtime.lastError || !res?.drop) return;
-      showToast(`${formatMoney(res.drop.dropMinor, res.drop.currency)} cheaper than when you added it`, '#4FB58E');
+      showToast(t('{amount} cheaper than when you added it', { amount: formatMoney(res.drop.dropMinor, res.drop.currency) }), '#4FB58E');
+    },
+  );
+}
+
+/** Before choosing a size: remind the shopper which one they usually take here. Once per kind of product and visit. */
+function hintUsualSize(): void {
+  if (!siteActive || cameFromHistory() || isCartPagePath(window.location.pathname) || !hasOpenChoice(document)) return;
+  const title = document.querySelector('h1')?.textContent?.trim();
+  if (!title || (document.getElementById('onebag-toast-host')?.isConnected ?? false)) return;
+  chrome.runtime.sendMessage(
+    { type: 'ONEBAG_USUAL_SIZE', origin: window.location.origin, title, productUrl: window.location.href },
+    (res: { size?: string | null } | undefined) => {
+      if (chrome.runtime.lastError || !res?.size) return;
+      try {
+        const key = `onebag-size-${res.size}`;
+        if (sessionStorage.getItem(key)) return;
+        sessionStorage.setItem(key, '1');
+      } catch {
+        return;
+      }
+      showToast(t('You usually take {size} here', { size: res.size }), '#C9975A');
     },
   );
 }
@@ -1041,6 +1067,7 @@ const recheckRoute = () => {
       runClassification();
       checkCartLifecyclePages();
       checkSeenPrice();
+      hintUsualSize();
       openCartPage();
     }, 500);
   }
@@ -1055,6 +1082,7 @@ function start(): void {
   checkCartLifecyclePages();
   // A moment later, once the store's own size names have arrived
   window.setTimeout(checkSeenPrice, 800);
+  window.setTimeout(hintUsualSize, 1800);
   previousPageAdd = takePendingAdd();
   if (isCartPagePath(window.location.pathname)) bagRows = recallRows();
   bagRowsPath = window.location.pathname;
@@ -1077,6 +1105,7 @@ function start(): void {
   });
 }
 
-chrome.runtime.sendMessage({ type: 'ONEBAG_MAY_START' }, (res: { allowed?: boolean } | undefined) => {
+chrome.runtime.sendMessage({ type: 'ONEBAG_MAY_START' }, (res: { allowed?: boolean; language?: LanguageSetting } | undefined) => {
+  if (!chrome.runtime.lastError) setLanguage(res?.language);
   if (!chrome.runtime.lastError && res?.allowed) start();
 });

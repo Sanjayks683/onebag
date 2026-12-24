@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { t } from '@onebag/core';
 
 interface UndoToastProps {
   message: string;
@@ -30,7 +31,7 @@ export const UndoToast: React.FC<UndoToastProps> = ({ message, onUndo, onDismiss
     <div className="ob-toast" role="status" onMouseEnter={hold} onMouseLeave={start} onFocus={hold} onBlur={start}>
       <span className="ob-toast-label">{message}</span>
       <button type="button" className="ob-toast-action" onClick={onUndo ?? onDismiss}>
-        {onUndo ? 'Undo' : 'OK'}
+        {onUndo ? t('Undo') : 'OK'}
       </button>
     </div>
   );

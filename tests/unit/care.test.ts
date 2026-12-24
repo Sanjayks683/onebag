@@ -1,0 +1,113 @@
+import 'fake-indexeddb/auto';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { daysToReturn, extractFromHtml, isReturnDue, readReturnDays, returnDeadline, setLanguage, t, type CartItemRecord, type ExtractedProductCandidate } from '@onebag/core';
+import { HINDI } from '../../packages/core/src/i18n/hi.ts';
+import { db, markStorePurchasedOnThankYou, setItemsStatus, setReturnBy, takeReturnReminders, upsertCapturedProduct, usualSize } from '../../apps/extension/src/db.ts';
+import { isSameProduct, pickForCheck } from '../../apps/extension/src/priceWatch.ts';
+
+const S = 'https://shop.example';
+const DAY = 86_400_000;
+const add = async (title: string, size: string, over: Partial<ExtractedProductCandidate> = {}, returnDays?: number) => {
+  const slug = title.toLowerCase().replace(/ /g, '-');
+  const { item } = await upsertCapturedProduct({
+    candidate: { origin: S, productUrl: `${S}/products/${slug}`, title, variantLabel: size, priceMinor: 100000, currency: 'INR', quantity: 1, source: 'network', confidence: 0.95, ...over },
+    inStoreCart: true,
+    returnDays,
+  });
+  return item!;
+};
+
+beforeEach(async () => {
+  await Promise.all([db.items.clear(), db.stores.clear(), db.settings.clear()]);
+});
+
+describe('return reminders', () => {
+  it('reads how long a store takes things back', () => {
+    expect(['Free returns within 14 days', '7 day easy returns', '30-day return & exchange', 'Items can be returned up to 10 days after delivery', '15 days free exchange'].map(readReturnDays)).toEqual([14, 7, 30, 10, 15]);
+    expect(['Ships in 3 days', 'No returns', 'Sale ends in 2 days. Shop now', 'Returns accepted'].map(readReturnDays)).toEqual([null, null, null, null]);
+  });
+
+  it('never sets a reminder by itself, and mentions one that was set only once', async () => {
+    const shirt = await add('Linen Shirt', 'M', {}, 7);
+    await markStorePurchasedOnThankYou(S, null);
+    expect((await db.stores.get(S))?.returnDays).toBe(7);
+    expect(daysToReturn((await db.items.get(shirt.id))!)).toBeNull();
+    expect(await takeReturnReminders(Date.now() + 5 * DAY)).toEqual([]);
+    await setReturnBy(shirt.id, returnDeadline(Date.now(), 7));
+    const bought = (await db.items.get(shirt.id))!;
+    expect(daysToReturn(bought)).toBe(7);
+    expect(isReturnDue(bought)).toBe(false);
+    expect(await takeReturnReminders()).toEqual([]);
+    const later = Date.now() + 5 * DAY;
+    expect(isReturnDue(bought, later)).toBe(true);
+    expect((await takeReturnReminders(later)).map((i) => i.id)).toEqual([shirt.id]);
+    expect(await takeReturnReminders(later)).toEqual([]);
+    expect(isReturnDue(bought, Date.now() + 9 * DAY)).toBe(false);
+  });
+
+  it('can be removed again', async () => {
+    const shirt = await add('Linen Shirt', 'M');
+    await setItemsStatus([shirt.id], 'purchased');
+    expect(daysToReturn((await db.items.get(shirt.id))!)).toBeNull();
+    await setReturnBy(shirt.id, Date.now() + DAY);
+    expect(await takeReturnReminders()).toHaveLength(1);
+    await setReturnBy(shirt.id, null);
+    expect(await takeReturnReminders()).toEqual([]);
+  });
+});
+
+describe('usual size', () => {
+  it('needs a clear favourite at that store, for that kind of thing', async () => {
+    await add('Linen Shirt', 'M');
+    expect(await usualSize(S, 'clothes')).toBeNull();
+    await add('Cotton Shirt', 'Black / M');
+    expect(await usualSize(S, 'clothes')).toBe('M');
+    expect(await usualSize(S, 'footwear')).toBeNull();
+    expect(await usualSize('https://other.example', 'clothes')).toBeNull();
+    await add('Denim Shirt', 'L');
+    await add('Polo Shirt', 'L');
+    expect(await usualSize(S, 'clothes')).toBeNull();
+  });
+});
+
+describe('price watch', () => {
+  const item = (id: string, over: Partial<CartItemRecord> = {}) =>
+    ({ id, origin: `https://${id}.example`, productUrl: `https://${id}.example/products/a`, status: 'in_bag', priceMinor: 100, createdAt: 0, deletedAt: null, ...over }) as CartItemRecord;
+
+  it('looks at a few products, one per store, never too soon or where it is unwelcome', () => {
+    const now = 100 * DAY;
+    const items = [
+      item('a', { priceCheckedAt: now - 3 * DAY }), item('a2', { origin: 'https://a.example', priceCheckedAt: now - 2 * DAY }), item('b'), item('c', { priceCheckedAt: now - DAY / 2 }), item('d', { status: 'purchased' }),
+      item('e', { createdAt: now }), item('f'), item('g', { productUrl: 'https://g.example/' }), item('h', { isSample: true }), item('i', { priceCheckedAt: 1 }),
+    ];
+    expect(pickForCheck(items, new Set(['https://f.example']), now).map((i) => i.id)).toEqual(['b', 'i', 'a']);
+  });
+
+  it('knows when a page shows something else', () => {
+    expect(isSameProduct('Acme Linen Shirt White', 'Linen Shirt')).toBe(true);
+    expect(isSameProduct('New arrivals', 'Linen Shirt')).toBe(false);
+    expect(isSameProduct('Wool Shirt', 'Linen Shirt Relaxed Fit')).toBe(false);
+  });
+
+  it('reads the price from page source', () => {
+    const html = (data: object) => `<html><head><script type="application/ld+json" id=x>${JSON.stringify(data)}</script></head>`;
+    expect(extractFromHtml(html({ '@type': 'Product', name: 'Shirt', offers: { price: 899, priceCurrency: 'INR' } }), `${S}/p/1`)).toMatchObject({ title: 'Shirt', priceMinor: 89900, currency: 'INR' });
+    expect(extractFromHtml('<p>₹899</p>', `${S}/p/1`)).toBeNull();
+  });
+});
+
+describe('languages', () => {
+  it('follows the setting, then the browser, and falls back to English', () => {
+    expect(setLanguage('auto', 'hi-IN')).toBe('hi');
+    expect(t('{n} item|{n} items', { n: 2 })).toBe('2 चीज़ें');
+    expect(t('Not in the list')).toBe('Not in the list');
+    expect(setLanguage('en', 'hi-IN')).toBe('en');
+    expect(t('{n} item|{n} items', { n: 1 })).toBe('1 item');
+    expect(setLanguage('auto', 'en-US')).toBe('en');
+  });
+
+  it('has the same blanks to fill in as the English', () => {
+    const blanks = (s: string) => s.split('|').map((p) => Array.from(p.matchAll(/\{\w+\}/g), (m) => m[0]).sort().join());
+    for (const [en, hi] of Object.entries(HINDI)) expect(blanks(hi), en).toEqual(blanks(en));
+  });
+});

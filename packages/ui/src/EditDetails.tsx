@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CATEGORY_META, minorMultiplier, parsePrice, type CartItemRecord, type CategoryId } from '@onebag/core';
+import { CATEGORY_META, minorMultiplier, parsePrice, type CartItemRecord, type CategoryId, t } from '@onebag/core';
 
 export interface ItemDetailsPatch {
   category?: CategoryId;
@@ -40,7 +40,7 @@ export const EditDetails: React.FC<EditDetailsProps> = ({ item, onSave }) => {
     if (!manySizes && price.trim() !== asInput(item)) {
       const parsed = parsePrice(price, item.currency);
       if (!parsed) {
-        setMessage({ text: 'Enter a price above zero, for example 1499.', ok: false });
+        setMessage({ text: t('Enter a price above zero, for example 1499.'), ok: false });
         return;
       }
       patch.priceMinor = parsed.priceMinor;
@@ -49,7 +49,7 @@ export const EditDetails: React.FC<EditDetailsProps> = ({ item, onSave }) => {
       await onSave(item.id, patch);
       setMessage({ text: 'Saved.', ok: true });
     } catch {
-      setMessage({ text: "That couldn't be saved. Try again.", ok: false });
+      setMessage({ text: t("That couldn't be saved. Try again."), ok: false });
     }
   };
 
@@ -60,23 +60,23 @@ export const EditDetails: React.FC<EditDetailsProps> = ({ item, onSave }) => {
 
   return (
     <section className="ob-panel">
-      <h3 className="ob-panel-title">Your details</h3>
+      <h3 className="ob-panel-title">{t('Your details')}</h3>
       <form noValidate onSubmit={save} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="ob-field">
-          <label className="ob-label" htmlFor="ob-edit-note">Note to self</label>
+          <label className="ob-label" htmlFor="ob-edit-note">{t('Note to self')}</label>
           <textarea
             id="ob-edit-note"
             className="ob-input"
             rows={2}
             maxLength={280}
-            placeholder="Gift for Mum, wait for the sale…"
+            placeholder={t('Gift for Mum, wait for the sale…')}
             value={note}
             onChange={(e) => edit(setNote)(e.target.value)}
           />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: manySizes ? '1fr' : '1fr 1fr', gap: 10 }}>
           <div className="ob-field">
-            <label className="ob-label" htmlFor="ob-edit-category">Category</label>
+            <label className="ob-label" htmlFor="ob-edit-category">{t('Category')}</label>
             <select
               id="ob-edit-category"
               className="ob-select"
@@ -84,13 +84,13 @@ export const EditDetails: React.FC<EditDetailsProps> = ({ item, onSave }) => {
               onChange={(e) => edit(setCategory)(e.target.value as CategoryId)}
             >
               {(Object.keys(CATEGORY_META) as CategoryId[]).map((c) => (
-                <option key={c} value={c}>{CATEGORY_META[c].label}</option>
+                <option key={c} value={c}>{t(CATEGORY_META[c].label)}</option>
               ))}
             </select>
           </div>
           {!manySizes && (
             <div className="ob-field">
-              <label className="ob-label" htmlFor="ob-edit-price">Price each ({item.currency})</label>
+              <label className="ob-label" htmlFor="ob-edit-price">{t('Price each')} ({item.currency})</label>
               <input
                 id="ob-edit-price"
                 className="ob-input ob-tabular"
@@ -103,7 +103,7 @@ export const EditDetails: React.FC<EditDetailsProps> = ({ item, onSave }) => {
           )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <button type="submit" className="ob-btn ob-btn-secondary" disabled={!dirty}>Save</button>
+          <button type="submit" className="ob-btn ob-btn-secondary" disabled={!dirty}>{t('Save')}</button>
           {message && (
             <span role={message.ok ? 'status' : 'alert'} style={{ fontSize: 12.5, color: message.ok ? 'var(--ob-success)' : 'var(--ob-danger)' }}>
               {message.text}

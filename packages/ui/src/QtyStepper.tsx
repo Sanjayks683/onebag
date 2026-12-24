@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { t } from '@onebag/core';
 import { IconMinus, IconPlus, IconTrash } from './Icons.tsx';
 
 interface QtyStepperProps {
@@ -46,12 +47,12 @@ export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onC
   };
 
   return (
-    <div className="ob-stepper" role="group" aria-label={`Quantity for ${itemTitle}`}>
+    <div className="ob-stepper" role="group" aria-label={t('Quantity for {title}', { title: itemTitle })}>
       <button
         type="button"
         className="ob-step-btn"
         data-trash={isOne ? 'true' : 'false'}
-        aria-label={isOne ? `Remove ${itemTitle}` : `Decrease quantity for ${itemTitle}`}
+        aria-label={isOne ? t('Remove {title}', { title: itemTitle }) : `Decrease quantity for ${itemTitle}`}
         onClick={() => step(-1)}
       >
         {isOne ? <IconTrash key="trash" size={12.5} /> : <IconMinus key="minus" size={13} />}

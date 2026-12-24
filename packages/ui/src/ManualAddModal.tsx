@@ -7,6 +7,7 @@ import {
   safeHttpUrl,
   type CategoryId,
   type CurrencyCode,
+  t,
 } from '@onebag/core';
 import { IconClose } from './Icons.tsx';
 import { StoreLogoTile } from './StoreLogoTile.tsx';
@@ -76,25 +77,25 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
     setError(null);
 
     if (!title.trim()) {
-      setError('Enter a product name.');
+      setError(t('Enter a product name.'));
       return;
     }
     const parsedPrice = parsePrice(price, currency, defaultCurrency);
     if (!parsedPrice) {
-      setError('Enter a valid price (for example, 1499 or 49.99).');
+      setError(t('Enter a valid price (for example, 1499 or 49.99).'));
       return;
     }
 
     let safeUrl = url.trim();
     if (!safeUrl) safeUrl = `${PLACEHOLDER_ORIGIN}/item`;
     if (/^(javascript|data|vbscript|file):/i.test(safeUrl)) {
-      setError('Enter a valid http:// or https:// product URL.');
+      setError(t('That URL looks invalid.'));
       return;
     }
     if (!/^https?:\/\//i.test(safeUrl)) safeUrl = `https://${safeUrl}`;
     const validatedUrl = safeHttpUrl(safeUrl);
     if (!validatedUrl) {
-      setError('That URL looks invalid.');
+      setError(t('That URL looks invalid.'));
       return;
     }
     safeUrl = validatedUrl;
@@ -103,7 +104,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
     try {
       origin = new URL(safeUrl).origin;
     } catch {
-      setError('That URL looks invalid.');
+      setError(t('That URL looks invalid.'));
       return;
     }
 
@@ -132,7 +133,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
       setCategory('auto');
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save item.');
+      setError(err instanceof Error ? err.message : t('Could not save item.'));
     } finally {
       setSaving(false);
     }
@@ -144,7 +145,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
       className="ob-backdrop ob-backdrop-center"
       role="dialog"
       aria-modal="true"
-      aria-label="Add an item"
+      aria-label={t('Add an item')}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -152,9 +153,9 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
       <div className="ob-modal">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
           <h2 className="ob-serif" style={{ margin: 0, fontSize: 22, fontWeight: 500 }}>
-            Add an item
+            {t('Add an item')}
           </h2>
-          <button type="button" className="ob-icon-btn" aria-label="Close" onClick={onClose}>
+          <button type="button" className="ob-icon-btn" aria-label={t('Close')} onClick={onClose}>
             <IconClose />
           </button>
         </div>
@@ -167,13 +168,13 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
 
         <form noValidate onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="ob-field">
-            <label className="ob-label" htmlFor="ob-add-url">Product link (optional)</label>
+            <label className="ob-label" htmlFor="ob-add-url">{t('Product link (optional)')}</label>
             <input
               id="ob-add-url"
               className="ob-input"
               data-autofocus
               inputMode="url"
-              placeholder="https://www.zara.com/..."
+              placeholder={t('https://www.zara.com/...')}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
@@ -188,7 +189,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
                 return (
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 11.5, color: 'var(--ob-muted)', marginTop: 2 }}>
                     <StoreLogoTile name={name} origin={origin} logoDataUrl={null} size={18} />
-                    <span>Groups under <strong style={{ color: 'var(--ob-ink)' }}>{name}</strong></span>
+                    <span>{t('Groups under')}{' '}<strong style={{ color: 'var(--ob-ink)' }}>{name}</strong></span>
                   </div>
                 );
               } catch {
@@ -198,11 +199,11 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
           </div>
 
           <div className="ob-field">
-            <label className="ob-label" htmlFor="ob-add-title">Product name</label>
+            <label className="ob-label" htmlFor="ob-add-title">{t('Product name')}</label>
             <input
               id="ob-add-title"
               className="ob-input"
-              placeholder="Minimalist 10% Niacinamide Serum 30 ml"
+              placeholder={t('Minimalist 10% Niacinamide Serum 30 ml')}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
@@ -210,7 +211,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div className="ob-field">
-              <label className="ob-label" htmlFor="ob-add-price">Price</label>
+              <label className="ob-label" htmlFor="ob-add-price">{t('Price')}</label>
               <input
                 id="ob-add-price"
                 className="ob-input ob-tabular"
@@ -221,45 +222,45 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
               />
             </div>
             <div className="ob-field">
-              <label className="ob-label" htmlFor="ob-add-currency">Currency</label>
+              <label className="ob-label" htmlFor="ob-add-currency">{t('Currency')}</label>
               <select
                 id="ob-add-currency"
                 className="ob-select"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
               >
-                <option value="INR">INR (₹)</option>
-                <option value="USD">USD ($)</option>
-                <option value="EUR">EUR (€)</option>
-                <option value="GBP">GBP (£)</option>
-                <option value="AED">AED</option>
-                <option value="JPY">JPY (¥)</option>
+                <option value="INR">{t('INR (₹)')}</option>
+                <option value="USD">{t('USD ($)')}</option>
+                <option value="EUR">{t('EUR (€)')}</option>
+                <option value="GBP">{t('GBP (£)')}</option>
+                <option value="AED">{t('AED')}</option>
+                <option value="JPY">{t('JPY (¥)')}</option>
               </select>
             </div>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div className="ob-field">
-              <label className="ob-label" htmlFor="ob-add-variant">Size / shade / volume</label>
+              <label className="ob-label" htmlFor="ob-add-variant">{t('Size / shade / volume')}</label>
               <input
                 id="ob-add-variant"
                 className="ob-input"
-                placeholder="Size L · Black or 30 ml"
+                placeholder={t('Size L · Black or 30 ml')}
                 value={variant}
                 onChange={(e) => setVariant(e.target.value)}
               />
             </div>
             <div className="ob-field">
-              <label className="ob-label" htmlFor="ob-add-cat">Category</label>
+              <label className="ob-label" htmlFor="ob-add-cat">{t('Category')}</label>
               <select
                 id="ob-add-cat"
                 className="ob-select"
                 value={category}
                 onChange={(e) => setCategory(e.target.value as CategoryId | 'auto')}
               >
-                <option value="auto">Auto-detect</option>
+                <option value="auto">{t('Auto-detect')}</option>
                 {(Object.keys(CATEGORY_META) as CategoryId[]).map((c) => (
-                  <option key={c} value={c}>{CATEGORY_META[c].label}</option>
+                  <option key={c} value={c}>{t(CATEGORY_META[c].label)}</option>
                 ))}
               </select>
             </div>
@@ -271,28 +272,28 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
             style={{ width: 'fit-content' }}
             onClick={() => setShowMore((s) => !s)}
           >
-            {showMore ? 'Hide extra details' : 'Add brand, photo or fabric (optional)'}
+            {showMore ? t('Hide extra details') : t('Add brand, photo or fabric (optional)')}
           </button>
 
           {showMore && (
             <>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div className="ob-field">
-                  <label className="ob-label" htmlFor="ob-add-brand">Brand</label>
+                  <label className="ob-label" htmlFor="ob-add-brand">{t('Brand')}</label>
                   <input
                     id="ob-add-brand"
                     className="ob-input"
-                    placeholder="Uniqlo"
+                    placeholder={t('Uniqlo')}
                     value={brand}
                     onChange={(e) => setBrand(e.target.value)}
                   />
                 </div>
                 <div className="ob-field">
-                  <label className="ob-label" htmlFor="ob-add-img">Image URL</label>
+                  <label className="ob-label" htmlFor="ob-add-img">{t('Image URL')}</label>
                   <input
                     id="ob-add-img"
                     className="ob-input"
-                    placeholder="https://..."
+                    placeholder={t('https://...')}
                     value={imageUrl}
                     onChange={(e) => setImageUrl(e.target.value)}
                   />
@@ -300,11 +301,11 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
               </div>
 
               <div className="ob-field">
-                <label className="ob-label" htmlFor="ob-add-specs">Fabric or ingredients</label>
+                <label className="ob-label" htmlFor="ob-add-specs">{t('Fabric or ingredients')}</label>
                 <input
                   id="ob-add-specs"
                   className="ob-input"
-                  placeholder="100% Cotton  or  Aqua, Retinol, Squalane"
+                  placeholder={t('100% Cotton  or  Aqua, Retinol, Squalane')}
                   value={specs}
                   onChange={(e) => setSpecs(e.target.value)}
                 />
@@ -318,10 +319,10 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
             <button type="button" className="ob-btn ob-btn-secondary" onClick={onClose}>
-              Cancel
+              {t('Cancel')}
             </button>
             <button type="submit" className="ob-btn ob-btn-primary" disabled={saving}>
-              {saving ? 'Adding…' : 'Add to OneBag'}
+              {saving ? 'Adding…' : t('Add to OneBag')}
             </button>
           </div>
         </form>

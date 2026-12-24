@@ -288,3 +288,11 @@ export function safeOrigin(url: string): string {
     return url;
   }
 }
+
+/** Product data from a page's source text, for looking at a page without opening it. */
+export function extractFromHtml(html: string, pageUrl: string, variantHint?: string | null): ExtractedProductCandidate | null {
+  const scripts = Array.from(html.matchAll(/<script\b[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi), (m) => ({ textContent: m[1] }));
+  if (scripts.length === 0) return null;
+  // The reader only ever asks a page for these scripts
+  return extractFromJsonLd({ querySelectorAll: () => scripts } as unknown as Document, pageUrl, variantHint).candidate;
+}

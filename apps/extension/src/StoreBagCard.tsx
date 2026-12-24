@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { t } from '@onebag/core';
 import type { ExtractedProductCandidate, PlatformKind } from '@onebag/core';
 import { countMissingFromBag, type SyncChangeResult } from './db.ts';
 
@@ -106,13 +107,12 @@ export const StoreBagCard: React.FC<StoreBagCardProps> = ({ unitsOf, bagVersion,
   const key = view.kind === 'reload' ? `reload-${view.tabId}` : `${view.kind}-${view.status.origin}-${view.kind === 'missing' ? view.units : view.status.counter}`;
   if (hidden === key) return null;
 
-  const count = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
   const text =
     view.kind === 'missing'
-      ? { head: `${count(view.units)} in your ${view.status.storeName} bag`, copy: view.units === 1 ? "It isn't in OneBag yet." : "They aren't in OneBag yet.", button: view.units === 1 ? 'Add it' : `Add all ${view.units}` }
+      ? { head: t('{n} item in your {store} bag|{n} items in your {store} bag', { n: view.units, store: view.status.storeName }), copy: view.units === 1 ? t("It isn't in OneBag yet.") : t("They aren't in OneBag yet."), button: view.units === 1 ? t('Add it') : t('Add all {n}', { n: view.units }) }
       : view.kind === 'closed'
-        ? { head: `Your ${view.status.storeName} bag has ${count(view.status.counter ?? 0)}`, copy: 'Open it once and OneBag picks everything up.', button: 'Open the bag' }
-        : { head: "This page was open before OneBag started", copy: 'If it is a store, reload it so OneBag can see your bag.', button: 'Reload page' };
+        ? { head: t('Your {store} bag has {n} item|Your {store} bag has {n} items', { store: view.status.storeName, n: view.status.counter ?? 0 }), copy: t('Open it once and OneBag picks everything up.'), button: t('Open the bag') }
+        : { head: t('This page was open before OneBag started'), copy: t('If it is a store, reload it so OneBag can see your bag.'), button: t('Reload page') };
 
   const act = async () => {
     setBusy(true);
@@ -127,16 +127,16 @@ export const StoreBagCard: React.FC<StoreBagCardProps> = ({ unitsOf, bagVersion,
   };
 
   return (
-    <section className="ob-store-offer" aria-label="This store's bag">
+    <section className="ob-store-offer" aria-label={t("This store's bag")}>
       <div style={{ minWidth: 0, flex: 1 }}>
         <div style={{ fontSize: 13.5, fontWeight: 600 }}>{text.head}</div>
         <div style={{ fontSize: 12.5, color: 'var(--ob-muted)', marginTop: 2, lineHeight: 1.4 }}>{text.copy}</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
           <button type="button" className="ob-btn ob-btn-primary" style={{ padding: '8px 14px', fontSize: 12.5 }} disabled={busy} onClick={() => void act()}>
-            {busy ? 'One moment…' : text.button}
+            {busy ? t('One moment…') : text.button}
           </button>
           <button type="button" className="ob-text-btn" onClick={() => setHidden(key)}>
-            Not now
+            {t('Not now')}
           </button>
         </div>
       </div>

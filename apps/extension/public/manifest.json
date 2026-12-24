@@ -5,7 +5,9 @@
   "description": "See your clothing, shoe and beauty shopping bags together in one private place. No account, no ads, no tracking.",
   "permissions": [
     "sidePanel",
-    "favicon"
+    "favicon",
+    "alarms",
+    "notifications"
   ],
   "host_permissions": [
     "<all_urls>"

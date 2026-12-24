@@ -1,5 +1,5 @@
 import React from 'react';
-import { CATEGORY_COLORS, CATEGORY_META, formatMoney, type CategoryId, type CurrencyCode } from '@onebag/core';
+import { CATEGORY_COLORS, CATEGORY_META, formatMoney, type CategoryId, type CurrencyCode, t } from '@onebag/core';
 
 export interface CategorySlice {
   category: CategoryId;
@@ -47,7 +47,7 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
   return (
     <div className="ob-donut-wrap">
       <div className="ob-donut-figure" style={{ width: size, height: size }}>
-        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label="Spending breakdown by category">
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={t('Spending breakdown by category')}>
           <circle
             cx={center}
             cy={center}
@@ -71,14 +71,14 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
               transform={`rotate(-90 ${center} ${center})`}
               className="ob-donut-arc"
             >
-              <title>{`${CATEGORY_META[arc.category].label}: ${formatMoney(arc.amountMinor, currency)} (${arc.pct}%)`}</title>
+              <title>{`${t(CATEGORY_META[arc.category].label)}: ${formatMoney(arc.amountMinor, currency)} (${arc.pct}%)`}</title>
             </circle>
           ))}
         </svg>
         <div className="ob-donut-center">
           <span className="ob-donut-total ob-tabular">{formatMoney(totalMinor, currency)}</span>
           <span className="ob-donut-sub">
-            {itemCount} {itemCount === 1 ? 'item' : 'items'}
+            {t('{n} item|{n} items', { n: itemCount })}
           </span>
         </div>
       </div>
@@ -87,7 +87,7 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
         {arcs.map((arc) => (
           <li key={arc.category} className="ob-donut-legend-row">
             <span className="ob-donut-swatch" style={{ background: arc.color }} aria-hidden="true" />
-            <span className="ob-donut-label">{CATEGORY_META[arc.category].label}</span>
+            <span className="ob-donut-label">{t(CATEGORY_META[arc.category].label)}</span>
             <span className="ob-donut-pct ob-tabular">{arc.pct}%</span>
             <span className="ob-donut-amt ob-tabular">{formatMoney(arc.amountMinor, currency)}</span>
           </li>

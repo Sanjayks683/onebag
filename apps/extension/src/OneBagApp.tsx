@@ -23,8 +23,10 @@ import {
   type CartItemRecord,
   type CategoryId,
   type DepartmentId,
+  setLanguage,
   type OneBagSettings,
   type StoreRecord,
+  t,
 } from '@onebag/core';
 import {
   BrandMark,
@@ -61,6 +63,7 @@ import {
   restoreItemRecords,
   saveSettings,
   setItemsStatus,
+  setReturnBy,
   softDeleteItems,
   undoCapturedItem,
   updateExtensionBadge,
@@ -70,6 +73,7 @@ import {
   upsertCapturedProduct,
   type SyncChangeResult,
 } from './db.ts';
+import { PriceWatchOffer, ReturnsDue } from './CareCards.tsx';
 import { StoreBagCard, bringBagOver, readActiveBag } from './StoreBagCard.tsx';
 
 type DashTab = 'bag' | 'saved' | 'history' | 'insights' | 'settings';
@@ -77,7 +81,7 @@ type DashTab = 'bag' | 'saved' | 'history' | 'insights' | 'settings';
 const REMOVED_VISIBLE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const shorten = (text: string, max = 30): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
-const countLabel = (n: number, one = 'item', many = 'items'): string => `${n} ${n === 1 ? one : many}`;
+const countLabel = (n: number): string => t('{n} item|{n} items', { n });
 type SortMode = 'store' | 'price-desc' | 'price-asc' | 'recent';
 
 interface UndoToastState {
@@ -115,7 +119,7 @@ function getHeroTheme(dept: DepartmentId | 'all'): React.CSSProperties {
 
 /** Quiet placeholder while the bag is being read, instead of flashing the "your bag is empty" screen. */
 const BagSkeleton: React.FC<{ rows: number }> = ({ rows }) => (
-  <div className="ob-skeleton" role="status" aria-label="Loading your bag">
+  <div className="ob-skeleton" role="status" aria-label={t('Loading your bag')}>
     {Array.from({ length: rows }, (_, i) => (
       <div key={i} className="ob-skeleton-card" />
     ))}
@@ -172,7 +176,7 @@ function groupItemsByStore(items: CartItemRecord[]): Array<[string, CartItemReco
 }
 
 export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
-  const [tab, setTab] = useState<DashTab>('bag');
+  const [tab, setTab] = useState<DashTab>(() => (window.location.hash === '#history' ? 'history' : 'bag'));
   const [deptFilter, setDeptFilter] = useState<DepartmentId | 'all'>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryId | 'all'>('all');
   const [sortMode, setSortMode] = useState<SortMode>('store');
@@ -181,6 +185,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const [addOpen, setAddOpen] = useState(false);
   const [toast, setToast] = useState<UndoToastState | null>(null);
   const [localSettings, setLocalSettings] = useState<OneBagSettings>(DEFAULT_SETTINGS);
+  // Before any text is put together. The language is also the key of each screen, so all of it is drawn anew
+  const lang = setLanguage(localSettings.language);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [addNotice, setAddNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -367,7 +373,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     await updateItemVariantQty(id, variantLabel, nextQty);
     if (snapshot && nextQty <= 0) {
       setToast({
-        message: `Removed ${variantLabel} of ${shorten(snapshot.title, 24)}`,
+        message: t('Removed {size} of {title}', { size: variantLabel, title: shorten(snapshot.title, 24) }),
         restore: () => restoreItemRecords([snapshot]),
       });
     }
@@ -377,7 +383,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     const snapshot = await db.items.get(id);
     if (!snapshot) return;
     await softDeleteItems([id]);
-    setToast({ message: `Removed ${shorten(snapshot.title)}`, restore: () => restoreItemRecords([snapshot]) });
+    setToast({ message: t('Removed {title}', { title: shorten(snapshot.title) }), restore: () => restoreItemRecords([snapshot]) });
   };
 
   const handleSaveToggle = async (id: string) => {
@@ -386,7 +392,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     const nextStatus = snapshot.status === 'in_bag' ? 'saved' : 'in_bag';
     await setItemsStatus([id], nextStatus);
     setToast({
-      message: nextStatus === 'saved' ? 'Saved for later' : 'Moved to your bag',
+      message: nextStatus === 'saved' ? t('Saved for later') : t('Moved to your bag'),
       restore: () => restoreItemRecords([snapshot]),
     });
   };
@@ -395,13 +401,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     const snapshot = await db.items.get(id);
     if (!snapshot) return;
     await setItemsStatus([id], 'purchased');
-    setToast({ message: 'Marked as bought', restore: () => restoreItemRecords([snapshot]) });
+    setToast({ message: t('Marked as bought'), restore: () => restoreItemRecords([snapshot]) });
   };
 
   const handleRestoreFromHistory = async (item: CartItemRecord) => {
     await setItemsStatus([item.id], item.deletedAt ? item.status : 'in_bag');
     setToast({
-      message: `Put back ${shorten(item.title)}`,
+      message: t('Put back {title}', { title: shorten(item.title) }),
       // The record itself, untouched: it goes back to where it was in the history
       restore: async () => {
         await db.items.put(item);
@@ -418,7 +424,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     const targets = storeTargets(origin, scopedDept);
     if (targets.length === 0) return;
     await setItemsStatus(targets.map((i) => i.id), 'purchased');
-    setToast({ message: `Marked ${countLabel(targets.length)} as bought`, restore: () => restoreItemRecords(targets) });
+    setToast({ message: t('Marked {n} item as bought|Marked {n} items as bought', { n: targets.length }), restore: () => restoreItemRecords(targets) });
   };
 
   const handleClearBag = async () => {
@@ -428,25 +434,34 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     if (targets.length === 0) return;
     await softDeleteItems(targets.map((i) => i.id));
     setInspectItemId(null);
-    setToast({ message: `Cleared your bag (${countLabel(targets.length)})`, restore: () => restoreItemRecords(targets) });
+    setToast({ message: t('Cleared your bag ({n} item)|Cleared your bag ({n} items)', { n: targets.length }), restore: () => restoreItemRecords(targets) });
   };
 
   const sampleNotice = hasSampleItems && (
-    <section className="ob-store-offer" style={{ alignItems: 'center', gap: 12, justifyContent: 'space-between' }} aria-label="Example bag">
+    <section className="ob-store-offer" style={{ alignItems: 'center', gap: 12, justifyContent: 'space-between' }} aria-label={t('Example bag')}>
       <div style={{ fontSize: 13, lineHeight: 1.45 }}>
-        <strong style={{ fontWeight: 600 }}>This is an example bag.</strong> It disappears when you add something of your own.
+        <strong style={{ fontWeight: 600 }}>{t('This is an example bag.')}</strong>{' '}{t('It disappears when you add something of your own.')}
       </div>
       <button type="button" className="ob-btn ob-btn-secondary" style={{ padding: '7px 12px', fontSize: 12.5, flexShrink: 0 }} onClick={() => void clearSampleBag()}>
-        Remove example
+        {t('Remove example')}
       </button>
     </section>
+  );
+
+  const careCards = !loading && !hasSampleItems && (
+    <>
+      <ReturnsDue bought={boughtItems} stores={storesMap} onKeep={(id) => void setReturnBy(id, null)} />
+      {localSettings.priceWatch === null && inBagItems.length + savedItems.length >= 2 && (
+        <PriceWatchOffer onAnswer={(yes) => void handleUpdateSettings({ priceWatch: yes })} />
+      )}
+    </>
   );
 
   const handleClearStore = async (origin: string, scopedDept?: DepartmentId) => {
     const targets = storeTargets(origin, scopedDept);
     if (targets.length === 0) return;
     await softDeleteItems(targets.map((i) => i.id));
-    setToast({ message: `Removed ${countLabel(targets.length)}`, restore: () => restoreItemRecords(targets) });
+    setToast({ message: t('Removed {n} item|Removed {n} items', { n: targets.length }), restore: () => restoreItemRecords(targets) });
   };
 
   const handleIgnoreStore = async (origin: string) => {
@@ -467,7 +482,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     await db.stores.put(next);
     notifySync();
     setToast({
-      message: next.ignored ? `Paused ${displayName}: new items there won't be added` : `Resumed ${displayName}`,
+      message: next.ignored ? t("Paused {store}: new items there won't be added", { store: displayName }) : t('Resumed {store}', { store: displayName }),
       restore: async () => {
         await db.stores.put({ ...next, ignored: !next.ignored });
         notifySync();
@@ -480,7 +495,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     const text = buildShareText(deptItems, displayCurrency);
     if (window.matchMedia('(pointer: coarse)').matches && navigator.share) {
       try {
-        await navigator.share({ title: 'My bag', text });
+        await navigator.share({ title: t('My bag'), text });
       } catch {
         // Closed without sharing
       }
@@ -488,9 +503,9 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     }
     try {
       await navigator.clipboard.writeText(text);
-      setToast({ message: 'List copied. Paste it into a message to share it.' });
+      setToast({ message: t('List copied. Paste it into a message to share it.') });
     } catch {
-      setToast({ message: "Your browser didn't allow copying the list." });
+      setToast({ message: t("Your browser didn't allow copying the list.") });
     }
   };
 
@@ -567,7 +582,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     if (!item) return;
     setTab('bag');
     setToast({
-      message: captured.merged ? `Now ${item.quantity} × ${shorten(item.title, 26)}` : `Added ${shorten(item.title)}`,
+      message: captured.merged ? t('Now {n} × {title}', { n: item.quantity, title: shorten(item.title, 26) }) : t('Added {title}', { title: shorten(item.title) }),
       restore: () =>
         previousItemSnapshot
           ? restoreItemRecords([previousItemSnapshot])
@@ -577,13 +592,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
   const announceBrought = (res: SyncChangeResult | null, storeName: string) => {
     if (!res || res.changedCount === 0) {
-      setToast({ message: `Nothing new in your ${storeName} bag` });
+      setToast({ message: t('Nothing new in your {store} bag', { store: storeName }) });
       return;
     }
     const n = res.addedUnits ?? 0;
     setTab('bag');
     setToast({
-      message: n > 0 ? `Added ${n} ${n === 1 ? 'item' : 'items'} from ${shorten(storeName)}` : `Updated your ${shorten(storeName)} items`,
+      message: n > 0 ? t('Added {n} item from {store}|Added {n} items from {store}', { n, store: shorten(storeName) }) : t('Updated your {store} items', { store: shorten(storeName) }),
       restore: () => restoreItemRecords(res.restoreRecords, res.createdIds),
     });
   };
@@ -627,11 +642,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         res = await readActiveTab();
       }
       if (!res?.candidate?.title) {
-        openAddForm("OneBag couldn't read a product on this page. You can fill it in here.");
+        openAddForm(t("OneBag couldn't read a product on this page. You can fill it in here."));
         return;
       }
       if (storesMap.get(res.candidate.origin)?.ignored) {
-        openAddForm(`${storesMap.get(res.candidate.origin)!.displayName} is paused. Resume it under Settings → Advanced options to add from there.`);
+        openAddForm(t('{store} is paused. Resume it in Settings, under Stores, to add from there.', { store: storesMap.get(res.candidate.origin)!.displayName }));
         return;
       }
       const rawCandidate = res.candidate as Parameters<typeof upsertCapturedProduct>[0]['candidate'];
@@ -659,7 +674,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       });
       announceAdded(captured);
     } catch {
-      openAddForm("OneBag couldn't add this page. You can fill it in here.");
+      openAddForm(t("OneBag couldn't add this page. You can fill it in here."));
     } finally {
       setAdding(false);
     }
@@ -697,7 +712,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     notifySync();
     await updateExtensionBadge();
     setToast({
-      message: `Switched to ${storeName} · saved ${formatMoney(offer.savingsMinor ?? 0, offer.currency)}`,
+      message: t('Switched to {store} · saved {amount}', { store: storeName, amount: formatMoney(offer.savingsMinor ?? 0, offer.currency) }),
       restore: () => restoreItemRecords([snapshot]),
     });
   };
@@ -706,7 +721,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     if (!item.gtin) return;
     const info = await fetchOpenBeautyFactsInci(item.gtin);
     if (!info?.ingredientsText) {
-      throw new Error('No ingredient record found in Open Beauty Facts for this barcode.');
+      throw new Error(t('No ingredient record found in Open Beauty Facts for this barcode.'));
     }
     await db.items.update(item.id, {
       ingredientsRaw: info.ingredientsText,
@@ -759,7 +774,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const renderDepartmentTabs = () => {
     if (populatedDepts.length <= 1) return null;
     return (
-      <div className="ob-dept-tabs" role="tablist" aria-label="Department sections">
+      <div className="ob-dept-tabs" role="tablist" aria-label={t('Department sections')}>
         <button
           type="button"
           role="tab"
@@ -775,7 +790,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           }
           onClick={() => selectDepartment('all')}
         >
-          All
+          {t('All')}
           <span className="ob-dept-count">{bagTotalUnits}</span>
         </button>
         {populatedDepts.map((deptId) => {
@@ -799,7 +814,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               onClick={() => selectDepartment(deptId)}
             >
               <span className="ob-dept-dot" aria-hidden="true" />
-              {meta.shortLabel}
+              {t(meta.shortLabel)}
               <span className="ob-dept-count">{count}</span>
             </button>
           );
@@ -821,7 +836,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         key={deptId}
         id={`dept-section-${deptId}`}
         className="ob-dept-section"
-        aria-label={`${meta.label} items`}
+        aria-label={t(meta.label)}
         style={
           {
             '--dept-accent': meta.accent,
@@ -835,9 +850,9 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           <div className="ob-dept-divider">
             <div className="ob-dept-divider-left">
               <span className="ob-dept-pill-dot" aria-hidden="true" />
-              <span className="ob-dept-divider-title">{meta.label}</span>
+              <span className="ob-dept-divider-title">{t(meta.label)}</span>
               <span className="ob-dept-divider-meta">
-                {units} {units === 1 ? 'item' : 'items'}
+                {countLabel(units)}
               </span>
             </div>
             <div className="ob-dept-divider-right">
@@ -850,7 +865,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 style={{ color: meta.accent }}
                 onClick={() => selectDepartment(deptId)}
               >
-                Open tab →
+                {t('Open tab →')}
               </button>
             </div>
           </div>
@@ -896,32 +911,32 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   // Sidepanel Mode (Chrome MV3 persistent panel)
   if (isCompact) {
     return (
-      <div className="ob-sidepanel-shell">
+      <div className="ob-sidepanel-shell" key={lang} lang={lang}>
         <header className="ob-topbar" style={{ padding: '12px 14px' }}>
           <div className="ob-brand" style={{ fontSize: 18 }}>
             <BrandMark size={20} />
-            <span>OneBag</span>
+            <span>{t('OneBag')}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <button
               type="button"
               className="ob-icon-btn"
-              aria-label="Add this page"
-              title="Add this page"
+              aria-label={t('Add this page')}
+              title={t('Add this page')}
               aria-busy={adding}
               disabled={adding}
               onClick={() => void handleAddActiveTab()}
             >
               {adding ? <span className="ob-spinner" aria-hidden="true" /> : <IconPlus size={16} />}
             </button>
-            <button type="button" className="ob-icon-btn" aria-label="Open full dashboard" title="Open full dashboard" onClick={openFullDashboard}>
+            <button type="button" className="ob-icon-btn" aria-label={t('Open full dashboard')} title={t('Open full dashboard')} onClick={openFullDashboard}>
               <IconExpand size={14} />
             </button>
             <button
               type="button"
               className="ob-icon-btn"
-              aria-label={tab === 'settings' ? 'Close settings' : 'Open settings'}
-              title={tab === 'settings' ? 'Back to bag' : 'Settings'}
+              aria-label={tab === 'settings' ? t('Close settings') : t('Open settings')}
+              title={tab === 'settings' ? t('Back to bag') : t('Settings')}
               data-active={tab === 'settings' ? 'true' : undefined}
               onClick={() => setTab((t) => (t === 'settings' ? 'bag' : 'settings'))}
             >
@@ -939,6 +954,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               onBrought={announceBrought}
             />
           )}
+          {tab !== 'settings' && careCards}
           {tab === 'settings' ? (
             <SettingsView
               settings={localSettings}
@@ -957,7 +973,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           ) : inBagItems.length === 0 ? (
             <EmptyState
               compact
-              addLabel="Add This Page"
+              addLabel={t('Add This Page')}
               onAddManual={() => void handleAddActiveTab()}
               onLoadSample={() => void loadSampleBag()}
             />
@@ -980,16 +996,16 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 <div className="ob-note-strip">
                   <span>{beautyConflicts.find((c) => c.severity === 'high')?.title}</span>
                   <button type="button" className="ob-text-btn" data-tone="accent" onClick={openFullDashboard}>
-                    View
+                    {t('View')}
                   </button>
                 </div>
               )}
 
               {shownDept === 'wardrobe' && wardrobeOverlaps.length > 0 && (
                 <div className="ob-note-strip" style={{ background: DEPARTMENT_META.wardrobe.wash, borderColor: DEPARTMENT_META.wardrobe.border, color: DEPARTMENT_META.wardrobe.accentDeep }}>
-                  <span>{wardrobeOverlaps[0]!.itemIds.length} similar {wardrobeOverlaps[0]!.label.toLowerCase()}</span>
+                  <span>{t('{n} similar: {what}', { n: wardrobeOverlaps[0]!.itemIds.length, what: wardrobeOverlaps[0]!.label.toLowerCase() })}</span>
                   <button type="button" className="ob-text-btn" style={{ color: DEPARTMENT_META.wardrobe.accent }} onClick={openFullDashboard}>
-                    Compare
+                    {t('Compare')}
                   </button>
                 </div>
               )}
@@ -1001,20 +1017,19 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           <footer className="ob-sidepanel-footer">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
               <span style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
-                {deptTotalUnits} {deptTotalUnits === 1 ? 'item' : 'items'} · {deptStoreOrigins.length}{' '}
-                {deptStoreOrigins.length === 1 ? 'store' : 'stores'}
+                {countLabel(deptTotalUnits)} · {t('{n} store|{n} stores', { n: deptStoreOrigins.length })}
               </span>
               <span key={`${deptTotalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 16, fontWeight: 600 }}>
                 {formatMoney(deptTotalMinor, displayCurrency)}
               </span>
             </div>
             <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%' }} onClick={openFullDashboard}>
-              Open Full Dashboard
+              {t('Open Full Dashboard')}
               <span className="ob-arrow">→</span>
             </button>
             {!hasSampleItems && (
               <button type="button" className="ob-text-btn" data-tone="danger" style={{ alignSelf: 'center' }} onClick={() => void handleClearBag()}>
-                Clear bag
+                {t('Clear bag')}
               </button>
             )}
           </footer>
@@ -1060,28 +1075,27 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     );
   }
 
-  // Full Editorial Boutique Dashboard View
-  const heroTitle = effectiveDept === 'all' ? 'Your bag' : DEPARTMENT_META[effectiveDept].label;
+  const heroTitle = effectiveDept === 'all' ? t('Your bag') : t(DEPARTMENT_META[effectiveDept].label);
   const heroSubtitle =
     effectiveDept === 'all'
-      ? `${deptTotalUnits} ${deptTotalUnits === 1 ? 'item' : 'items'} · ${deptStoreOrigins.length} ${deptStoreOrigins.length === 1 ? 'store' : 'stores'} · ${populatedDepts.length} ${populatedDepts.length === 1 ? 'department' : 'departments'}`
-      : `${DEPARTMENT_META[effectiveDept].subtitle} · ${deptTotalUnits} ${deptTotalUnits === 1 ? 'item' : 'items'} across ${deptStoreOrigins.length} ${deptStoreOrigins.length === 1 ? 'store' : 'stores'}`;
+      ? [countLabel(deptTotalUnits), t('{n} store|{n} stores', { n: deptStoreOrigins.length }), t('{n} department|{n} departments', { n: populatedDepts.length })].join(' · ')
+      : [t(DEPARTMENT_META[effectiveDept].subtitle), countLabel(deptTotalUnits), t('{n} store|{n} stores', { n: deptStoreOrigins.length })].join(' · ');
 
   return (
-    <div style={{ minHeight: '100vh' }}>
+    <div style={{ minHeight: '100vh' }} key={lang} lang={lang}>
       <header className="ob-topbar">
         <div className="ob-topbar-left">
           <a href="#bag" className="ob-brand" onClick={(e) => { e.preventDefault(); setTab('bag'); }}>
             <BrandMark size={22} />
-            <span>OneBag</span>
+            <span>{t('OneBag')}</span>
           </a>
-          <nav className="ob-nav" aria-label="Primary">
+          <nav className="ob-nav" aria-label={t('Primary')}>
             {([
-              ['bag', `Bag${inBagItems.length ? ` (${bagTotalUnits})` : ''}`],
-              ['saved', `Saved${savedItems.length ? ` (${savedItems.length})` : ''}`],
-              ['history', 'History'],
-              ['insights', 'Insights'],
-              ['settings', 'Settings'],
+              ['bag', `${t('Bag')}${inBagItems.length ? ` (${bagTotalUnits})` : ''}`],
+              ['saved', `${t('Saved')}${savedItems.length ? ` (${savedItems.length})` : ''}`],
+              ['history', t('History')],
+              ['insights', t('Insights')],
+              ['settings', t('Settings')],
             ] as Array<[DashTab, string]>).map(([key, label]) => (
               <button
                 key={key}
@@ -1098,12 +1112,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         </div>
 
         <button type="button" className="ob-btn ob-btn-secondary" onClick={() => openAddForm()}>
-          <IconPlus size={13} /> Add Item
+          <IconPlus size={13} />{' '}{t('Add Item')}
         </button>
       </header>
 
       <main className="ob-dash-shell">
         {tab !== 'settings' && sampleNotice}
+        {tab === 'bag' && careCards}
 
         {tab === 'bag' && (
           loading ? (
@@ -1168,8 +1183,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                           className="ob-input"
                           style={{ paddingLeft: 32, paddingTop: 7, paddingBottom: 7, borderRadius: 999, fontSize: 12.5 }}
                           type="search"
-                          aria-label="Filter products"
-                          placeholder="Filter products…"
+                          aria-label={t('Filter products')}
+                          placeholder={t('Filter products…')}
                           value={search}
                           onChange={(e) => setSearch(e.target.value)}
                         />
@@ -1177,15 +1192,15 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     )}
                     <select
                       className="ob-select"
-                      aria-label="Sort items"
+                      aria-label={t('Sort items')}
                       style={{ width: 'auto', padding: '7px 12px', fontSize: 12.5, borderRadius: 999 }}
                       value={sortMode}
                       onChange={(e) => setSortMode(e.target.value as SortMode)}
                     >
-                      <option value="store">By store</option>
-                      <option value="price-desc">Highest price</option>
-                      <option value="price-asc">Lowest price</option>
-                      <option value="recent">Recently added</option>
+                      <option value="store">{t('By store')}</option>
+                      <option value="price-desc">{t('Highest price')}</option>
+                      <option value="price-asc">{t('Lowest price')}</option>
+                      <option value="recent">{t('Recently added')}</option>
                     </select>
                   </div>
                 </div>
@@ -1193,7 +1208,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 {/* Item Sections — Strictly Separated by Department */}
                 {filteredItems.length === 0 ? (
                   <div className="ob-panel" style={{ textAlign: 'center', padding: 28, color: 'var(--ob-muted)' }}>
-                    No items match that filter.{' '}
+                    {t('No items match that filter.')}{' '}
                     <button
                       type="button"
                       className="ob-text-btn"
@@ -1202,7 +1217,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                         setSearch('');
                       }}
                     >
-                      Reset filters
+                      {t('Reset filters')}
                     </button>
                   </div>
                 ) : sortMode === 'store' ? (
@@ -1242,7 +1257,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               <aside className="ob-sticky-col">
                 <div className="ob-summary-card" style={getHeroTheme(effectiveDept)}>
                   <h2 className="ob-serif" style={{ margin: 0, fontSize: 21, fontWeight: 500 }}>
-                    {effectiveDept === 'all' ? 'Summary' : `${DEPARTMENT_META[effectiveDept].shortLabel} summary`}
+                    {effectiveDept === 'all' ? t('Summary') : t('Summary')}
                   </h2>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 7, fontSize: 13 }}>
@@ -1274,7 +1289,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                             >
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
                                 <span style={{ width: 8, height: 8, borderRadius: 999, background: meta.accent }} aria-hidden="true" />
-                                <span>{meta.label}</span>
+                                <span>{t(meta.label)}</span>
                               </span>
                               <span className="ob-tabular">{formatMoney(sub, displayCurrency)}</span>
                             </button>
@@ -1331,7 +1346,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                   </div>
 
                   <div style={{ borderTop: '1px solid var(--ob-border)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    <span style={{ fontSize: 13, fontWeight: 600 }}>Estimated subtotal</span>
+                    <span style={{ fontSize: 13, fontWeight: 600 }}>{t('Estimated subtotal')}</span>
                     <span key={`${deptTotalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 19, fontWeight: 600 }}>
                       {formatMoney(deptTotalMinor, displayCurrency)}
                     </span>
@@ -1350,7 +1365,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                         color: 'var(--ob-success)',
                       }}
                     >
-                      <span>Verified cheaper matches</span>
+                      <span>{t('Verified cheaper matches')}</span>
                       <strong className="ob-tabular">−{formatMoney(deptSavingsMinor, displayCurrency)}</strong>
                     </div>
                   )}
@@ -1363,22 +1378,22 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                   />
 
                   <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%' }} onClick={() => setTab('insights')}>
-                    See Insights
+                    {t('See Insights')}
                     <span className="ob-arrow">→</span>
                   </button>
 
                   <div style={{ display: 'flex', justifyContent: 'center', gap: 20, flexWrap: 'wrap' }}>
                     <button type="button" className="ob-text-btn" onClick={() => void handleShare()}>
-                      Share this list
+                      {t('Share this list')}
                     </button>
                     {!localSettings.monthlyBudgetMinor && (
                       <button type="button" className="ob-text-btn" onClick={() => setTab('settings')}>
-                        Set a monthly budget
+                        {t('Set a monthly budget')}
                       </button>
                     )}
                     {!hasSampleItems && (
                       <button type="button" className="ob-text-btn" data-tone="danger" onClick={() => void handleClearBag()}>
-                        Clear entire bag
+                        {t('Clear entire bag')}
                       </button>
                     )}
                   </div>
@@ -1391,11 +1406,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         {tab === 'saved' && (
           <div style={{ maxWidth: 820, display: 'flex', flexDirection: 'column', gap: 18 }}>
             <h1 className="ob-serif" style={{ margin: 0, fontSize: 32, fontWeight: 500 }}>
-              Saved for later
+              {t('Saved for later')}
             </h1>
             {savedItems.length === 0 ? (
               <div className="ob-panel" style={{ padding: 28, color: 'var(--ob-muted)' }}>
-                Items you pause from your bag land here so you can rethink purchases without losing links.
+                {t('Items you pause from your bag land here so you can rethink purchases without losing links.')}
               </div>
             ) : (
               DEPARTMENT_ORDER.filter((d) => savedByDept[d].length > 0).map((d) => {
@@ -1416,8 +1431,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     <div className="ob-dept-divider">
                       <div className="ob-dept-divider-left">
                         <span className="ob-dept-pill-dot" aria-hidden="true" />
-                        <span className="ob-dept-divider-title">{meta.label}</span>
-                        <span className="ob-dept-divider-meta">{savedByDept[d].length} saved</span>
+                        <span className="ob-dept-divider-title">{t(meta.label)}</span>
+                        <span className="ob-dept-divider-meta">{countLabel(savedByDept[d].length)}</span>
                       </div>
                     </div>
                     <div className="ob-store-card">
@@ -1447,7 +1462,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         {tab === 'history' && (
           <div style={{ maxWidth: 820 }}>
             <h1 className="ob-serif" style={{ margin: '0 0 16px', fontSize: 32, fontWeight: 500 }}>
-              History
+              {t('History')}
             </h1>
             <HistoryView
               bought={boughtItems}
@@ -1456,6 +1471,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               displayCurrency={displayCurrency}
               onOpen={(item) => setInspectItemId(item.id)}
               onRestore={(item) => void handleRestoreFromHistory(item)}
+              onSetReturnBy={(id, returnBy) => void setReturnBy(id, returnBy)}
             />
           </div>
         )}
@@ -1463,7 +1479,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         {tab === 'insights' && (
           <div>
             <h1 className="ob-serif" style={{ margin: '0 0 16px', fontSize: 32, fontWeight: 500 }}>
-              Bag insights
+              {t('Bag insights')}
             </h1>
             <InsightsView
               items={allItems}
@@ -1483,7 +1499,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         {tab === 'settings' && (
           <div>
             <h1 className="ob-serif" style={{ margin: '0 0 16px', fontSize: 32, fontWeight: 500 }}>
-              Settings
+              {t('Settings')}
             </h1>
             <SettingsView
               settings={localSettings}

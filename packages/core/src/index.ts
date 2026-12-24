@@ -17,3 +17,5 @@ export * from './insights/index.ts';
 export * from './sampleData.ts';
 export * from './backup.ts';
 export * from './insights/priceChange.ts';
+export * from './insights/returns.ts';
+export * from './i18n.ts';

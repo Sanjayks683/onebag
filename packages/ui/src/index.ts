@@ -18,3 +18,4 @@ export * from './UndoToast.tsx';
 export * from './useDialog.ts';
 export * from './EditDetails.tsx';
 export * from './Welcome.tsx';
+export * from './ReturnControl.tsx';

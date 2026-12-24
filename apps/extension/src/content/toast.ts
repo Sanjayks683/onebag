@@ -1,3 +1,5 @@
+import { t } from '@onebag/core';
+
 const TOAST_MS = 5000;
 
 /** Small Shadow-DOM-isolated toast, with an Undo button when there is an `undoMessage` to send. Stays while hovered or focused. */
@@ -58,7 +60,7 @@ export function showToast(text: string, dotColor: string, undoMessage?: Record<s
   label.className = 'label';
   label.textContent = text;
   const undoBtn = document.createElement('button');
-  undoBtn.textContent = action?.label ?? (undoMessage ? 'Undo' : 'OK');
+  undoBtn.textContent = action?.label ?? t(undoMessage ? 'Undo' : 'OK');
   undoBtn.addEventListener('click', () => {
     if (action) action.run();
     else if (undoMessage) void chrome.runtime.sendMessage(undoMessage).catch(() => {});

@@ -15,6 +15,7 @@ import {
   type CategoryId,
   type DepartmentId,
   type OneBagSettings,
+  t,
 } from '@onebag/core';
 import { CategoryDonut } from './CategoryDonut.tsx';
 
@@ -119,7 +120,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   if (active.length === 0) {
     return (
       <div className="ob-panel" style={{ padding: 32, textAlign: 'center', color: 'var(--ob-muted)' }}>
-        Add items to your bag to unlock department spend charts, wardrobe overlap checks, and skincare routine planning.
+        {t('Add items to your bag to unlock department spend charts, wardrobe overlap checks, and skincare routine planning.')}
       </div>
     );
   }
@@ -128,7 +129,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} className="ob-enter">
       {/* Department Filter Pills (auto-hides empty departments) */}
       {populatedDepts.length > 1 && (
-        <div className="ob-dept-tabs" role="tablist" aria-label="Filter insights by department">
+        <div className="ob-dept-tabs" role="tablist" aria-label={t('Filter insights by department')}>
           <button
             type="button"
             role="tab"
@@ -144,7 +145,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
             }
             onClick={() => setDept('all')}
           >
-            All
+            {t('All')}
             <span className="ob-dept-count">{active.reduce((s, i) => s + i.quantity, 0)}</span>
           </button>
           {populatedDepts.map((d) => {
@@ -168,7 +169,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                 onClick={() => setDept(d)}
               >
                 <span className="ob-dept-dot" aria-hidden="true" />
-                {meta.shortLabel}
+                {t(meta.shortLabel)}
                 <span className="ob-dept-count">{count}</span>
               </button>
             );
@@ -180,7 +181,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
         <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-ink)' } as React.CSSProperties}>
           <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
-            {effectiveDept === 'all' ? 'Total bag value' : `${DEPARTMENT_META[effectiveDept].shortLabel} total`}
+            {effectiveDept === 'all' ? t('Total bag value') : t('{name} total', { name: t(DEPARTMENT_META[effectiveDept].shortLabel) })}
           </div>
           <div className="ob-tabular" style={{ fontSize: 22, fontWeight: 600, marginTop: 4 }}>
             {formatMoney(totalMinor, displayCurrency)}
@@ -189,7 +190,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
 
         {savingsTotalMinor > 0 && (
           <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-success)' } as React.CSSProperties}>
-            <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>Verified savings</div>
+            <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>{t('Verified savings')}</div>
             <div className="ob-tabular" style={{ fontSize: 22, fontWeight: 600, marginTop: 4, color: 'var(--ob-success)' }}>
               {formatMoney(savingsTotalMinor, displayCurrency)}
             </div>
@@ -198,7 +199,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
 
         {(effectiveDept === 'all' || effectiveDept === 'wardrobe') && wardrobeItems.length > 0 && (
           <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-wardrobe)' } as React.CSSProperties}>
-            <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>Wardrobe overlaps</div>
+            <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>{t('Wardrobe overlaps')}</div>
             <div
               className="ob-tabular"
               style={{ fontSize: 22, fontWeight: 600, marginTop: 4, color: wardrobeOverlaps.length > 0 ? 'var(--ob-wardrobe)' : 'var(--ob-ink)' }}
@@ -210,7 +211,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
 
         {(effectiveDept === 'all' || effectiveDept === 'beauty') && beautyItems.length > 0 && (
           <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-beauty)' } as React.CSSProperties}>
-            <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>Skincare alerts</div>
+            <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>{t('Skincare alerts')}</div>
             <div
               className="ob-tabular"
               style={{ fontSize: 22, fontWeight: 600, marginTop: 4, color: beautyAlertCount > 0 ? 'var(--ob-rose)' : 'var(--ob-beauty)' }}
@@ -224,7 +225,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
       {/* Zero-dep SVG Spend Donut */}
       <section className="ob-panel">
         <h2 className="ob-serif" style={{ margin: '0 0 16px', fontSize: 21, fontWeight: 500 }}>
-          Spending breakdown
+          {t('Spending breakdown')}
         </h2>
         <CategoryDonut
           slices={catSlices}
@@ -238,7 +239,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
       {(effectiveDept === 'all' || effectiveDept === 'wardrobe') && wardrobeItems.length > 0 && (
         <section
           className="ob-insight-dept"
-          aria-label="Wardrobe insights"
+          aria-label={t('Wardrobe insights')}
           style={
             {
               '--dept-accent': DEPARTMENT_META.wardrobe.accent,
@@ -248,16 +249,16 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
         >
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
             <h2 className="ob-serif" style={{ margin: 0, fontSize: 22, fontWeight: 500, color: DEPARTMENT_META.wardrobe.accentDeep }}>
-              Wardrobe
+              {t('Wardrobe')}
             </h2>
             <span style={{ fontSize: 12.5, color: 'var(--ob-muted)' }}>
-              Clothes & footwear only
+              {t('Clothes & footwear only')}
             </span>
           </div>
 
           {wardrobeOverlaps.length === 0 && wardrobeFabricNotes.length === 0 && wardrobeDeals.length === 0 ? (
             <div style={{ fontSize: 13, color: 'var(--ob-muted)' }}>
-              No duplicate silhouettes or fabric flags found in your wardrobe items.
+              {t('No duplicate silhouettes or fabric flags found in your wardrobe items.')}
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -276,7 +277,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                       {group.itemIds.length}× {group.label}
                     </strong>
                     <span className="ob-tabular" style={{ fontSize: 12.5, color: DEPARTMENT_META.wardrobe.accent, fontWeight: 600 }}>
-                      {formatMoney(group.totalMinor, displayCurrency)} combined
+                      {t('{amount} together', { amount: formatMoney(group.totalMinor, displayCurrency) })}
                     </span>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -294,7 +295,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                               {formatMoney(convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency), displayCurrency)}
                             </span>
                             <button type="button" className="ob-text-btn" onClick={() => onSaveForLater(item.id)}>
-                              Save instead
+                              {t('Save instead')}
                             </button>
                           </div>
                         </div>
@@ -325,7 +326,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                     <div style={{ color: 'var(--ob-muted)', fontSize: 12, marginTop: 2 }}>{item.fabric?.note}</div>
                   </div>
                   <button type="button" className="ob-text-btn" onClick={() => onOpenInsights(item)}>
-                    View details
+                    {t('View details')}
                   </button>
                 </div>
               ))}
@@ -352,7 +353,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                     <div>
                       <div style={{ fontWeight: 600, color: 'var(--ob-ink)' }}>{item.title}</div>
                       <div style={{ color: 'var(--ob-success)', fontSize: 12, marginTop: 2 }}>
-                        Save {formatMoney(saved, displayCurrency)} at {best.merchant}
+                        {t('Save {amount} at {store}', { amount: formatMoney(saved, displayCurrency), store: best.merchant })}
                       </div>
                     </div>
                     {onSwitchCheaper && (
@@ -362,7 +363,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                         style={{ padding: '6px 11px', fontSize: 12, borderColor: 'var(--ob-success-line)', color: 'var(--ob-success)' }}
                         onClick={() => onSwitchCheaper(item.id)}
                       >
-                        Switch store
+                        {t('Switch store')}
                       </button>
                     )}
                   </div>
@@ -377,7 +378,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
       {(effectiveDept === 'all' || effectiveDept === 'beauty') && beautyItems.length > 0 && (
         <section
           className="ob-insight-dept"
-          aria-label="Beauty insights"
+          aria-label={t('Beauty insights')}
           style={
             {
               '--dept-accent': DEPARTMENT_META.beauty.accent,
@@ -387,10 +388,10 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
         >
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
             <h2 className="ob-serif" style={{ margin: 0, fontSize: 22, fontWeight: 500, color: DEPARTMENT_META.beauty.accentDeep }}>
-              Beauty
+              {t('Beauty')}
             </h2>
             <span style={{ fontSize: 12.5, color: 'var(--ob-muted)' }}>
-              Skincare, makeup & haircare only
+              {t('Skincare, makeup & haircare only')}
             </span>
           </div>
 
@@ -403,8 +404,8 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                   data-tone={c.severity === 'compatible' ? 'success' : 'accent'}
                   style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}
                 >
-                  <strong style={{ fontSize: 12.5 }}>{c.title}</strong>
-                  <span style={{ fontWeight: 400 }}>{c.detail}</span>
+                  <strong style={{ fontSize: 12.5 }}>{t(c.title)}</strong>
+                  <span style={{ fontWeight: 400 }}>{t(c.detail)}</span>
                 </div>
               ))}
             </div>
@@ -434,7 +435,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                     <div>
                       <div style={{ fontWeight: 600, color: 'var(--ob-ink)' }}>{item.title}</div>
                       <div style={{ color: 'var(--ob-success)', fontSize: 12, marginTop: 2 }}>
-                        Save {formatMoney(saved, displayCurrency)} at {best.merchant}
+                        {t('Save {amount} at {store}', { amount: formatMoney(saved, displayCurrency), store: best.merchant })}
                       </div>
                     </div>
                     {onSwitchCheaper && (
@@ -444,7 +445,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                         style={{ padding: '6px 11px', fontSize: 12, borderColor: 'var(--ob-success-line)', color: 'var(--ob-success)' }}
                         onClick={() => onSwitchCheaper(item.id)}
                       >
-                        Switch store
+                        {t('Switch store')}
                       </button>
                     )}
                   </div>
@@ -455,14 +456,14 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
             {[
-              { slot: 'am', label: 'AM Routine', list: beautyRoutine.am },
-              { slot: 'pm-a', label: 'PM · Night A', list: beautyRoutine.pmNightA },
-              { slot: 'pm-b', label: 'PM · Night B', list: beautyRoutine.pmNightB },
+              { slot: 'am', label: t('AM Routine'), list: beautyRoutine.am },
+              { slot: 'pm-a', label: t('PM · Night A'), list: beautyRoutine.pmNightA },
+              { slot: 'pm-b', label: t('PM · Night B'), list: beautyRoutine.pmNightB },
             ].map((col) => (
               <div key={col.slot} className="ob-routine-card" data-slot={col.slot}>
                 <div className="ob-routine-slot">{col.label}</div>
                 {col.list.length === 0 ? (
-                  <div style={{ fontSize: 12.5, color: 'var(--ob-muted)' }}>Rest / gentle hydration</div>
+                  <div style={{ fontSize: 12.5, color: 'var(--ob-muted)' }}>{t('Rest / gentle hydration')}</div>
                 ) : (
                   <ol style={{ margin: 0, paddingLeft: 16, fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 5 }}>
                     {col.list.map((item) => (
@@ -485,11 +486,11 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
 
           {beautyRoutine.missingSteps.length > 0 && (
             <div style={{ fontSize: 12.5, color: 'var(--ob-muted)', marginTop: 12 }}>
-              Suggested basics not in bag: {beautyRoutine.missingSteps.join(' · ')}.
+              {t('Suggested basics not in bag:')} {beautyRoutine.missingSteps.map((s) => t(s)).join(' · ')}.
             </div>
           )}
           <div style={{ fontSize: 11, color: 'var(--ob-faint)', marginTop: 8 }}>
-            General ingredient reference, not medical advice.
+            {t('General ingredient reference, not medical advice.')}
           </div>
         </section>
       )}
@@ -498,10 +499,10 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
       {effectiveDept === 'all' && trimPlan.overByMinor > 0 && (
         <section className="ob-panel" style={{ borderColor: 'var(--ob-accent-line)' }}>
           <h2 className="ob-serif" style={{ margin: '0 0 6px', fontSize: 20, fontWeight: 500 }}>
-            Trim to budget
+            {t('Trim to budget')}
           </h2>
           <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--ob-muted)' }}>
-            You are {formatMoney(trimPlan.overByMinor, displayCurrency)} over budget. Applying these swaps brings you to{' '}
+            {t('You are {amount} over budget. With these changes your bag comes to', { amount: formatMoney(trimPlan.overByMinor, displayCurrency) })}{' '}
             <strong className="ob-tabular" style={{ color: 'var(--ob-ink)' }}>
               {formatMoney(trimPlan.projectedTotalMinor, displayCurrency)}
             </strong>.
@@ -533,7 +534,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                   </span>
                   {s.kind !== 'switch-store' ? (
                     <button type="button" className="ob-btn ob-btn-secondary" style={{ padding: '6px 10px', fontSize: 11.5 }} onClick={() => onSaveForLater(s.itemId)}>
-                      Save
+                      {t('Save')}
                     </button>
                   ) : onSwitchCheaper ? (
                     <button
@@ -542,7 +543,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                       style={{ padding: '6px 10px', fontSize: 11.5, borderColor: 'var(--ob-success-line)', color: 'var(--ob-success)' }}
                       onClick={() => onSwitchCheaper(s.itemId)}
                     >
-                      Switch store
+                      {t('Switch store')}
                     </button>
                   ) : null}
                 </div>

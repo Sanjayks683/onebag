@@ -11,6 +11,8 @@ import {
   domainToDisplayName,
   formatVariantSummary,
   isAuthoritativeFullSnapshot,
+  isReturnDue,
+  isSizeLabel,
   getPriceChangeMinor,
   isListingLikeUrl,
   isPlausiblePriceUpdate,
@@ -24,6 +26,7 @@ import {
   sanitizeImportedStore,
   sharesProductNumber,
   splitVariantTitleSuffix,
+  t,
   variantLabelsOverlap,
   type CartItemRecord,
   type CategoryId,
@@ -275,6 +278,7 @@ export async function upsertCapturedProduct(payload: {
   logoDataUrl?: string | null;
   platform?: PlatformKind;
   cartUrl?: string | null;
+  returnDays?: number | null;
   /** True when the shopper added this to the store's own cart, false when it was only saved to OneBag. */
   inStoreCart?: boolean;
   /** When the store was asked and had answered, for answers that arrive out of order. */
@@ -332,6 +336,7 @@ async function upsertInTransaction(
     syncMode: (payload.platform || existingStore?.platform) === 'shopify' ? 'live-api' : 'capture-only',
     cartUrl: safeHttpUrl(payload.cartUrl) ?? safeHttpUrl(existingStore?.cartUrl) ?? safeHttpUrl(`${origin}/cart`),
     dismissed: undismissed(existingStore?.dismissed),
+    returnDays: existingStore?.returnDays ?? payload.returnDays ?? undefined,
     updatedAt: now,
   });
 
@@ -652,12 +657,60 @@ function detachFromStoreCart(item: CartItemRecord): CartItemRecord {
   };
 }
 
+/** A reminder to return something is only ever set by the shopper, so a new purchase starts without one. */
+function boughtNow(now: number): Pick<CartItemRecord, 'boughtAt' | 'returnBy' | 'returnReminded'> {
+  return { boughtAt: now, returnBy: undefined, returnReminded: undefined };
+}
+
+/** Set the last day to return something, or null when the shopper is keeping it. */
+export async function setReturnBy(itemId: string, returnBy: number | null): Promise<void> {
+  await db.items.update(itemId, { returnBy, returnReminded: undefined });
+  notifySync();
+}
+
+/** Things whose last days to return have come and that weren't mentioned yet. Each is handed out once. */
+export async function takeReturnReminders(now = Date.now()): Promise<CartItemRecord[]> {
+  return db.transaction('rw', db.items, async () => {
+    const due = (await db.items.where('status').equals('purchased').toArray()).filter((i) => !i.returnReminded && !i.isSample && isReturnDue(i, now));
+    for (const item of due) await db.items.update(item.id, { returnReminded: true });
+    return due;
+  });
+}
+
+/** The size the shopper takes most at a store for this kind of product. Bought counts double; a close call says nothing. */
+export async function usualSize(origin: string, category: CategoryId): Promise<string | null> {
+  if (category !== 'clothes' && category !== 'footwear') return null;
+  const items = (await db.items.where('origin').equals(origin).toArray()).filter((i) => !i.isSample && !i.deletedAt && i.category === category);
+  const counts = new Map<string, number>();
+  let all = 0;
+  for (const item of items) {
+    const weight = item.status === 'purchased' ? 2 : 1;
+    for (const line of linesOf(item)) {
+      const size = line.label.split(/[/·,|]/).map((p) => p.replace(/^\s*size\s+/i, '').trim()).find(isSizeLabel);
+      if (!size) continue;
+      counts.set(size.toUpperCase(), (counts.get(size.toUpperCase()) ?? 0) + weight);
+      all += weight;
+    }
+  }
+  const [best] = Array.from(counts).sort((a, b) => b[1] - a[1]);
+  return best && best[1] >= 2 && best[1] > all / 2 ? best[0] : null;
+}
+
 /** Move items between bag, saved and bought, or bring removed ones back. */
 export async function setItemsStatus(ids: string[], status: CartItemRecord['status']): Promise<void> {
   await db.transaction('rw', db.items, db.stores, async () => {
     const items = (await db.items.bulkGet(ids)).filter((i): i is CartItemRecord => Boolean(i));
     await noteDecision(items, status !== 'in_bag');
-    await db.items.bulkPut(items.map((item) => ({ ...detachFromStoreCart(item), status, deletedAt: null, updatedAt: Date.now() })));
+    const now = Date.now();
+    await db.items.bulkPut(
+      items.map((item) => ({
+        ...detachFromStoreCart(item),
+        ...(status === 'purchased' && item.status !== 'purchased' ? boughtNow(now) : {}),
+        status,
+        deletedAt: null,
+        updatedAt: now,
+      })),
+    );
   });
   await announceChange();
 }
@@ -755,10 +808,6 @@ const NO_CHANGE: SyncChangeResult = { changedCount: 0, removedItems: 0, updatedQ
 
 function onlyOne<T>(list: T[]): T | undefined {
   return list.length === 1 ? list[0] : undefined;
-}
-
-function plural(n: number): string {
-  return `${n} item${n === 1 ? '' : 's'}`;
 }
 
 interface CartTarget {
@@ -895,6 +944,7 @@ export async function reconcileStoreCartSnapshot(
     storeName?: string | null;
     platform?: PlatformKind;
     cartUrl?: string | null;
+    returnDays?: number | null;
   } = {},
 ): Promise<SyncChangeResult> {
   if (!isAuthoritativeFullSnapshot(snapshotItems, expectedTotalCount)) return NO_CHANGE;
@@ -1089,6 +1139,7 @@ export async function reconcileStoreCartSnapshot(
           storeName: options.storeName,
           platform: options.platform,
           cartUrl: options.cartUrl,
+          returnDays: options.returnDays,
           inStoreCart: true,
           ...word,
         });
@@ -1106,13 +1157,13 @@ export async function reconcileStoreCartSnapshot(
     const summary =
       added.length > 0 && removedItems === 0 && updatedQty === 0
         ? added.length === 1
-          ? `Added · ${added[0]!.item.title}`
-          : `Added ${plural(added.length)} from your ${storeName} bag`
+          ? t('Added · {title}', { title: added[0]!.item.title })
+          : t('Added {n} item from your {store} bag|Added {n} items from your {store} bag', { n: added.length, store: storeName })
         : removedItems > 0 && updatedQty === 0
         ? snapshotItems.length === 0
-          ? `Cleared ${plural(removedItems)} from ${storeName}`
-          : `Removed ${plural(removedItems)} from OneBag`
-        : `Synced ${storeName} cart`;
+          ? t('Cleared {n} item from {store}|Cleared {n} items from {store}', { n: removedItems, store: storeName })
+          : t('Removed {n} item from OneBag|Removed {n} items from OneBag', { n: removedItems })
+        : t('Updated your {store} items', { store: storeName });
     const outcome: SyncChangeResult = {
       changedCount: restoreRecords.length + createdIds.length,
       removedItems,
@@ -1153,7 +1204,7 @@ export async function removeFromStoreCart(
       if (target.decrementOnly && cur.quantity > 1) {
         lines[idx] = { ...cur, quantity: cur.quantity - 1 };
         await db.items.update(item.id, { ...fieldsFromLines(lines), updatedAt: now });
-        return { changedCount: 1, removedItems: 0, updatedQty: 1, restoreRecords, summary: `Updated ${shortTitle} (qty → ${cur.quantity - 1})` };
+        return { changedCount: 1, removedItems: 0, updatedQty: 1, restoreRecords, summary: t('Updated {title} (qty → {n})', { title: shortTitle, n: cur.quantity - 1 }) };
       }
 
       lines.splice(idx, 1);
@@ -1163,7 +1214,7 @@ export async function removeFromStoreCart(
         removedItems: 1,
         updatedQty: 0,
         restoreRecords,
-        summary: lines.length > 0 ? `Removed ${cur.label} of ${shortTitle}` : `Removed ${shortTitle}`,
+        summary: lines.length > 0 ? t('Removed {size} of {title}', { size: cur.label, title: shortTitle }) : t('Removed {title}', { title: shortTitle }),
       };
     }
     return NO_CHANGE;
@@ -1198,7 +1249,7 @@ export async function updateStoreCartItemQty(
       const restoreRecords = [structuredClone(item)];
       lines[idx] = { ...lines[idx]!, quantity: clamped, inStoreCart: true };
       await db.items.update(item.id, { ...fieldsFromLines(lines), updatedAt: Date.now() });
-      return { known: true, changedCount: 1, removedItems: 0, updatedQty: 1, restoreRecords, summary: `Updated ${item.title.slice(0, 26)} (qty → ${clamped})` };
+      return { known: true, changedCount: 1, removedItems: 0, updatedQty: 1, restoreRecords, summary: t('Updated {title} (qty → {n})', { title: item.title.slice(0, 26), n: clamped }) };
     }
     return { ...NO_CHANGE, known: false };
   });
@@ -1230,13 +1281,13 @@ export async function markStorePurchasedOnThankYou(origin: string, orderKey?: st
       await noteDecision([item], true, (label) => boughtLines.some((v) => v.label === label));
       restoreRecords.push(structuredClone(item));
       if (others.length === 0) {
-        toPut.push({ ...item, status: 'purchased', updatedAt: now });
+        toPut.push({ ...item, ...boughtNow(now), status: 'purchased', updatedAt: now });
         continue;
       }
       // Only one size was in the order: that one moves to History, the sizes still being considered stay in the bag
       const boughtId = makeId();
       createdIds.push(boughtId);
-      toPut.push({ ...item, ...fieldsFromLines(boughtLines), id: boughtId, status: 'purchased', updatedAt: now });
+      toPut.push({ ...item, ...fieldsFromLines(boughtLines), id: boughtId, ...boughtNow(now), status: 'purchased', updatedAt: now });
       toPut.push({ ...item, ...fieldsFromLines(others), updatedAt: now });
     }
     const count = restoreRecords.length;
@@ -1248,7 +1299,7 @@ export async function markStorePurchasedOnThankYou(origin: string, orderKey?: st
       updatedQty: count,
       restoreRecords,
       createdIds,
-      summary: `Marked ${count} ${domainToDisplayName(origin)} item${count === 1 ? '' : 's'} as bought`,
+      summary: t('Marked {n} {store} item as bought|Marked {n} {store} items as bought', { n: count, store: domainToDisplayName(origin) }),
     };
   });
   if (result.changedCount > 0) await announceChange();

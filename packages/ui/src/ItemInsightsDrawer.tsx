@@ -17,6 +17,7 @@ import {
   type MatchStatus,
   type OneBagSettings,
   type RoutineConflict,
+  t,
 } from '@onebag/core';
 import { IconArrowUpRight, IconCheck, IconClose, IconTrash } from './Icons.tsx';
 import { EditDetails, type ItemDetailsPatch } from './EditDetails.tsx';
@@ -91,7 +92,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
     try {
       await onFetchInci(item);
     } catch (err) {
-      setInciError(err instanceof Error ? err.message : 'Could not load ingredient list.');
+      setInciError(err instanceof Error ? err.message : t('Could not load ingredient list.'));
     } finally {
       setFetchingInci(false);
     }
@@ -103,7 +104,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
       className="ob-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={`Details for ${item.title}`}
+      aria-label={t('Details for {title}', { title: item.title })}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -119,7 +120,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
               {item.title}
             </h2>
             <div className="ob-tabular" style={{ marginTop: 6, fontSize: 13, color: 'var(--ob-ink-soft)' }}>
-              {priceMissing ? 'Price missing' : formatMoney(currentMinor, displayCurrency)}
+              {priceMissing ? t('Price missing') : formatMoney(currentMinor, displayCurrency)}
               {item.variants && item.variants.length > 1
                 ? ` · ${item.variants.map((v) => `${v.label} ×${v.quantity}`).join(', ')}`
                 : (
@@ -131,12 +132,13 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
             </div>
             {priceChange !== null && (
               <div style={{ marginTop: 5, fontSize: 12.5, fontWeight: 600, color: priceChange < 0 ? 'var(--ob-success)' : 'var(--ob-muted)' }}>
-                {formatMoney(convertMinor(Math.abs(priceChange), item.currency, displayCurrency), displayCurrency)}{' '}
-                {priceChange < 0 ? 'cheaper' : 'more'} than when you added it
+                {t(priceChange < 0 ? '{amount} cheaper than when you added it' : '{amount} more than when you added it', {
+                  amount: formatMoney(convertMinor(Math.abs(priceChange), item.currency, displayCurrency), displayCurrency),
+                })}
               </div>
             )}
           </div>
-          <button type="button" className="ob-icon-btn" aria-label="Close item details" onClick={onClose}>
+          <button type="button" className="ob-icon-btn" aria-label={t('Close item details')} onClick={onClose}>
             <IconClose size={17} />
           </button>
         </div>
@@ -147,7 +149,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
           {/* Alternate Store Price Comparison */}
           <section className="ob-panel">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-              <h3 className="ob-panel-title" style={{ margin: 0 }}>Compare elsewhere</h3>
+              <h3 className="ob-panel-title" style={{ margin: 0 }}>{t('Compare elsewhere')}</h3>
             </div>
 
             {exactOffers.length > 0 && (
@@ -176,7 +178,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: 13, fontWeight: 600 }}>{offer.merchant}</div>
                         <div style={{ fontSize: 11.5, color: 'var(--ob-muted)' }}>
-                          {saved > 0 ? `Save ${formatMoney(saved, displayCurrency)} · exact match` : 'Verified match'}
+                          {saved > 0 ? t('Save {amount} · exact match', { amount: formatMoney(saved, displayCurrency) }) : t('Verified match')}
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -190,7 +192,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                             style={{ padding: '5px 9px', fontSize: 11.5 }}
                             onClick={() => onApplyOffer(item.id, offer)}
                           >
-                            Switch
+                            {t('Switch')}
                           </button>
                         )}
                         {safeOfferUrl && (
@@ -198,7 +200,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                             href={safeOfferUrl}
                             target="_blank"
                             rel="noreferrer"
-                            aria-label={`Open ${offer.merchant} listing`}
+                            aria-label={t('Open {store} listing', { store: offer.merchant })}
                             style={{ display: 'inline-flex', color: 'var(--ob-ink)' }}
                           >
                             <IconArrowUpRight size={13} />
@@ -213,8 +215,8 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
             {excludedOffers.length > 0 && (
               <div style={{ fontSize: 11.5, color: 'var(--ob-muted)', marginBottom: 12, lineHeight: 1.45 }}>
-                Not counted as cheaper:{' '}
-                {excludedOffers.map((o) => `${o.merchant} (${MATCH_LABELS[o.matchStatus] ?? 'not checked'})`).join(', ')}.
+                {t('Not counted as cheaper:')}{' '}
+                {excludedOffers.map((o) => `${o.merchant} (${t(MATCH_LABELS[o.matchStatus] ?? t('price not checked'))})`).join(', ')}.
               </div>
             )}
 
@@ -237,17 +239,17 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                 );
               })}
             </div>
-            <div style={{ marginTop: 10, fontSize: 11.5, color: 'var(--ob-muted)' }}>Each link searches that store for this product.</div>
+            <div style={{ marginTop: 10, fontSize: 11.5, color: 'var(--ob-muted)' }}>{t('Each link searches that store for this product.')}</div>
           </section>
 
           {/* Skincare Actives & Conflicts */}
           {(item.category === 'skincare' || item.detectedActives.length > 0 || item.gtin) && (
             <section className="ob-panel">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
-                <h3 className="ob-panel-title" style={{ margin: 0 }}>Ingredients & routine</h3>
+                <h3 className="ob-panel-title" style={{ margin: 0 }}>{t('Ingredients & routine')}</h3>
                 {item.gtin && onFetchInci && (
                   <button type="button" className="ob-text-btn" disabled={fetchingInci} onClick={handleFetchInci}>
-                    {fetchingInci ? 'Looking…' : 'Find ingredients'}
+                    {fetchingInci ? 'Looking…' : t('Find ingredients')}
                   </button>
                 )}
               </div>
@@ -274,7 +276,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                 </div>
               ) : (
                 <div style={{ fontSize: 12, color: 'var(--ob-muted)', marginBottom: 8 }}>
-                  No key ingredients found on the label.
+                  {t('No key ingredients found on the label.')}
                 </div>
               )}
 
@@ -285,8 +287,8 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                   data-tone={c.severity === 'compatible' ? 'success' : 'accent'}
                   style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 3, marginTop: 8 }}
                 >
-                  <strong style={{ fontSize: 12 }}>{c.title}</strong>
-                  <span style={{ fontWeight: 400, opacity: 0.92 }}>{c.detail}</span>
+                  <strong style={{ fontSize: 12 }}>{t(c.title)}</strong>
+                  <span style={{ fontWeight: 400, opacity: 0.92 }}>{t(c.detail)}</span>
                 </div>
               ))}
 
@@ -297,7 +299,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
               {item.ingredientsRaw && (
                 <details style={{ marginTop: 10 }}>
                   <summary style={{ fontSize: 11.5, color: 'var(--ob-muted)', cursor: 'pointer' }}>
-                    Full ingredient list
+                    {t('Full ingredient list')}
                   </summary>
                   <p style={{ fontSize: 11.5, color: 'var(--ob-ink-soft)', lineHeight: 1.5, margin: '6px 0 0' }}>
                     {item.ingredientsRaw}
@@ -305,14 +307,14 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                 </details>
               )}
               <div style={{ fontSize: 11, color: 'var(--ob-faint)', marginTop: 10 }}>
-                General ingredient reference, not medical advice.
+                {t('General ingredient reference, not medical advice.')}
               </div>
             </section>
           )}
 
           {/* Material / Fabric + Cost Per Wear */}
           <section className="ob-panel">
-            <h3 className="ob-panel-title">Value breakdown</h3>
+            <h3 className="ob-panel-title">{t('Value breakdown')}</h3>
             {item.fabric && (
               <div
                 style={{
@@ -337,10 +339,10 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 6 }}>
               <span style={{ fontSize: 12.5, color: 'var(--ob-ink-soft)' }}>
-                Estimated {item.category === 'skincare' || item.category === 'makeup' ? 'uses' : 'wears'}
+                {t(item.category === 'skincare' || item.category === 'makeup' ? 'Estimated uses' : 'Estimated wears')}
               </span>
               <span className="ob-tabular" style={{ fontSize: 13, fontWeight: 600 }}>
-                {formatMoney(cpwMinor, displayCurrency)} / {item.category === 'skincare' || item.category === 'makeup' ? 'use' : 'wear'}
+                {formatMoney(cpwMinor, displayCurrency)} / {t(item.category === 'skincare' || item.category === 'makeup' ? 'use' : 'wear')}
               </span>
             </div>
             <input
@@ -349,7 +351,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
               max={120}
               step={5}
               value={item.estimatedWears || 30}
-              aria-label="Estimated wears or uses"
+              aria-label={t('Estimated wears or uses')}
               style={{ width: '100%', accentColor: '#8f5a1f' }}
               onChange={(e) => onUpdateWears(item.id, Number(e.target.value))}
             />
@@ -372,7 +374,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                 className="ob-btn ob-btn-primary"
                 style={{ width: '100%' }}
               >
-                View on {storeName}
+                {t('View on {store}', { store: storeName })}
                 <IconArrowUpRight size={14} />
               </a>
             )}
@@ -385,7 +387,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                   onClose();
                 }}
               >
-                {item.status === 'in_bag' ? 'Save for later' : 'Move to bag'}
+                {item.status === 'in_bag' ? t('Save for later') : t('Move to bag')}
               </button>
               <button
                 type="button"
@@ -396,7 +398,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                   onClose();
                 }}
               >
-                <IconCheck size={13} /> {item.status === 'purchased' ? 'Bought' : 'Mark as bought'}
+                <IconCheck size={13} /> {item.status === 'purchased' ? t('Bought') : t('Mark as bought')}
               </button>
             </div>
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: 4 }}>
@@ -409,7 +411,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                   onClose();
                 }}
               >
-                <IconTrash size={12.5} /> Remove from OneBag
+                <IconTrash size={12.5} />{' '}{t('Remove from OneBag')}
               </button>
             </div>
           </div>

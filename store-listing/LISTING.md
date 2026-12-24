@@ -19,12 +19,15 @@ Shop as you normally do. When you add something to a store's bag, it appears in 
 WHAT YOU CAN DO
 • See everything you're thinking of buying, across stores, with the full total
 • Open OneBag in the side panel while you shop, or as a full page
-• Find out that something got cheaper when you visit its page again
+• Hear when something gets cheaper, if you turn that on
+• Set a reminder before the last day to return something you bought
+• See which size you usually take at a store
 • Save items for later, add notes, and set a monthly budget
 • Notice when two items are much alike, or skincare products are better not used together
 • Share your list with a friend
 • Look back at what you bought and what you paid
 • Undo a change with one click
+• Use it in English or Hindi
 
 PRIVATE BY DESIGN
 There is no account, and there are no ads. Your bag is saved in your own browser and is never sent to the makers of OneBag.
@@ -72,10 +75,22 @@ favicon
 Shows a store's icon next to its items when the store's own logo can't be loaded.
 ```
 
+alarms
+
+```text
+Wakes OneBag up now and then for two things the user turns on: checking whether a saved product got cheaper, and a reminder before the last day to return a purchase.
+```
+
+notifications
+
+```text
+Shows those two messages: a saved product got cheaper, or a purchase can only be returned for a few more days.
+```
+
 Host permission (all websites)
 
 ```text
-Shoppers can use any online store, and there is no fixed list of them. OneBag needs to run on store pages to notice when a product is added to, changed in or removed from the store's bag, and to read that product's name, size, price and photo. It also loads product photos and store logos so they can be shown in the list. Nothing is read until the user agrees on the welcome page that opens after installing. Pages that don't look like a store are left alone. Everything is saved in the user's browser and nothing is sent to the developer.
+Shoppers can use any online store, and there is no fixed list of them. OneBag needs to run on store pages to notice when a product is added to, changed in or removed from the store's bag, and to read that product's name, size, price and photo. It also loads product photos and store logos so they can be shown in the list, and, if the user turns price checks on, the pages of products they saved. Nothing is read until the user agrees on the welcome page that opens after installing. Pages that don't look like a store are left alone. Everything is saved in the user's browser and nothing is sent to the developer.
 ```
 
 **Remote code:** No, I am not using remote code.

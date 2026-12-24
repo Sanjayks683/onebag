@@ -162,6 +162,10 @@ export interface StoreRecord {
   lastOrderKey?: string | null;
   /** Lines the shopper took out of OneBag while this store's cart still had them, so the cart can't bring them back. */
   dismissed?: string[];
+  /** How many days the store gives to return something, as its own pages say. */
+  returnDays?: number;
+  /** The store asked not to be looked at automatically: leave it alone until then. */
+  priceRestUntil?: number;
   updatedAt: number;
 }
 
@@ -219,6 +223,12 @@ export interface CartItemRecord {
   captureSource: CaptureSource;
   confidence: number;
   isSample?: boolean;
+  boughtAt?: number;
+  /** Last day to send it back. Null once the shopper decided to keep it. */
+  returnBy?: number | null;
+  returnReminded?: boolean;
+  /** When OneBag last looked at the product page for a new price. */
+  priceCheckedAt?: number;
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
@@ -247,6 +257,9 @@ export interface RoutineConflict {
 export interface OneBagSettings {
   /** When the shopper agreed to OneBag reading store pages. Until then it does nothing on any page. */
   agreedAt: number | null;
+  language: 'auto' | 'en' | 'hi';
+  /** Look at saved products' pages about once a day. Null until the shopper has been asked. */
+  priceWatch: boolean | null;
   displayCurrency: CurrencyCode;
   region: 'in' | 'us' | 'gb' | 'eu';
   monthlyBudgetMinor: number | null;
@@ -257,6 +270,8 @@ export interface OneBagSettings {
 
 export const DEFAULT_SETTINGS: OneBagSettings = {
   agreedAt: null,
+  language: 'auto',
+  priceWatch: null,
   displayCurrency: 'INR',
   region: 'in',
   monthlyBudgetMinor: null,

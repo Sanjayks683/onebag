@@ -20,19 +20,21 @@ On other pages OneBag does nothing further and does not record your visit.
 
 - Items in your bag, saved for later, bought or removed: the product details above, the link, quantity, price, dates, and any note you write.
 - The stores those items came from: name, logo, web address, and which order page was last counted.
+- Reminders to return something, only when you set one, and how many days a store takes things back, when its pages say so.
 - Your settings, such as currency, region and monthly budget.
 
 This is kept in your browser's own storage. OneBag does not add a password or encryption, so anyone who can use your browser profile can see it.
 
 ## How it is used
 
-Only to show your bag, keep it up to date, and give you totals, price-drop notices and shopping tips. It is not used for anything else.
+Only to show your bag, keep it up to date, and give you totals, price-drop notices, return reminders, the size you usually take, and shopping tips. It is not used for anything else.
 
 ## When your browser contacts someone else
 
 OneBag sends nothing to its makers. Your browser does contact others in these cases:
 
 - **The store you are on.** OneBag may ask it for your current bag, the way the store's own pages do. Product photos and logos are loaded from the store or the image service it uses.
+- **Price checks, only if you turn them on.** With "Tell me when something gets cheaper", OneBag opens the pages of products in your bag and saved list by itself, about once a day each, and compares the price. It does this without your store sign-in or cookies, so the store sees an ordinary visit from your internet address. Off unless you say yes; you can turn it off in Settings.
 - **Stores and search sites you choose.** If you press a compare link, that site opens with the product's name in the search.
 - **Open Beauty Facts.** If you ask OneBag to look up a product's ingredients, the product's barcode is sent to this public database.
 

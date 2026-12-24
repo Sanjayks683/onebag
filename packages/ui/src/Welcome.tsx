@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '@onebag/core';
 import { BrandMark } from './BrandMark.tsx';
 
 interface WelcomeProps {
@@ -23,26 +24,26 @@ export const Welcome: React.FC<WelcomeProps> = ({ compact = false, onAgree }) =>
     <div className="ob-panel" style={{ padding: compact ? '24px 18px' : '40px 40px 34px' }}>
       <BrandMark size={compact ? 32 : 42} />
       <h1 className="ob-serif" style={{ margin: '14px 0 0', fontSize: compact ? 26 : 36, fontWeight: 500, lineHeight: 1.15, letterSpacing: '-0.025em' }}>
-        Welcome to OneBag
+        {t('Welcome to OneBag')}
       </h1>
       <p style={{ margin: '10px 0 22px', color: 'var(--ob-muted)', fontSize: compact ? 13.5 : 15, lineHeight: 1.55 }}>
-        Shop as you normally do, and see all your shopping bags in one place. Before it starts, here is what OneBag does.
+        {t('Shop as you normally do, and see all your shopping bags in one place. Before it starts, here is what OneBag does.')}
       </p>
       <dl style={{ margin: 0, display: 'grid', gap: 16 }}>
         {POINTS.map(([head, copy]) => (
           <div key={head} style={{ borderTop: '1px solid var(--ob-border)', paddingTop: 14 }}>
-            <dt style={{ fontSize: 14, fontWeight: 600 }}>{head}</dt>
-            <dd style={{ margin: '4px 0 0', fontSize: 13.5, lineHeight: 1.55, color: 'var(--ob-muted)' }}>{copy}</dd>
+            <dt style={{ fontSize: 14, fontWeight: 600 }}>{t(head)}</dt>
+            <dd style={{ margin: '4px 0 0', fontSize: 13.5, lineHeight: 1.55, color: 'var(--ob-muted)' }}>{t(copy)}</dd>
           </div>
         ))}
       </dl>
       <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%', justifyContent: 'center', marginTop: 26 }} onClick={onAgree}>
-        Agree and start
+        {t('Agree and start')}
       </button>
       <p style={{ margin: '14px 0 0', fontSize: 12.5, lineHeight: 1.55, color: 'var(--ob-muted)' }}>
-        OneBag stays off until you agree. If you’d rather not, just close this. Store pages that are already open need a reload once.{' '}
+        {t('OneBag stays off until you agree. If you’d rather not, just close this. Store pages that are already open need a reload once.')}{' '}
         <a href={PRIVACY_URL} target="_blank" rel="noreferrer" style={{ color: 'inherit' }}>
-          Privacy policy
+          {t('Privacy policy')}
         </a>
       </p>
     </div>

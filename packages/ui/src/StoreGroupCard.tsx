@@ -11,6 +11,7 @@ import {
   type CartItemRecord,
   type CurrencyCode,
   type StoreRecord,
+  t,
 } from '@onebag/core';
 import { IconArrowUpRight, IconCheck, IconChevronDown, IconPause, IconTrash } from './Icons.tsx';
 import { StoreLogoTile } from './StoreLogoTile.tsx';
@@ -130,7 +131,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
           <div style={{ minWidth: 0 }}>
             <div className="ob-store-name">{displayName}</div>
             <div className="ob-store-meta">
-              <span>{totalUnits} {totalUnits === 1 ? 'item' : 'items'}</span>
+              <span>{t('{n} item|{n} items', { n: totalUnits })}</span>
               <span>·</span>
               <span className="ob-tabular" style={{ color: 'var(--ob-ink-soft)', fontWeight: 500 }}>
                 {formatMoney(subtotalMinor, displayCurrency)}
@@ -153,16 +154,16 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
                 target="_blank"
                 rel="noreferrer"
                 className="ob-split-main"
-                aria-label={`Open your ${displayName} bag in a new tab`}
+                aria-label={t('Open your {store} bag in a new tab', { store: displayName })}
               >
-                <span>{compact ? 'Bag' : 'Open Bag'}</span>
+                <span>{compact ? t('Bag') : t('Open Bag')}</span>
                 <IconArrowUpRight size={12.5} />
               </a>
             )}
             <button
               type="button"
               className="ob-split-caret"
-              aria-label={`More actions for ${displayName}`}
+              aria-label={t('More actions for {store}', { store: displayName })}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               data-solo={cartUrl ? undefined : 'true'}
@@ -182,7 +183,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
                     onMarkStoreBought(origin);
                   }}
                 >
-                  <IconCheck size={13} /> Mark bought
+                  <IconCheck size={13} />{' '}{t('Mark bought')}
                 </button>
                 <button
                   type="button"
@@ -194,7 +195,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
                     onClearStore(origin);
                   }}
                 >
-                  <IconTrash size={13} /> Remove all items
+                  <IconTrash size={13} />{' '}{t('Remove all items')}
                 </button>
                 {onIgnoreStore && !byHand && (
                   <button
@@ -206,7 +207,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
                       onIgnoreStore(origin);
                     }}
                   >
-                    <IconPause size={13} /> Pause this site
+                    <IconPause size={13} />{' '}{t('Pause this site')}
                   </button>
                 )}
               </div>

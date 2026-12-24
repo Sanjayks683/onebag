@@ -1,5 +1,5 @@
 import React from 'react';
-import { CATEGORY_COLORS, CATEGORY_META, type CategoryId } from '@onebag/core';
+import { CATEGORY_COLORS, CATEGORY_META, type CategoryId, t } from '@onebag/core';
 
 interface CategoryBarProps {
   counts: Partial<Record<CategoryId, number>>;
@@ -33,7 +33,7 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
   if (activeCategories.length <= 1) return null;
 
   return (
-    <div className="ob-scroll-x" role="tablist" aria-label="Filter by lifestyle category">
+    <div className="ob-scroll-x" role="tablist" aria-label={t('Filter by lifestyle category')}>
       <button
         type="button"
         role="tab"
@@ -43,7 +43,7 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
         style={selected === 'all' && accentColor ? { background: accentColor, borderColor: accentColor } : undefined}
         onClick={() => onSelect('all')}
       >
-        All <span className="ob-chip-count">{totalCount}</span>
+        {t('All')}{' '}<span className="ob-chip-count">{totalCount}</span>
       </button>
       {activeCategories.map((cat) => (
         <button
@@ -61,7 +61,7 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
             style={{ background: selected === cat ? '#FFFDF9' : CATEGORY_COLORS[cat] }}
             aria-hidden="true"
           />
-          {CATEGORY_META[cat].shortLabel}
+          {t(CATEGORY_META[cat].shortLabel)}
           <span className="ob-chip-count">{counts[cat]}</span>
         </button>
       ))}

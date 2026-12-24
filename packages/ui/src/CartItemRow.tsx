@@ -10,6 +10,7 @@ import {
   getPriceChangeMinor,
   type CartItemRecord,
   type CurrencyCode,
+  t,
 } from '@onebag/core';
 import { IconBag } from './Icons.tsx';
 import { QtyStepper } from './QtyStepper.tsx';
@@ -64,7 +65,7 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
   const unitLabel = !hasMultiVariants ? formatUnitPrice(item.priceMinor, item.currency, item.unitSize) : null;
   const metaParts = !hasMultiVariants ? [item.variantLabel, unitLabel].filter(Boolean) : [];
 
-  const eyebrowText = [item.brand || storeBadgeName, CATEGORY_META[item.category].shortLabel]
+  const eyebrowText = [item.brand || storeBadgeName, t(CATEGORY_META[item.category].shortLabel)]
     .filter(Boolean)
     .join(' · ');
 
@@ -73,27 +74,27 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
   const priceChange = getPriceChangeMinor(item);
   let hint: { tone: 'success' | 'accent'; text: string } | null = null;
   if (lineMinor <= 0) {
-    hint = { tone: 'accent', text: 'Price missing · Add it →' };
+    hint = { tone: 'accent', text: t(t('Price missing · Add it →')) };
   } else if (priceChange !== null && priceChange < 0) {
     hint = {
       tone: 'success',
-      text: `${formatMoney(convertMinor(-priceChange, item.currency, displayCurrency), displayCurrency)} cheaper than when you added it`,
+      text: t('{amount} cheaper than when you added it', { amount: formatMoney(convertMinor(-priceChange, item.currency, displayCurrency), displayCurrency) }),
     };
   } else if (bestSaving && bestSaving.savingsMinor) {
     const saved = convertMinor(bestSaving.savingsMinor, bestSaving.currency, displayCurrency);
     hint = {
       tone: 'success',
-      text: `Save ${formatMoney(saved, displayCurrency)} at ${bestSaving.merchant} →`,
+      text: t('Save {amount} at {store} →', { amount: formatMoney(saved, displayCurrency), store: bestSaving.merchant }),
     };
   } else if (hasConflict) {
     hint = {
       tone: 'accent',
-      text: "May not mix with another product →",
+      text: t('May not mix with another product →'),
     };
   } else if (item.fabric?.note) {
     hint = {
       tone: 'accent',
-      text: `${item.fabric.fibers[0]?.pct ?? ''}% ${capitalize(item.fabric.fibers[0]?.name ?? 'Synthetic')} · View details →`,
+      text: `${item.fabric.fibers[0]?.pct ?? ''}% ${capitalize(item.fabric.fibers[0]?.name ?? 'Synthetic')} · ${t('View details →')}`,
     };
   }
 
@@ -102,7 +103,7 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
       <button
         type="button"
         className="ob-media"
-        aria-label={`Details for ${item.title}`}
+        aria-label={t('Details for {title}', { title: item.title })}
         onClick={() => onOpenInsights(item)}
       >
         {item.imageUrl && failedUrl !== item.imageUrl ? (
@@ -151,7 +152,7 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
             </button>
           </div>
           {hasMultiVariants ? (
-            <div className="ob-variant-list" role="list" aria-label="Selected sizes and variants">
+            <div className="ob-variant-list" role="list" aria-label={t('Selected sizes and variants')}>
               <div className="ob-variant-badge-row">
                 <span className="ob-variant-badge">
                   {item.variants!.length} {allSizes ? 'sizes' : 'variants'}
@@ -196,7 +197,7 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
                 className="ob-text-btn"
                 onClick={() => onSaveToggle(item.id)}
               >
-                {item.status === 'saved' ? 'Move to bag' : 'Save for later'}
+                {item.status === 'saved' ? t('Move to bag') : t('Save for later')}
               </button>
             )}
             {!compact && item.status === 'saved' && onRemove && (
@@ -206,7 +207,7 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
                 data-tone="danger"
                 onClick={() => onRemove(item.id)}
               >
-                Remove
+                {t('Remove')}
               </button>
             )}
             {item.status === 'in_bag' && !hasMultiVariants && (

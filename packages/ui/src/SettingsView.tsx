@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   minorMultiplier,
   parsePrice,
+  t,
   type CurrencyCode,
   type OneBagSettings,
   type StoreRecord,
@@ -50,60 +51,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const saveBudget = () => {
     if (!budgetDraft.trim()) {
       onUpdateSettings({ monthlyBudgetMinor: null });
-      setBudgetMsg({ text: 'Budget cleared.', ok: true });
+      setBudgetMsg({ text: t('Budget cleared.'), ok: true });
       return;
     }
     const parsed = parsePrice(budgetDraft, settings.displayCurrency);
     if (!parsed) {
-      setBudgetMsg({ text: 'Enter an amount above zero, for example 15000.', ok: false });
+      setBudgetMsg({ text: t('Enter an amount above zero, for example 15000.'), ok: false });
       return;
     }
     onUpdateSettings({ monthlyBudgetMinor: parsed.priceMinor });
-    setBudgetMsg({ text: 'Monthly budget saved.', ok: true });
+    setBudgetMsg({ text: t('Monthly budget saved.'), ok: true });
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 660 }} className="ob-enter">
       <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
-          Preferences
+          {t('Preferences')}
         </h2>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
           <div className="ob-field">
-            <label className="ob-label" htmlFor="set-currency">Currency</label>
+            <label className="ob-label" htmlFor="set-currency">{t('Currency')}</label>
             <select
               id="set-currency"
               className="ob-select"
               value={settings.displayCurrency}
               onChange={(e) => onUpdateSettings({ displayCurrency: e.target.value as CurrencyCode })}
             >
-              <option value="INR">INR (₹)</option>
-              <option value="USD">USD ($)</option>
-              <option value="EUR">EUR (€)</option>
-              <option value="GBP">GBP (£)</option>
-              <option value="AED">AED</option>
-              <option value="JPY">JPY (¥)</option>
+              <option value="INR">{t('INR (₹)')}</option>
+              <option value="USD">{t('USD ($)')}</option>
+              <option value="EUR">{t('EUR (€)')}</option>
+              <option value="GBP">{t('GBP (£)')}</option>
+              <option value="AED">{t('AED')}</option>
+              <option value="JPY">{t('JPY (¥)')}</option>
             </select>
           </div>
           <div className="ob-field">
-            <label className="ob-label" htmlFor="set-region">Shopping region</label>
+            <label className="ob-label" htmlFor="set-region">{t('Shopping region')}</label>
             <select
               id="set-region"
               className="ob-select"
               value={settings.region}
               onChange={(e) => onUpdateSettings({ region: e.target.value as OneBagSettings['region'] })}
             >
-              <option value="in">India</option>
-              <option value="us">United States</option>
-              <option value="gb">United Kingdom</option>
-              <option value="eu">Europe</option>
+              <option value="in">{t('India')}</option>
+              <option value="us">{t('United States')}</option>
+              <option value="gb">{t('United Kingdom')}</option>
+              <option value="eu">{t('Europe')}</option>
+            </select>
+          </div>
+          <div className="ob-field">
+            <label className="ob-label" htmlFor="set-language">{t('Language · भाषा')}</label>
+            <select
+              id="set-language"
+              className="ob-select"
+              value={settings.language}
+              onChange={(e) => onUpdateSettings({ language: e.target.value as OneBagSettings['language'] })}
+            >
+              <option value="auto">{t('Same as browser')}</option>
+              <option value="en">{t('English')}</option>
+              <option value="hi">हिन्दी</option>
             </select>
           </div>
         </div>
 
         <div className="ob-field">
           <label className="ob-label" htmlFor="set-budget">
-            Monthly budget ({settings.displayCurrency})
+            {t('Monthly budget')} ({settings.displayCurrency})
           </label>
           <form
             style={{ display: 'flex', gap: 8 }}
@@ -116,7 +130,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               id="set-budget"
               inputMode="decimal"
               className="ob-input ob-tabular"
-              placeholder="Leave blank to hide budget bar"
+              placeholder={t('Leave blank to hide budget bar')}
               value={budgetDraft}
               onChange={(e) => {
                 setBudgetDraft(e.target.value);
@@ -124,7 +138,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
             />
             <button type="submit" className="ob-btn ob-btn-secondary">
-              Save
+              {t('Save')}
             </button>
           </form>
           {budgetMsg && (
@@ -140,14 +154,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             checked={settings.showCaptureToast}
             onChange={(e) => onUpdateSettings({ showCaptureToast: e.target.checked })}
           />
-          Show a quick "Added to OneBag · Undo" popup when shopping
+          {t('Show a quick "Added to OneBag · Undo" popup when shopping')}
+        </label>
+        <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 13, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            style={{ marginTop: 3 }}
+            checked={settings.priceWatch === true}
+            onChange={(e) => onUpdateSettings({ priceWatch: e.target.checked })}
+          />
+          <span>
+            {t('Tell me when something gets cheaper')}
+            <span style={{ display: 'block', color: 'var(--ob-muted)', marginTop: 2 }}>
+              {t("About once a day, OneBag opens the product's page in the background to see its price.")}
+            </span>
+          </span>
         </label>
       </section>
 
       {/* Simple Data Actions */}
       <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
-          Your data
+          {t('Your data')}
         </h2>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           {hasSampleItems ? (
@@ -156,10 +184,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="ob-btn ob-btn-secondary"
               onClick={() => {
                 onClearSample();
-                setDataStatus('Example bag removed.');
+                setDataStatus(t('Example bag removed.'));
               }}
             >
-              Remove Example Bag
+              {t('Remove Example Bag')}
             </button>
           ) : (
             <button
@@ -167,10 +195,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="ob-btn ob-btn-secondary"
               onClick={() => {
                 onLoadSample();
-                setDataStatus('Example bag added.');
+                setDataStatus(t('Example bag added.'));
               }}
             >
-              See Example Bag
+              {t('See Example Bag')}
             </button>
           )}
           <button
@@ -178,13 +206,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="ob-btn ob-btn-secondary"
             onClick={() => {
               onExportJson();
-              setDataStatus('Backup downloaded.');
+              setDataStatus(t('Backup downloaded.'));
             }}
           >
-            Export Backup
+            {t('Export Backup')}
           </button>
           <label className="ob-btn ob-btn-secondary" style={{ cursor: 'pointer' }}>
-            Import Backup
+            {t('Import Backup')}
             <input
               type="file"
               accept="application/json"
@@ -195,10 +223,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 try {
                   const { imported, skipped } = await onImportJson(await file.text());
                   setDataStatus(
-                    `Restored ${imported} ${imported === 1 ? 'item' : 'items'}.${skipped > 0 ? ` Skipped ${skipped} that could not be read.` : ''}`,
+                    [t('Restored {n} item.|Restored {n} items.', { n: imported }), skipped > 0 ? t('Skipped {n} that could not be read.', { n: skipped }) : ''].join(' ').trim(),
                   );
                 } catch (err) {
-                  setDataStatus(err instanceof Error ? err.message : 'Could not read backup file.');
+                  setDataStatus(err instanceof Error ? err.message : t('Could not read backup file.'));
                 }
                 e.target.value = '';
               }}
@@ -211,7 +239,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {confirmClearAll ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--ob-danger)', fontWeight: 500 }}>
-                Delete every item, store, and setting? This can't be undone.
+                {t("Delete every item, store, and setting? This can't be undone.")}
               </span>
               <button
                 type="button"
@@ -220,18 +248,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onClick={() => {
                   onDeleteAll();
                   setConfirmClearAll(false);
-                  setDataStatus('All local data cleared.');
+                  setDataStatus(t('All local data cleared.'));
                 }}
               >
-                Delete everything
+                {t('Delete everything')}
               </button>
               <button type="button" className="ob-text-btn" onClick={() => setConfirmClearAll(false)}>
-                Cancel
+                {t('Cancel')}
               </button>
             </div>
           ) : (
             <button type="button" className="ob-text-btn" data-tone="danger" onClick={() => setConfirmClearAll(true)}>
-              Delete all local data
+              {t('Delete all local data')}
             </button>
           )}
         </div>
@@ -240,19 +268,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {stores.length > 0 && onToggleIgnoreStore && (
         <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
-            Stores
+            {t('Stores')}
           </h2>
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--ob-muted)' }}>Pause a store to stop OneBag from adding things from it.</p>
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--ob-muted)' }}>{t('Pause a store to stop OneBag from adding things from it.')}</p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {stores.map((s) => (
               <div key={s.origin} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 12.5 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                   <StoreLogoTile name={s.displayName} origin={s.origin} logoDataUrl={s.logoDataUrl} size={22} />
                   <span>{s.displayName}</span>
-                  {s.ignored && <span className="ob-tag">Paused</span>}
+                  {s.ignored && <span className="ob-tag">{t('Paused')}</span>}
                 </span>
                 <button type="button" className="ob-text-btn" onClick={() => onToggleIgnoreStore(s.origin)}>
-                  {s.ignored ? 'Resume' : 'Pause'}
+                  {s.ignored ? t('Resume') : t('Pause')}
                 </button>
               </div>
             ))}

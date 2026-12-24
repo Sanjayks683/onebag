@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '@onebag/core';
 import { BrandMark } from './BrandMark.tsx';
 import { IconArrowRight, IconPlus } from './Icons.tsx';
 
@@ -37,7 +38,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         letterSpacing: '-0.025em',
       }}
     >
-      Every lifestyle bag, in one calm place.
+      {t('Every lifestyle bag, in one calm place.')}
     </h1>
     <p
       style={{
@@ -48,7 +49,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         lineHeight: 1.55,
       }}
     >
-      Shop as you normally do. When you add something to a store's bag, it shows up here too, so you can see everything you want in one place and what it adds up to.
+      {t("Shop as you normally do. When you add something to a store's bag, it shows up here too, so you can see everything you want in one place and what it adds up to.")}
     </p>
 
     <div
@@ -61,9 +62,9 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       }}
     >
       {[
-        ['01', 'Shop anywhere', 'Works with most clothing, shoe and beauty stores. Nothing to set up.'],
-        ['02', 'Buy smarter', 'Hear when a price drops, you already have two like it, or products clash.'],
-        ['03', 'Stay private', 'Everything stays in your browser. No account and no tracking.'],
+        ['01', t('Shop anywhere'), t('Works with most clothing, shoe and beauty stores. Nothing to set up.')],
+        ['02', t('Buy smarter'), t('Hear when a price drops, you already have two like it, or products clash.')],
+        ['03', t('Stay private'), t('Everything stays in your browser. No account and no tracking.')],
       ].map(([num, head, copy]) => (
         <div
           key={num}
@@ -85,7 +86,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
 
     <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
       <button type="button" className="ob-btn ob-btn-primary" onClick={onLoadSample}>
-        See an Example
+        {t('See an Example')}
         <IconArrowRight size={14} className="ob-arrow" />
       </button>
       <button type="button" className="ob-btn ob-btn-secondary" onClick={onAddManual}>

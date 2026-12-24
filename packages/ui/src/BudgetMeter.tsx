@@ -1,5 +1,5 @@
 import React from 'react';
-import { formatMoney } from '@onebag/core';
+import { formatMoney, t } from '@onebag/core';
 
 interface BudgetMeterProps {
   totalMinor: number;
@@ -28,10 +28,10 @@ export const BudgetMeter: React.FC<BudgetMeterProps> = ({
         <span>
           {over ? (
             <strong style={{ color: 'var(--ob-danger)', fontWeight: 600 }}>
-              {formatMoney(totalMinor - budgetMinor, currency)} over budget
+              {t('{amount} over budget', { amount: formatMoney(totalMinor - budgetMinor, currency) })}
             </strong>
           ) : (
-            <span>{formatMoney(budgetMinor - totalMinor, currency)} left in budget</span>
+            <span>{t('{amount} left in budget', { amount: formatMoney(budgetMinor - totalMinor, currency) })}</span>
           )}
         </span>
         <span className="ob-tabular" style={{ fontSize: 11.5, color: 'var(--ob-ink-soft)' }}>
@@ -44,7 +44,7 @@ export const BudgetMeter: React.FC<BudgetMeterProps> = ({
       {over && onTrimClick && (
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <button type="button" className="ob-text-btn" data-tone="accent" onClick={onTrimClick}>
-            Trim to budget →
+            {t('Trim to budget →')}
           </button>
         </div>
       )}

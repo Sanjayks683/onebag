@@ -13,10 +13,15 @@ import {
   updateExtensionBadge,
   updateStoreCartItemQty,
   upsertCapturedProduct,
+  usualSize,
   type CaptureUndoInfo,
   type SyncChangeResult,
 } from './db.ts';
-import { buildDirectStoreIconCandidates, thumbnailUrl, type CartItemRecord, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
+import { startLookingAfter } from './priceWatch.ts';
+import { buildDirectStoreIconCandidates, categorizeProduct, setLanguage, thumbnailUrl, type CartItemRecord, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
+
+startLookingAfter();
+void getSettings().then((s) => setLanguage(s.language));
 
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
@@ -110,6 +115,7 @@ const handlers: Record<string, Handler> = {
       quiet?: boolean;
       sentAt?: number;
       answeredAt?: number;
+      returnDays?: number | null;
     };
     const { candidate } = payload;
     const settings = await getSettings();
@@ -118,6 +124,7 @@ const handlers: Record<string, Handler> = {
       storeName: payload.storeName,
       platform: payload.platform,
       cartUrl: payload.cartUrl,
+      returnDays: payload.returnDays,
       inStoreCart: true,
       sentAt: payload.sentAt,
       answeredAt: payload.answeredAt,
@@ -173,6 +180,7 @@ const handlers: Record<string, Handler> = {
         storeName: msg.storeName as string | undefined,
         platform: msg.platform as PlatformKind | undefined,
         cartUrl: msg.cartUrl as string | undefined,
+        returnDays: typeof msg.returnDays === 'number' ? msg.returnDays : null,
       },
     );
     const settings = await getSettings();
@@ -180,6 +188,11 @@ const handlers: Record<string, Handler> = {
       void cacheMediaInBackground(item, { imageUrl: item.imageUrl }, Array.isArray(msg.logoUrls) ? msg.logoUrls : [], settings.cacheThumbnails);
     }
     return { ...res, addedRecords: undefined, showToast: settings.showCaptureToast };
+  },
+
+  ONEBAG_USUAL_SIZE: async (msg) => {
+    const { category } = categorizeProduct({ title: String(msg.title), productUrl: String(msg.productUrl) });
+    return { size: (await getSettings()).showCaptureToast ? await usualSize(String(msg.origin), category) : null };
   },
 
   ONEBAG_COUNT_MISSING: async (msg) => ({
@@ -239,7 +252,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   const handler = typeof msg?.type === 'string' && Object.hasOwn(handlers, msg.type) ? handlers[msg.type] : undefined;
   if (msg?.type === 'ONEBAG_MAY_START') {
     getSettings().then(
-      (s) => sendResponse({ allowed: Boolean(s.agreedAt) }),
+      (s) => {
+        setLanguage(s.language);
+        sendResponse({ allowed: Boolean(s.agreedAt), language: s.language });
+      },
       () => sendResponse({ allowed: false }),
     );
     return true;
@@ -257,7 +273,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 async function runIfAgreed(handler: Handler, msg: Record<string, unknown>): Promise<Record<string, unknown>> {
-  if (!(await getSettings()).agreedAt) throw new Error('OneBag is off until you agree on its welcome page.');
+  const settings = await getSettings();
+  setLanguage(settings.language);
+  if (!settings.agreedAt) throw new Error('OneBag is off until you agree on its welcome page.');
   return handler(msg);
 }
 

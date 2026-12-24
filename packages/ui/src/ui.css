@@ -1596,3 +1596,26 @@ textarea.ob-input {
   border-radius: var(--ob-r-card);
   background: var(--ob-accent-soft);
 }
+
+.ob-return-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 5px;
+  font-size: 12.5px;
+}
+
+.ob-return-row .ob-input {
+  width: auto;
+  padding: 5px 9px;
+}
+
+.ob-return-chip {
+  color: var(--ob-muted);
+}
+
+.ob-return-chip[data-soon] {
+  color: var(--ob-danger);
+  font-weight: 600;
+}
