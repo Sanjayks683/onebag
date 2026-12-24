@@ -15,7 +15,7 @@ async function call(method, route, body) {
 }
 
 export async function launch(dist, { agree = true } = {}) {
-  const driver = spawn(process.env.GECKODRIVER ?? 'geckodriver', ['--port', String(PORT), ...(android ? ['--android-storage', 'app'] : [])], { stdio: ['ignore', 'inherit', 'inherit'] });
+  const driver = spawn(process.env.GECKODRIVER ?? 'geckodriver', ['--port', String(PORT), '--allow-system-access', ...(android ? ['--android-storage', 'app'] : [])], { stdio: ['ignore', 'inherit', 'inherit'] });
   process.on('exit', () => driver.kill());
   for (let i = 0; i < 50 && !(await fetch(`http://127.0.0.1:${PORT}/status`).catch(() => null)); i += 1) await sleep(200);
   const options = {
