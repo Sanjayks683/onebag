@@ -1619,3 +1619,16 @@ textarea.ob-input {
   color: var(--ob-danger);
   font-weight: 600;
 }
+
+.ob-report {
+  max-height: 190px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--ob-border);
+  border-radius: var(--ob-r-sm);
+  background: var(--ob-bg);
+  font: 11.5px/1.55 var(--ob-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

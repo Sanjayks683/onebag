@@ -50,6 +50,7 @@ import {
   type CartSyncAction,
   type ExtractedProductCandidate,
   type LanguageSetting,
+  type PageCheck,
   type NetworkCartEvent,
   type PlatformKind,
 } from '@onebag/core';
@@ -939,6 +940,27 @@ function readOpenedBag(): void {
   else sendRows(rows);
 }
 
+/** For a report the shopper asked for: how well this page can be read, without what is on it. */
+function checkPage(): PageCheck {
+  const rows = readCartRows(document, window.location.href);
+  const { jsonLd, candidates } = readPage();
+  const product = mergeCandidates(candidates);
+  const onCartPage = isCartPagePath(window.location.pathname);
+  // Only a page that says it is a product: its address is included in the report
+  const isProduct = !onCartPage && Boolean(jsonLd.hasProductSchema || document.querySelector('meta[property="og:type"][content*="product" i]')) && !isThankYouPath(window.location.pathname);
+  return {
+    kind: onCartPage ? 'bag' : isProduct ? 'product' : 'other',
+    recognised: siteActive,
+    platform: detectedPlatform,
+    rows: rows.length,
+    rowsWithQuantity: rows.filter((r) => r.quantity !== null).length,
+    rowsWithPrice: rows.filter((r) => r.priceMinor !== null).length,
+    heard: heardCart?.length ?? null,
+    counter: readCartBadgeCount(document),
+    found: { name: Boolean(product?.title), price: Boolean(product?.priceMinor), size: Boolean(product?.variantLabel) },
+  };
+}
+
 /** A bare ×, bin or − : any of them can take the last one out. */
 function isPictureButton(target: Element): boolean {
   const control = target.closest('button, [role="button"], a, svg, i') ?? target;
@@ -1049,6 +1071,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       sendResponse(isStore ? { origin: window.location.origin, items, counter: readCartBadgeCount(document), onCartPage: isCartPagePath(window.location.pathname), ...describeStore() } : { notAStore: true });
     });
     return true;
+  }
+  if (msg?.type === 'ONEBAG_PAGE_CHECK' && started) {
+    sendResponse(checkPage());
+    return false;
   }
   if (msg?.type === 'ONEBAG_EXTRACT_CURRENT_PAGE' && started) {
     const { jsonLd, candidates } = readPage();

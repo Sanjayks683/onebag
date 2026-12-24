@@ -1,0 +1,120 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { REPORT_PROBLEMS, buildStoreReport, describeBrowser, t, type PageCheck, type ReportProblem } from '@onebag/core';
+import { IconClose, useDialog } from '@onebag/ui';
+
+const ISSUES_URL = 'https://github.com/Sanjayks683/onebag/issues/new';
+
+interface ReportStoreProps {
+  /** Units in OneBag for a store. */
+  unitsOf: (origin: string) => number;
+  onCopied: (worked: boolean) => void;
+}
+
+/** Side panel: "This store isn't working?" Shows the whole report first. Nothing leaves without the shopper sending it. */
+export const ReportStore: React.FC<ReportStoreProps> = ({ unitsOf, onCopied }) => {
+  const [target, setTarget] = useState<{ url: string; page: PageCheck | null } | null>(null);
+  const [noStore, setNoStore] = useState(false);
+
+  const open = async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id === undefined || !/^https?:/.test(tab.url ?? '')) {
+      setNoStore(true);
+      return;
+    }
+    setNoStore(false);
+    const page = ((await chrome.tabs.sendMessage(tab.id, { type: 'ONEBAG_PAGE_CHECK' }).catch(() => null)) as PageCheck | null | undefined) ?? null;
+    setTarget({ url: tab.url!, page });
+  };
+
+  if (typeof chrome === 'undefined' || !chrome.tabs?.query) return null;
+  return (
+    <div style={{ textAlign: 'center', padding: '14px 0 6px' }}>
+      <button type="button" className="ob-text-btn" onClick={() => void open()}>
+        {t("This store isn't working?")}
+      </button>
+      {noStore && (
+        <div role="status" style={{ fontSize: 12.5, color: 'var(--ob-muted)', marginTop: 6 }}>
+          {t('Open the store first, then press this again.')}
+        </div>
+      )}
+      {target && <ReportDialog {...target} units={unitsOf(new URL(target.url).origin)} onClose={() => setTarget(null)} onCopied={onCopied} />}
+    </div>
+  );
+};
+
+const ReportDialog: React.FC<{ url: string; page: PageCheck | null; units: number; onClose: () => void; onCopied: (worked: boolean) => void }> = ({ url, page, units, onClose, onCopied }) => {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useDialog(ref, true, onClose);
+  const [problem, setProblem] = useState<ReportProblem>('add');
+  const [comment, setComment] = useState('');
+  const report = useMemo(
+    () => buildStoreReport({ url, problem, comment, page, unitsInOneBag: units, version: chrome.runtime.getManifest().version, browser: describeBrowser(navigator.userAgent) }),
+    [url, problem, comment, page, units],
+  );
+  const box = useRef<HTMLPreElement | null>(null);
+  useEffect(() => {
+    box.current?.scrollTo({ top: 0 });
+  }, [report]);
+
+  const copy = async () => {
+    const worked = await navigator.clipboard.writeText(report).then(
+      () => true,
+      () => false,
+    );
+    onCopied(worked);
+    if (worked) onClose();
+  };
+  const issue = `${ISSUES_URL}?${new URLSearchParams({ title: `Store not working: ${new URL(url).hostname}`, body: `\`\`\`text\n${report}\n\`\`\`` }).toString()}`;
+
+  return (
+    <div
+      ref={ref}
+      className="ob-backdrop ob-backdrop-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('Report a store')}
+      style={{ textAlign: 'left' }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="ob-modal">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+          <h2 className="ob-serif" style={{ margin: 0, fontSize: 22, fontWeight: 500 }}>
+            {t('Report a store')}
+          </h2>
+          <button type="button" className="ob-icon-btn" aria-label={t('Close')} onClick={onClose}>
+            <IconClose />
+          </button>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="ob-field">
+            <label className="ob-label" htmlFor="ob-report-problem">{t('What goes wrong?')}</label>
+            <select id="ob-report-problem" className="ob-select" data-autofocus value={problem} onChange={(e) => setProblem(e.target.value as ReportProblem)}>
+              {(Object.keys(REPORT_PROBLEMS) as ReportProblem[]).map((key) => (
+                <option key={key} value={key}>{t(REPORT_PROBLEMS[key])}</option>
+              ))}
+            </select>
+          </div>
+          <div className="ob-field">
+            <label className="ob-label" htmlFor="ob-report-comment">{t('Anything to add? (optional)')}</label>
+            <textarea id="ob-report-comment" className="ob-input" rows={2} maxLength={500} value={comment} onChange={(e) => setComment(e.target.value)} />
+          </div>
+          <div className="ob-field">
+            <span className="ob-label">{t('This is the whole report')}</span>
+            <pre ref={box} className="ob-report">{report}</pre>
+            <span style={{ fontSize: 12.5, color: 'var(--ob-muted)', lineHeight: 1.45 }}>
+              {t('OneBag sends nothing by itself. Copy it and send it to whoever gave you OneBag, or post it on GitHub, where anyone can read it.')}
+            </span>
+          </div>
+          <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%', justifyContent: 'center' }} onClick={() => void copy()}>
+            {t('Copy report')}
+          </button>
+          <a className="ob-text-btn" style={{ alignSelf: 'center' }} href={issue} target="_blank" rel="noreferrer">
+            {t('Post on GitHub (needs an account)')}
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+};

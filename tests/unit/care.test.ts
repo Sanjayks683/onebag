@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { daysToReturn, extractFromHtml, isReturnDue, readReturnDays, returnDeadline, setLanguage, t, type CartItemRecord, type ExtractedProductCandidate } from '@onebag/core';
+import { buildStoreReport, describeBrowser, daysToReturn, extractFromHtml, isReturnDue, readReturnDays, returnDeadline, setLanguage, t, type CartItemRecord, type ExtractedProductCandidate } from '@onebag/core';
 import { HINDI } from '../../packages/core/src/i18n/hi.ts';
 import { db, markStorePurchasedOnThankYou, setItemsStatus, setReturnBy, takeReturnReminders, upsertCapturedProduct, usualSize } from '../../apps/extension/src/db.ts';
 import { isSameProduct, pickForCheck } from '../../apps/extension/src/priceWatch.ts';
@@ -93,6 +93,33 @@ describe('price watch', () => {
     const html = (data: object) => `<html><head><script type="application/ld+json" id=x>${JSON.stringify(data)}</script></head>`;
     expect(extractFromHtml(html({ '@type': 'Product', name: 'Shirt', offers: { price: 899, priceCurrency: 'INR' } }), `${S}/p/1`)).toMatchObject({ title: 'Shirt', priceMinor: 89900, currency: 'INR' });
     expect(extractFromHtml('<p>₹899</p>', `${S}/p/1`)).toBeNull();
+  });
+});
+
+describe('store reports', () => {
+  const page = { kind: 'bag', recognised: true, platform: 'custom', rows: 2, rowsWithQuantity: 1, rowsWithPrice: 2, heard: null, counter: 3, found: { name: false, price: false, size: false } } as const;
+  const make = (url: string, over: Partial<Parameters<typeof buildStoreReport>[0]> = {}) =>
+    buildStoreReport({ url, problem: 'add', comment: '', page, unitsInOneBag: 0, version: '0.1.0', browser: 'Chrome 159 on Windows', ...over });
+
+  it('says what is needed to fix it', () => {
+    const text = make(`${S}/cart?token=abc#x`, { comment: ' shirt missing ' });
+    expect(text).toContain(`Store: ${S}/cart\n`);
+    expect(text).toContain('2 rows, 1 with quantity');
+    expect(text).toContain('Comment: shirt missing');
+    expect(text).not.toContain('abc');
+  });
+
+  it('leaves out addresses that could be personal', () => {
+    for (const path of ['/account/orders/99812', '/checkout/order-received/123?key=wc_1', '/reset/me@mail.example']) {
+      expect(make(S + path, { page: { ...page, kind: 'other' } })).toContain(`Store: ${S}\n`);
+      expect(make(S + path, { page: null })).toContain(`Store: ${S}\n`);
+    }
+  });
+
+  it('names the browser without its full signature', () => {
+    const chrome = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+    expect(describeBrowser(chrome)).toBe('Chrome 159 on Windows');
+    expect(describeBrowser(`${chrome} Edg/158.0.1.2`)).toBe('Edge 158 on Windows');
   });
 });
 

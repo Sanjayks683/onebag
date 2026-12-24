@@ -33,7 +33,7 @@ PRIVATE BY DESIGN
 There is no account, and there are no ads. Your bag is saved in your own browser and is never sent to the makers of OneBag.
 
 GOOD TO KNOW
-• OneBag works with many online stores, but not every one. If a store isn't picked up, add the product yourself from the side panel.
+• OneBag works with many online stores, but not every one. If a store isn't picked up, add the product yourself from the side panel, or press "This store isn't working?" to report it.
 • You still pay at each store. OneBag doesn't place orders and never asks for payment details.
 • Skincare tips are general information, not medical advice.
 

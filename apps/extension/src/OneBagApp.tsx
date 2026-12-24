@@ -74,6 +74,7 @@ import {
   type SyncChangeResult,
 } from './db.ts';
 import { PriceWatchOffer, ReturnsDue } from './CareCards.tsx';
+import { ReportStore } from './ReportStore.tsx';
 import { StoreBagCard, bringBagOver, readActiveBag } from './StoreBagCard.tsx';
 
 type DashTab = 'bag' | 'saved' | 'history' | 'insights' | 'settings';
@@ -1010,6 +1011,12 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 </div>
               )}
             </>
+          )}
+          {!loading && (
+            <ReportStore
+              unitsOf={(origin) => inBagItems.reduce((n, i) => (i.origin === origin ? n + i.quantity : n), 0)}
+              onCopied={(worked) => setToast({ message: worked ? t('Report copied. Paste it into a message to send it.') : t("Your browser didn't allow copying the report.") })}
+            />
           )}
         </div>
 

@@ -40,6 +40,8 @@ OneBag sends nothing to its makers. Your browser does contact others in these ca
 
 Each of these sites handles what it receives under its own privacy policy.
 
+**Store reports.** If you press "This store isn't working?", OneBag shows a short report: the address of the product or bag page (on any other page only the store's), how much of the page it could read, how many items OneBag has from that store, your comment, and your OneBag and browser version. It doesn't list what is in your bag. OneBag doesn't send it. You decide whether to copy it or post it on GitHub, where it is public.
+
 OneBag never sells your data, never uses or passes it on for advertising, and never uses it to judge credit or lending. Nobody working on OneBag can read it.
 
 ## How long it is kept, and how to delete it

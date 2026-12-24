@@ -19,3 +19,4 @@ export * from './backup.ts';
 export * from './insights/priceChange.ts';
 export * from './insights/returns.ts';
 export * from './i18n.ts';
+export * from './insights/report.ts';
