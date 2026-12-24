@@ -286,6 +286,10 @@ async function runIfAgreed(handler: Handler, msg: Record<string, unknown>): Prom
   return handler(msg);
 }
 
+// Firefox: said yes, or changed their mind in its settings
+chrome.permissions?.onAdded?.addListener(() => void startOpenPages());
+chrome.permissions?.onRemoved?.addListener(() => void startOpenPages());
+
 /** Pages opened before the shopper agreed have been waiting for this. */
 async function startOpenPages(): Promise<void> {
   if (!(await getSettings()).agreedAt) return;

@@ -343,4 +343,6 @@ export const HINDI: Record<string, string> = {
   "{n} variant|{n} variants": "{n} विकल्प|{n} विकल्प",
   "{n} use|{n} uses": "{n} बार|{n} बार",
   "{n} wear|{n} wears": "{n} बार|{n} बार",
+  "Price checks stay off, because Firefox was told not to allow them.": "कीमत की जाँच बंद रहेगी, क्योंकि Firefox में इसकी अनुमति नहीं दी गई।",
+  "Firefox was told not to allow this.": "Firefox में इसकी अनुमति नहीं दी गई।",
 };

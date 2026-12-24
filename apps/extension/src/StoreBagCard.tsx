@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '@onebag/core';
 import type { ExtractedProductCandidate, PlatformKind } from '@onebag/core';
 import { countMissingFromBag, type SyncChangeResult } from './db.ts';
+import { closePopup } from './sharing.ts';
 
 interface BagStatus {
   origin: string;
@@ -120,6 +121,7 @@ export const StoreBagCard: React.FC<StoreBagCardProps> = ({ unitsOf, bagVersion,
       if (view.kind === 'missing') onBrought(await bringBagOver(view.status).catch(() => null), view.status.storeName);
       else if (view.kind === 'closed') await chrome.tabs.update(view.tabId, { url: view.status.cartUrl! });
       else await chrome.tabs.reload(view.tabId);
+      if (view.kind !== 'missing') closePopup();
       setView(null);
     } finally {
       setBusy(false);

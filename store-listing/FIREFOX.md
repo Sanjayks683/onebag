@@ -6,10 +6,8 @@ Mozilla is [moving to a new Developer Hub](https://blog.mozilla.org/addons/2026/
 
 ## To settle before uploading
 
-1. **What OneBag says about sending data.** The upload now says only "none". By Mozilla's rules that is not enough. See [What OneBag tells people about data](#what-onebag-tells-people-about-data).
-2. **Private tabs.** Mozilla's rule is ["Data from private browsing sessions must not be stored."](https://extensionworkshop.com/documentation/publish/add-on-policies/) Firefox keeps add-ons out of private tabs unless the person allows them, but OneBag has no check of its own for when they do. Adding [`"incognito": "not_allowed"`](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito) to the Firefox manifest keeps it out for good.
-3. **Try it on a real Android phone**: install, agree, add something at a store, open OneBag, and move a backup. Mozilla [asks for this](https://extensionworkshop.com/documentation/develop/developing-extensions-for-firefox-for-android/) and may turn down add-ons that are hard to use on a phone.
-4. **Phone screenshots.** The ones in [images](images) show a computer.
+1. **Try it on a real Android phone**: install, agree, add something at a store, open OneBag, and move a backup. Mozilla [asks for this](https://extensionworkshop.com/documentation/develop/developing-extensions-for-firefox-for-android/) and may turn down add-ons that are hard to use on a phone.
+2. **Phone screenshots.** The ones in [images](images) show a computer.
 
 ## 1. Create the account
 
@@ -164,7 +162,7 @@ Mozilla says it [can take up to 24 hours](https://extensionworkshop.com/document
 
 ## What OneBag tells people about data
 
-Every new Firefox add-on must say in its file what data it sends, and Firefox shows this when someone installs it. OneBag now says `"required": ["none"]` and nothing else.
+Every new Firefox add-on must say in its file what data it sends, and Firefox shows this when someone installs it. OneBag says `none` is required, and asks before it sends anything.
 
 **The rule.** Sending data means ["any data that is collected, used, transferred, shared, or handled outside of the add-on or the local browser"](https://extensionworkshop.com/documentation/publish/add-on-policies/). It doesn't matter that the makers of OneBag receive nothing. On 9 December 2026 Mozilla's add-ons team [answered another developer](https://discourse.mozilla.org/t/clarification-on-firefox-data-collection-permissions-for-requests-to-the-current-website/150403) that there is "no exception for the site the user is on", and that "none" was only right together with optional entries.
 
@@ -179,17 +177,8 @@ The groups are our reading. Mozilla's answer was about a different add-on.
 
 Mozilla lets some data go without asking when one clear press sends it. That can't cover price checks, photos or the bag request, which happen in the background. "Find ingredients" doesn't name Open Beauty Facts next to the button, so it doesn't clearly qualify either.
 
-**Recommendation.** Keep "none" as required, add the two groups as optional, and ask at the right moment:
+**What OneBag does.** Its file lists "none" as required and both groups as optional. Firefox asks its own question when "Agree and start" is pressed, and again for price checks or "Find ingredients" if the answer was no. After a no, OneBag doesn't ask stores for the bag but reads it from the page, and price checks and ingredient lookups stay off.
 
-```json
-"data_collection_permissions": {
-  "required": ["none"],
-  "optional": ["browsingActivity", "websiteContent"]
-}
-```
-
-- The file alone isn't enough. OneBag must also ask with `permissions.request({ data_collection: [...] })` straight from a press: on "Agree and start" for the bag request and photos, when price checks are turned on, and on "Find ingredients".
-- If the person says no, or takes it back later in Firefox, that one feature has to stay off and the rest keep working.
 - Mozilla's [guide](https://extensionworkshop.com/documentation/develop/firefox-builtin-data-consent/) shows exactly this mix of "none" and optional groups.
 
 For doubts, such as the photos, ask in [Mozilla's forum](https://discourse.mozilla.org/c/add-ons/35) before uploading.

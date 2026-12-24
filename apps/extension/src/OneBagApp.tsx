@@ -75,6 +75,7 @@ import {
   type SyncChangeResult,
 } from './db.ts';
 import { PriceWatchOffer, ReturnsDue } from './CareCards.tsx';
+import { askToShare, closePopup, isPopup } from './sharing.ts';
 import { ReportStore } from './ReportStore.tsx';
 import { StoreBagCard, bringBagOver, readActiveBag } from './StoreBagCard.tsx';
 
@@ -178,7 +179,7 @@ function groupItemsByStore(items: CartItemRecord[]): Array<[string, CartItemReco
 }
 
 export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
-  const [tab, setTab] = useState<DashTab>(() => (window.location.hash === '#history' ? 'history' : 'bag'));
+  const [tab, setTab] = useState<DashTab>(() => ({ '#history': 'history', '#settings': 'settings' } as Record<string, DashTab>)[window.location.hash] ?? 'bag');
   const [deptFilter, setDeptFilter] = useState<DepartmentId | 'all'>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryId | 'all'>('all');
   const [sortMode, setSortMode] = useState<SortMode>('store');
@@ -518,6 +519,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const handleUpdateSettings = async (patch: Partial<OneBagSettings>) => {
+    if (patch.priceWatch && !(await askToShare())) {
+      setToast({ message: t('Price checks stay off, because Firefox was told not to allow them.') });
+      patch = { ...patch, priceWatch: false };
+    }
     let effectivePatch = patch;
     if (
       patch.displayCurrency &&
@@ -725,6 +730,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
   const handleFetchInci = async (item: CartItemRecord) => {
     if (!item.gtin) return;
+    if (!(await askToShare())) throw new Error(t('Firefox was told not to allow this.'));
     const info = await fetchOpenBeautyFactsInci(item.gtin);
     if (!info?.ingredientsText) {
       throw new Error(t('No ingredient record found in Open Beauty Facts for this barcode.'));
@@ -745,15 +751,14 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     a.href = url;
     a.download = `onebag-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    // A slow phone may still be saving it
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
-  const openFullDashboard = () => {
+  const openFullDashboard = (at = '') => {
     if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
       // On phones this screen lies over the browser, and would hide the new tab
-      void chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') }).then(() => {
-        if (!chrome.sidePanel) window.close();
-      });
+      void chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${at}`) }).then(closePopup);
     } else {
       window.open('./dashboard.html', '_blank');
     }
@@ -912,8 +917,9 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   if (!settingsLoaded) return null;
   if (!localSettings.agreedAt) {
     const agree = async () => {
+      const answered = askToShare();
       setLocalSettings(await saveSettings({ agreedAt: Date.now() }));
-      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) void chrome.runtime.sendMessage({ type: 'ONEBAG_AGREED' }).catch(() => {});
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) void answered.then(() => chrome.runtime.sendMessage({ type: 'ONEBAG_AGREED' })).catch(() => {});
     };
     return <Welcome compact={isCompact} onAgree={() => void agree()} />;
   }
@@ -939,7 +945,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             >
               {adding ? <span className="ob-spinner" aria-hidden="true" /> : <IconPlus size={16} />}
             </button>
-            <button type="button" className="ob-icon-btn" aria-label={t('Open full dashboard')} title={t('Open full dashboard')} onClick={openFullDashboard}>
+            <button type="button" className="ob-icon-btn" aria-label={t('Open full dashboard')} title={t('Open full dashboard')} onClick={() => openFullDashboard()}>
               <IconExpand size={14} />
             </button>
             <button
@@ -948,7 +954,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               aria-label={tab === 'settings' ? t('Close settings') : t('Open settings')}
               title={tab === 'settings' ? t('Back to bag') : t('Settings')}
               data-active={tab === 'settings' ? 'true' : undefined}
-              onClick={() => setTab((t) => (t === 'settings' ? 'bag' : 'settings'))}
+              onClick={() => (isPopup() ? openFullDashboard('#settings') : setTab((t) => (t === 'settings' ? 'bag' : 'settings')))}
             >
               {tab === 'settings' ? <IconClose size={16} /> : <IconSettings size={16} />}
             </button>
@@ -1005,7 +1011,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               {shownDept === 'beauty' && beautyConflicts.some((c) => c.severity === 'high') && (
                 <div className="ob-note-strip">
                   <span>{beautyConflicts.find((c) => c.severity === 'high')?.title}</span>
-                  <button type="button" className="ob-text-btn" data-tone="accent" onClick={openFullDashboard}>
+                  <button type="button" className="ob-text-btn" data-tone="accent" onClick={() => openFullDashboard()}>
                     {t('View')}
                   </button>
                 </div>
@@ -1014,7 +1020,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               {shownDept === 'wardrobe' && wardrobeOverlaps.length > 0 && (
                 <div className="ob-note-strip" style={{ background: DEPARTMENT_META.wardrobe.wash, borderColor: DEPARTMENT_META.wardrobe.border, color: DEPARTMENT_META.wardrobe.accentDeep }}>
                   <span>{t('{n} similar: {what}', { n: wardrobeOverlaps[0]!.itemIds.length, what: wardrobeOverlaps[0]!.label.toLowerCase() })}</span>
-                  <button type="button" className="ob-text-btn" style={{ color: DEPARTMENT_META.wardrobe.accent }} onClick={openFullDashboard}>
+                  <button type="button" className="ob-text-btn" style={{ color: DEPARTMENT_META.wardrobe.accent }} onClick={() => openFullDashboard()}>
                     {t('Compare')}
                   </button>
                 </div>
@@ -1039,7 +1045,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 {formatMoney(deptTotalMinor, displayCurrency)}
               </span>
             </div>
-            <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%' }} onClick={openFullDashboard}>
+            <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%' }} onClick={() => openFullDashboard()}>
               {t('Open Full Dashboard')}
               <span className="ob-arrow">→</span>
             </button>

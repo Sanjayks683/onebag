@@ -8,7 +8,7 @@ const android = process.env.ANDROID;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function call(method, route, body) {
-  const res = await fetch(`http://127.0.0.1:${PORT}${route}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined });
+  const res = await fetch(`http://127.0.0.1:${PORT}${route}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined, signal: AbortSignal.timeout(90_000) });
   const { value } = await res.json();
   if (!res.ok) throw new Error(`${route.split('/').slice(3).join('/')}: ${value?.error} ${value?.message}`);
   return value;
@@ -21,7 +21,11 @@ export async function launch(dist, { agree = true } = {}) {
   const options = {
     // REFUSE=1: the person says no when Firefox asks about contacting stores
     prefs: { 'xpinstall.signatures.required': false, 'extensions.webextOptionalPermissionPrompts': Boolean(process.env.REFUSE) },
-    ...(android ? { androidPackage: android } : { args: ['-headless'] }),
+    ...(android ? {
+          androidPackage: android,
+          // Mozilla's own switch for tests: starts without the welcome screens
+          androidIntentArguments: ['-a', 'android.intent.action.VIEW', '-d', 'about:blank', '--ez', 'performancetest', 'true'],
+        } : { args: ['-headless'] }),
   };
   const { sessionId, capabilities } = await call('POST', '/session', { capabilities: { alwaysMatch: { 'moz:firefoxOptions': options } } });
   const s = `/session/${sessionId}`;
