@@ -1,9 +1,9 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { buildStoreReport, describeBrowser, daysToReturn, extractFromHtml, isReturnDue, readReturnDays, returnDeadline, setLanguage, t, type CartItemRecord, type ExtractedProductCandidate } from '@onebag/core';
+import { buildStoreReport, describeBrowser, daysToReturn, extractFromHtml, findPriceSpots, isReturnDue, readPriceSpots, readReturnDays, returnDeadline, setLanguage, t, type CartItemRecord, type ExtractedProductCandidate } from '@onebag/core';
 import { HINDI } from '../../packages/core/src/i18n/hi.ts';
 import { db, markStorePurchasedOnThankYou, setItemsStatus, setReturnBy, takeReturnReminders, upsertCapturedProduct, usualSize } from '../../apps/extension/src/db.ts';
-import { isSameProduct, pickForCheck } from '../../apps/extension/src/priceWatch.ts';
+import { checkOne, isSameProduct, pickForCheck } from '../../apps/extension/src/priceWatch.ts';
 
 const S = 'https://shop.example';
 const DAY = 86_400_000;
@@ -87,6 +87,43 @@ describe('price watch', () => {
     expect(isSameProduct('Acme Linen Shirt White', 'Linen Shirt')).toBe(true);
     expect(isSameProduct('New arrivals', 'Linen Shirt')).toBe(false);
     expect(isSameProduct('Wool Shirt', 'Linen Shirt Relaxed Fit')).toBe(false);
+  });
+
+  it('learns where a store without price data shows its price, and reads the same places later', () => {
+    const page = (now: number, extra = '') =>
+      `<script>self.push([1,"{\\"name\\":\\"Men\\u0027s  Black Joggers\\",\\"mrp\\":1999,\\"price\\":${now},\\"member_price\\":759,\\"bestPrice\\":{\\"sellingPrice\\":${now},\\"withCoupon\\":621}}"])</script>${extra}`;
+    const title = "Men's Black Joggers";
+    const spots = findPriceSpots(page(1099), title, 109900, 'INR');
+    expect(spots).toEqual(['0/price/0', '0/sellingPrice/0']);
+    expect(readPriceSpots(page(899), title, spots, 'INR', 109900)).toBe(89900);
+    expect(readPriceSpots(page(1099), title, spots, 'INR', 109900)).toBe(109900);
+    // Changed beyond recognition, or not agreeing: say nothing
+    expect(readPriceSpots('<p>Sold out</p>', title, spots, 'INR', 109900)).toBeNull();
+    expect(readPriceSpots(page(899).replace('sellingPrice\\":899', 'sellingPrice\\":500'), title, spots, 'INR', 109900)).toBeNull();
+    // List price and price were one number until the sale
+    const sale = (now: number) => `{"name":"Linen Shirt","listPrice":{"withTax":2499},"price":{"withTax":${now}},"worth":{"withTax":2499},"pay":${now}}`;
+    expect(readPriceSpots(sale(1999), 'Linen Shirt', findPriceSpots(sale(2499), 'Linen Shirt', 249900, 'INR'), 'INR', 249900)).toBe(199900);
+    // A price nobody can find is not guessed
+    expect(findPriceSpots(page(1099), title, 88800, 'INR')).toEqual([]);
+    expect(findPriceSpots('{"name":"Linen Shirt","price":249900}', 'Linen Shirt', 249900, 'INR')).toEqual(['0/price/0/c']);
+  });
+
+  it('tells about a drop at such a store from the second look on', async () => {
+    const shirt = await add('Linen Shirt', 'M');
+    let price = 1000;
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(`<script>{"name":"Linen Shirt","mrp":2000,"price":${price}}</script>`, { headers: { 'content-type': 'text/html' } })) as typeof fetch;
+    try {
+      const look = async () => checkOne((await db.items.get(shirt.id))!);
+      expect(await look()).toBeNull();
+      expect(await look()).toBeNull();
+      price = 800;
+      expect(await look()).toMatchObject({ title: 'Linen Shirt', dropMinor: 20000 });
+      expect((await db.items.get(shirt.id))!.priceMinor).toBe(80000);
+      expect(await look()).toBeNull();
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 
   it('reads the price from page source', () => {

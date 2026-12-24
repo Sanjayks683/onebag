@@ -1,4 +1,4 @@
-import { extractFromHtml, isListingLikeUrl, t, formatMoney, type CartItemRecord } from '@onebag/core';
+import { extractFromHtml, findPriceSpots, isListingLikeUrl, readPriceSpots, t, formatMoney, type CartItemRecord } from '@onebag/core';
 import { db, getSettings, notePriceSeen, takeReturnReminders } from './db.ts';
 
 const HOUR = 60 * 60 * 1000;
@@ -40,7 +40,7 @@ interface Drop {
   currency: string;
 }
 
-async function checkOne(item: CartItemRecord): Promise<Drop | null> {
+export async function checkOne(item: CartItemRecord): Promise<Drop | null> {
   await db.items.update(item.id, { priceCheckedAt: Date.now() });
   let html: string;
   try {
@@ -56,14 +56,30 @@ async function checkOne(item: CartItemRecord): Promise<Drop | null> {
     return null;
   }
   let best: Drop | null = null;
+  let official = false;
   const labels = item.variants?.length ? item.variants.map((v) => v.label) : [item.variantLabel];
   for (const label of labels) {
     const seen = extractFromHtml(html, item.productUrl, label);
     if (!seen?.title || !isSameProduct(seen.title, item.title)) continue;
+    // A price that depends on the size is still official data: don't go guessing past it
+    official ||= Boolean(seen.priceMinor);
     const drop = await notePriceSeen(item.origin, { ...seen, origin: item.origin, productUrl: item.productUrl, variantLabel: label ?? null });
     if (drop && (!best || drop.dropMinor > best.dropMinor)) best = drop;
   }
-  return best;
+  return official ? best : checkSpots(item, html);
+}
+
+/** For pages without official price data. The first look only learns where the price stands; later ones read it. */
+async function checkSpots(item: CartItemRecord, html: string): Promise<Drop | null> {
+  // Sizes with prices of their own can't be told apart this way
+  const prices = new Set((item.variants ?? []).map((v) => v.priceMinor));
+  if (prices.size > 1) return null;
+  const price = item.priceSpots?.length ? readPriceSpots(html, item.title, item.priceSpots, item.currency, item.priceMinor) : null;
+  const drop = price
+    ? await notePriceSeen(item.origin, { origin: item.origin, productUrl: item.productUrl, title: item.title, priceMinor: price, currency: item.currency, source: 'dom', confidence: 0.6 })
+    : null;
+  await db.items.update(item.id, { priceSpots: findPriceSpots(html, item.title, price ?? item.priceMinor, item.currency) });
+  return drop;
 }
 
 export async function checkPrices(now = Date.now()): Promise<Drop[]> {

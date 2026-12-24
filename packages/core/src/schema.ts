@@ -229,6 +229,8 @@ export interface CartItemRecord {
   returnReminded?: boolean;
   /** When OneBag last looked at the product page for a new price. */
   priceCheckedAt?: number;
+  /** Where the page's source shows this price, for stores without official price data. */
+  priceSpots?: string[];
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
