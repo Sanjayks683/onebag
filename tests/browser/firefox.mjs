@@ -19,7 +19,8 @@ export async function launch(dist, { agree = true } = {}) {
   process.on('exit', () => driver.kill());
   for (let i = 0; i < 50 && !(await fetch(`http://127.0.0.1:${PORT}/status`).catch(() => null)); i += 1) await sleep(200);
   const options = {
-    prefs: { 'xpinstall.signatures.required': false },
+    // REFUSE=1: the person says no when Firefox asks about contacting stores
+    prefs: { 'xpinstall.signatures.required': false, 'extensions.webextOptionalPermissionPrompts': Boolean(process.env.REFUSE) },
     ...(android ? { androidPackage: android } : { args: ['-headless'] }),
   };
   const { sessionId, capabilities } = await call('POST', '/session', { capabilities: { alwaysMatch: { 'moz:firefoxOptions': options } } });
@@ -91,7 +92,9 @@ export async function launch(dist, { agree = true } = {}) {
     return page;
   };
   if (agree) {
-    await first.ev(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Agree and start').click()`);
+    // A real press: Firefox only asks its own question after one
+    const [id] = await inTab(first.handle, async () => Object.values(await call('POST', `${s}/element`, { using: 'xpath', value: "//button[normalize-space()='Agree and start']" })));
+    await inTab(first.handle, () => call('POST', `${s}/element/${id}/click`));
     await sleep(800);
   }
   return {

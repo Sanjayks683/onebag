@@ -16,8 +16,10 @@ Object.assign(manifest, {
   background: { scripts: [manifest.background.service_worker], type: 'module' },
   // No side panel on phones: the same screen opens from the browser's menu
   action: { ...manifest.action, default_popup: panel.default_path },
+  // Private shopping must not end up in the normal bag
+  incognito: 'not_allowed',
   browser_specific_settings: {
-    gecko: { id: 'onebag@sanjayks683.github.io', strict_min_version: oldest, data_collection_permissions: { required: ['none'] } },
+    gecko: { id: 'onebag@sanjayks683.github.io', strict_min_version: oldest, data_collection_permissions: { required: ['none'], optional: ['websiteContent', 'browsingActivity'] } },
     gecko_android: { strict_min_version: oldest },
   },
 });

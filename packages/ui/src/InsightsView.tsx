@@ -178,7 +178,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
       )}
 
       {/* Calm KPI Row */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
+      <div className="ob-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
         <div className="ob-kpi-card" style={{ '--kpi-accent': 'var(--ob-ink)' } as React.CSSProperties}>
           <div style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
             {effectiveDept === 'all' ? t('Total bag value') : t('{name} total', { name: t(DEPARTMENT_META[effectiveDept].shortLabel) })}

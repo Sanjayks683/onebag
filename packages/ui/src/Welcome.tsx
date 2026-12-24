@@ -20,8 +20,8 @@ const POINTS: Array<[string, string]> = [
 
 /** Shown before anything else. Nothing is read on any page until the button is pressed. */
 export const Welcome: React.FC<WelcomeProps> = ({ compact = false, onAgree }) => (
-  <main style={{ padding: compact ? 14 : '48px 20px', maxWidth: 640, margin: '0 auto' }}>
-    <div className="ob-panel" style={{ padding: compact ? '24px 18px' : '40px 40px 34px' }}>
+  <main className="ob-welcome" style={{ padding: compact ? 14 : '48px 20px', maxWidth: 640, margin: '0 auto' }}>
+    <div className="ob-panel ob-first-run" style={{ padding: compact ? '24px 18px' : '40px 40px 34px' }}>
       <BrandMark size={compact ? 32 : 42} />
       <h1 className="ob-serif" style={{ margin: '14px 0 0', fontSize: compact ? 26 : 36, fontWeight: 500, lineHeight: 1.15, letterSpacing: '-0.025em' }}>
         {t('Welcome to OneBag')}

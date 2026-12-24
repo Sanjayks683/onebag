@@ -47,7 +47,7 @@ export const EditDetails: React.FC<EditDetailsProps> = ({ item, onSave }) => {
     }
     try {
       await onSave(item.id, patch);
-      setMessage({ text: 'Saved.', ok: true });
+      setMessage({ text: t('Saved.'), ok: true });
     } catch {
       setMessage({ text: t("That couldn't be saved. Try again."), ok: false });
     }

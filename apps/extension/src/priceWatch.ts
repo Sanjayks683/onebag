@@ -1,5 +1,6 @@
 import { extractFromHtml, findPriceSpots, isListingLikeUrl, readPriceSpots, t, formatMoney, type CartItemRecord } from '@onebag/core';
 import { db, getSettings, notePriceSeen, takeReturnReminders } from './db.ts';
+import { mayShare } from './sharing.ts';
 
 const HOUR = 60 * 60 * 1000;
 const ALARM = 'onebag-look-after';
@@ -83,7 +84,7 @@ async function checkSpots(item: CartItemRecord, html: string): Promise<Drop | nu
 }
 
 export async function checkPrices(now = Date.now()): Promise<Drop[]> {
-  if (!(await getSettings()).priceWatch) return [];
+  if (!(await getSettings()).priceWatch || !(await mayShare())) return [];
   const stores = await db.stores.toArray();
   const resting = new Set(stores.filter((s) => s.ignored || (s.priceRestUntil ?? 0) > now).map((s) => s.origin));
   const picked = pickForCheck(await db.items.toArray(), resting, now);

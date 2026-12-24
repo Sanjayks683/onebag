@@ -5,7 +5,8 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
 
 /**
  * Keyboard behaviour every modal needs: focus moves in on open, Tab stays inside, Escape closes, the page behind
- * doesn't scroll, and focus returns to the control that opened it. It also fades away instead of vanishing.
+ * doesn't scroll, and focus returns to the control that opened it. It also fades away instead of vanishing, and stays
+ * above a phone's on-screen keyboard.
  */
 export function useDialog(ref: RefObject<HTMLElement | null>, open: boolean, onClose: () => void): void {
   const close = useRef(onClose);
@@ -23,6 +24,32 @@ export function useDialog(ref: RefObject<HTMLElement | null>, open: boolean, onC
     return () => {
       root.removeEventListener('scroll', onScroll, true);
       fadeAway(root, parent, scrolled);
+    };
+  }, [open, ref]);
+
+  // The keyboard of a phone lies over the page instead of making it shorter, and would hide the buttons below it
+  useEffect(() => {
+    const root = ref.current;
+    const view = window.visualViewport;
+    if (!open || !root || !view) return;
+    let lastBelow = 0;
+    const fit = () => {
+      // Zoomed in, the visible part is small for another reason
+      const covered = view.scale < 1.05 && window.innerHeight - view.height > 100;
+      const above = covered ? view.offsetTop : 0;
+      const below = covered ? Math.max(0, window.innerHeight - view.height - view.offsetTop) : 0;
+      root.style.setProperty('--ob-above', `${above}px`);
+      root.style.setProperty('--ob-below', `${below}px`);
+      // Only as the keyboard comes up, not while the shopper scrolls
+      if (below > lastBelow && root.contains(document.activeElement)) document.activeElement?.scrollIntoView({ block: 'nearest' });
+      lastBelow = below;
+    };
+    fit();
+    view.addEventListener('resize', fit);
+    view.addEventListener('scroll', fit);
+    return () => {
+      view.removeEventListener('resize', fit);
+      view.removeEventListener('scroll', fit);
     };
   }, [open, ref]);
 

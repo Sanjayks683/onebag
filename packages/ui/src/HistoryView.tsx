@@ -53,7 +53,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ bought, removed, store
           {bought.length > 0 && <span className="ob-tabular">{formatMoney(spent, displayCurrency)}</span>}
         </div>
         {bought.length > 0 ? (
-          list(bought, (i) => i.boughtAt ?? i.updatedAt, 'Move to bag')
+          list(bought, (i) => i.boughtAt ?? i.updatedAt, t('Move to bag'))
         ) : (
           <div className="ob-panel ob-empty-note">{t('Items you mark as bought show up here with what you spent.')}</div>
         )}
@@ -64,7 +64,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ bought, removed, store
           <h2 className="ob-serif">{t('Removed in the last 30 days')}</h2>
         </div>
         {removed.length > 0 ? (
-          list(removed, (i) => i.deletedAt ?? i.updatedAt, 'Put back')
+          list(removed, (i) => i.deletedAt ?? i.updatedAt, t('Put back'))
         ) : (
           <div className="ob-panel ob-empty-note">{t('Nothing removed. Anything you or a store takes out of your bag can be put back from here.')}</div>
         )}

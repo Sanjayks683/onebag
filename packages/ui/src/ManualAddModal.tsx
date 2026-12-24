@@ -322,7 +322,7 @@ export const ManualAddModal: React.FC<ManualAddModalProps> = ({
               {t('Cancel')}
             </button>
             <button type="submit" className="ob-btn ob-btn-primary" disabled={saving}>
-              {saving ? 'Adding…' : t('Add to OneBag')}
+              {saving ? t('Adding…') : t('Add to OneBag')}
             </button>
           </div>
         </form>

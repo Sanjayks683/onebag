@@ -2,7 +2,7 @@
 
 Last updated: 24 December 2026
 
-**In short:** what OneBag remembers stays in your browser, on your computer. There is no OneBag account and no OneBag server, so the people who make OneBag never receive your data. There are no ads and no tracking.
+**In short:** what OneBag remembers stays in your browser, on your device. There is no OneBag account and no OneBag server, so the people who make OneBag never receive your data. There are no ads and no tracking.
 
 ## What OneBag looks at
 
@@ -49,7 +49,7 @@ OneBag never sells your data, never uses or passes it on for advertising, and ne
 - Everything stays until you delete it. Removed items leave the History screen after 30 days, but stay in your browser's storage until you delete all data.
 - **Settings → Delete all local data** erases everything OneBag has saved and switches it off until you agree again.
 - Removing OneBag from your browser also erases it.
-- **Settings → Export Backup** saves a copy as a file on your computer. It lists your items. You decide where it goes.
+- **Settings → Export Backup** saves a copy as a file on your device. It lists your items. You decide where it goes.
 - **Settings → Stores** lets you pause a store.
 
 ## Chrome Web Store user data policy

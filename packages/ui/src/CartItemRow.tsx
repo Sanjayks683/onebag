@@ -155,7 +155,7 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
             <div className="ob-variant-list" role="list" aria-label={t('Selected sizes and variants')}>
               <div className="ob-variant-badge-row">
                 <span className="ob-variant-badge">
-                  {item.variants!.length} {allSizes ? 'sizes' : 'variants'}
+                  {t(allSizes ? '{n} size|{n} sizes' : '{n} variant|{n} variants', { n: item.variants!.length })}
                 </span>
               </div>
               {item.variants!.map((v) => (

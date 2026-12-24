@@ -7,7 +7,7 @@ const ISSUES_URL = 'https://github.com/Sanjayks683/onebag/issues/new';
 interface ReportStoreProps {
   /** Units in OneBag for a store. */
   unitsOf: (origin: string) => number;
-  onCopied: (worked: boolean) => void;
+  onCopied: () => void;
 }
 
 /** Side panel: "This store isn't working?" Shows the whole report first. Nothing leaves without the shopper sending it. */
@@ -42,11 +42,12 @@ export const ReportStore: React.FC<ReportStoreProps> = ({ unitsOf, onCopied }) =
   );
 };
 
-const ReportDialog: React.FC<{ url: string; page: PageCheck | null; units: number; onClose: () => void; onCopied: (worked: boolean) => void }> = ({ url, page, units, onClose, onCopied }) => {
+const ReportDialog: React.FC<{ url: string; page: PageCheck | null; units: number; onClose: () => void; onCopied: () => void }> = ({ url, page, units, onClose, onCopied }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   useDialog(ref, true, onClose);
   const [problem, setProblem] = useState<ReportProblem>('add');
   const [comment, setComment] = useState('');
+  const [copyFailed, setCopyFailed] = useState(false);
   const report = useMemo(
     () => buildStoreReport({ url, problem, comment, page, unitsInOneBag: units, version: chrome.runtime.getManifest().version, browser: describeBrowser(navigator.userAgent) }),
     [url, problem, comment, page, units],
@@ -61,8 +62,10 @@ const ReportDialog: React.FC<{ url: string; page: PageCheck | null; units: numbe
       () => true,
       () => false,
     );
-    onCopied(worked);
-    if (worked) onClose();
+    setCopyFailed(!worked);
+    if (!worked) return;
+    onCopied();
+    onClose();
   };
   const issue = `${ISSUES_URL}?${new URLSearchParams({ title: `Store not working: ${new URL(url).hostname}`, body: `\`\`\`text\n${report}\n\`\`\`` }).toString()}`;
 
@@ -110,6 +113,9 @@ const ReportDialog: React.FC<{ url: string; page: PageCheck | null; units: numbe
           <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%', justifyContent: 'center' }} onClick={() => void copy()}>
             {t('Copy report')}
           </button>
+          {copyFailed && (
+            <div role="alert" style={{ fontSize: 13, color: 'var(--ob-danger)' }}>{t("Your browser didn't allow copying the report.")}</div>
+          )}
           <a className="ob-text-btn" style={{ alignSelf: 'center' }} href={issue} target="_blank" rel="noreferrer">
             {t('Post on GitHub (needs an account)')}
           </a>

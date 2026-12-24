@@ -12,12 +12,12 @@ interface EmptyStateProps {
 
 export const EmptyState: React.FC<EmptyStateProps> = ({
   compact = false,
-  addLabel = 'Add Item Manually',
+  addLabel = t('Add Item Manually'),
   onAddManual,
   onLoadSample,
 }) => (
   <div
-    className="ob-panel ob-enter"
+    className={`ob-panel ob-enter${compact ? '' : ' ob-first-run'}`}
     style={{
       maxWidth: compact ? '100%' : 620,
       margin: compact ? '12px 0' : '28px auto',
@@ -53,6 +53,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
     </p>
 
     <div
+      className="ob-first-steps"
       style={{
         display: 'grid',
         gridTemplateColumns: compact ? '1fr' : 'repeat(3, 1fr)',

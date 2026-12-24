@@ -10,6 +10,18 @@ import '@onebag/tokens/tokens.css';
 import '@onebag/ui/ui.css';
 import { OneBagApp } from './OneBagApp.tsx';
 
+// Firefox has no side panel: this page is a pop-up there, lying over the browser on phones
+if (typeof chrome !== 'undefined' && chrome.tabs && !chrome.sidePanel) {
+  if (window.matchMedia('(pointer: fine)').matches) Object.assign(document.body.style, { width: '400px', minHeight: '560px' });
+  // A link would open inside the pop-up, or in a tab hidden behind it
+  document.addEventListener('click', (e) => {
+    const link = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>('a[href^="http"]') : null;
+    if (!link) return;
+    e.preventDefault();
+    void chrome.tabs.create({ url: link.href }).then(() => window.close());
+  });
+}
+
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <OneBagApp mode="sidepanel" />

@@ -337,4 +337,10 @@ export const HINDI: Record<string, string> = {
   "Decrease quantity for {title}": "{title} की संख्या घटाएँ",
   "Increase quantity for {title}": "{title} की संख्या बढ़ाएँ",
   "suspiciously cheap": "शक की हद तक सस्ता",
+  "Adding…": "जोड़ रहे हैं…",
+  "Looking…": "खोज रहे हैं…",
+  "{n} size|{n} sizes": "{n} साइज़|{n} साइज़",
+  "{n} variant|{n} variants": "{n} विकल्प|{n} विकल्प",
+  "{n} use|{n} uses": "{n} बार|{n} बार",
+  "{n} wear|{n} wears": "{n} बार|{n} बार",
 };

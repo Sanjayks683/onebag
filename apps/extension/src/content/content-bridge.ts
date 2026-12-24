@@ -54,7 +54,7 @@ import {
   type NetworkCartEvent,
   type PlatformKind,
 } from '@onebag/core';
-import { askStoreForCart, canAskStore } from './store-cart.ts';
+import { allowAskingStore, askStoreForCart, canAskStore } from './store-cart.ts';
 import { showToast } from './toast.ts';
 
 let platformHints: {
@@ -1089,7 +1089,10 @@ function watchUnreadableRow(cartAction: { el: Element; action: 'remove' | 'decre
 
 // Support manual "Add current page" from Side Panel
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === 'ONEBAG_START') start();
+  if (msg?.type === 'ONEBAG_START') {
+    allowAskingStore(msg.askStore !== false);
+    start();
+  }
   if (msg?.type === 'ONEBAG_BAG_STATUS' && started) {
     void readWholeBag().then((items) => {
       const isStore = siteActive || (items?.length ?? 0) > 0;
@@ -1156,7 +1159,10 @@ function start(): void {
   });
 }
 
-chrome.runtime.sendMessage({ type: 'ONEBAG_MAY_START' }, (res: { allowed?: boolean; language?: LanguageSetting } | undefined) => {
+chrome.runtime.sendMessage({ type: 'ONEBAG_MAY_START' }, (res: { allowed?: boolean; language?: LanguageSetting; askStore?: boolean } | undefined) => {
   if (!chrome.runtime.lastError) setLanguage(res?.language);
-  if (!chrome.runtime.lastError && res?.allowed) start();
+  if (!chrome.runtime.lastError && res?.allowed) {
+    allowAskingStore(res.askStore !== false);
+    start();
+  }
 });

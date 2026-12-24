@@ -19,6 +19,7 @@ import {
   type SyncChangeResult,
 } from './db.ts';
 import { startLookingAfter } from './priceWatch.ts';
+import { mayShare } from './sharing.ts';
 import { buildDirectStoreIconCandidates, categorizeProduct, setLanguage, thumbnailUrl, type CartItemRecord, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
 
 startLookingAfter();
@@ -257,10 +258,10 @@ async function cacheMediaInBackground(
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   const handler = typeof msg?.type === 'string' && Object.hasOwn(handlers, msg.type) ? handlers[msg.type] : undefined;
   if (msg?.type === 'ONEBAG_MAY_START') {
-    getSettings().then(
-      (s) => {
+    Promise.all([getSettings(), mayShare()]).then(
+      ([s, askStore]) => {
         setLanguage(s.language);
-        sendResponse({ allowed: Boolean(s.agreedAt), language: s.language });
+        sendResponse({ allowed: Boolean(s.agreedAt), language: s.language, askStore });
       },
       () => sendResponse({ allowed: false }),
     );
@@ -288,7 +289,8 @@ async function runIfAgreed(handler: Handler, msg: Record<string, unknown>): Prom
 /** Pages opened before the shopper agreed have been waiting for this. */
 async function startOpenPages(): Promise<void> {
   if (!(await getSettings()).agreedAt) return;
+  const askStore = await mayShare();
   for (const tab of await chrome.tabs.query({})) {
-    if (tab.id !== undefined) void chrome.tabs.sendMessage(tab.id, { type: 'ONEBAG_START' }).catch(() => {});
+    if (tab.id !== undefined) void chrome.tabs.sendMessage(tab.id, { type: 'ONEBAG_START', askStore }).catch(() => {});
   }
 }

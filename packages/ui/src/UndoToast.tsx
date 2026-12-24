@@ -41,7 +41,7 @@ export const UndoToast: React.FC<UndoToastProps> = ({ message, onUndo, onDismiss
     <div ref={root} className="ob-toast" role="status" onMouseEnter={hold} onMouseLeave={start} onFocus={hold} onBlur={start}>
       <span className="ob-toast-label">{message}</span>
       <button type="button" className="ob-toast-action" onClick={onUndo ?? onDismiss}>
-        {onUndo ? t('Undo') : 'OK'}
+        {onUndo ? t('Undo') : t('OK')}
       </button>
     </div>
   );

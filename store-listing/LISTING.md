@@ -1,6 +1,6 @@
 # Chrome Web Store: what to paste where
 
-The order follows the developer dashboard. Images are in [images](images).
+The order follows the developer dashboard. Images are in [images](images). For Firefox, including Android phones, see [FIREFOX.md](FIREFOX.md).
 
 ## Before you start
 

@@ -25,15 +25,24 @@ export interface StoreCart {
   answeredAt: number;
 }
 
+/** Firefox lets the shopper refuse this. The bag is read off the page then. */
+let allowed = true;
+export function allowAskingStore(yes: boolean): void {
+  allowed = yes;
+}
+
+/** Requests in a row that got no answer at all. */
+let unreachable = 0;
+
 /** True when this store can be asked directly what is in the cart, which beats reading it off the page. */
 export function canAskStore(platform: PlatformKind): boolean {
-  return !unavailable && platform in CART_ADDRESS;
+  return allowed && !unavailable && platform in CART_ADDRESS;
 }
 
 /** The cart as the store has it at this moment, or null when it won't say. */
 export async function askStoreForCart(platform: PlatformKind, root: string, activeCurrency: string | null): Promise<StoreCart | null> {
   const address = CART_ADDRESS[platform];
-  if (!address || unavailable) return null;
+  if (!address || unavailable || !allowed) return null;
   // WordPress says where its data lives, for shops in a folder
   const wpRoot = platform === 'woocommerce' ? document.querySelector('link[rel="https://api.w.org/"]')?.getAttribute('href') : null;
   const url = wpRoot ? new URL(address.replace('wp-json/', ''), wpRoot.replace(/\/?$/, '/')).href : new URL(root + address, window.location.origin).href;
@@ -45,7 +54,15 @@ export async function askStoreForCart(platform: PlatformKind, root: string, acti
       cache: 'no-store',
       headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
+    }).catch(() => null);
+    if (!res) {
+      // No connection for a moment, or Firefox stopping requests because the page is being left. Only a page that
+      // never lets a request through is read instead, and only until the next one
+      unreachable += 1;
+      if (unreachable >= 3) unavailable = true;
+      return null;
+    }
+    unreachable = 0;
     // Busy or temporarily refusing: try again another time
     if (res.status === 429 || res.status >= 500) return null;
     // A "checking your browser" page instead of the cart: that passes, so don't give up after one

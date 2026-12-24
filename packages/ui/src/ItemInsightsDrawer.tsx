@@ -201,6 +201,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                             target="_blank"
                             rel="noreferrer"
                             aria-label={t('Open {store} listing', { store: offer.merchant })}
+                            className="ob-offer-link"
                             style={{ display: 'inline-flex', color: 'var(--ob-ink)' }}
                           >
                             <IconArrowUpRight size={13} />
@@ -249,7 +250,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                 <h3 className="ob-panel-title" style={{ margin: 0 }}>{t('Ingredients & routine')}</h3>
                 {item.gtin && onFetchInci && (
                   <button type="button" className="ob-text-btn" disabled={fetchingInci} onClick={handleFetchInci}>
-                    {fetchingInci ? 'Looking…' : t('Find ingredients')}
+                    {fetchingInci ? t('Looking…') : t('Find ingredients')}
                   </button>
                 )}
               </div>
@@ -357,7 +358,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
             />
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ob-faint)', marginTop: 2 }}>
               <span>5</span>
-              <span>{item.estimatedWears || 30} {item.category === 'skincare' || item.category === 'makeup' ? 'uses' : 'wears'}</span>
+              <span>{t(item.category === 'skincare' || item.category === 'makeup' ? '{n} use|{n} uses' : '{n} wear|{n} wears', { n: item.estimatedWears || 30 })}</span>
               <span>120</span>
             </div>
           </section>

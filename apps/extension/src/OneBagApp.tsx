@@ -1024,7 +1024,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           {!loading && (
             <ReportStore
               unitsOf={(origin) => inBagItems.reduce((n, i) => (i.origin === origin ? n + i.quantity : n), 0)}
-              onCopied={(worked) => setToast({ message: worked ? t('Report copied. Paste it into a message to send it.') : t("Your browser didn't allow copying the report.") })}
+              onCopied={() => setToast({ message: t('Report copied. Paste it into a message to send it.') })}
             />
           )}
         </div>
@@ -1288,6 +1288,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                             <button
                               key={deptId}
                               type="button"
+                              className="ob-summary-row"
                               onClick={() => selectDepartment(deptId)}
                               style={{
                                 display: 'flex',
@@ -1321,6 +1322,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                             <button
                               key={origin}
                               type="button"
+                              className="ob-summary-row"
                               onClick={() => {
                                 if (sortMode !== 'store') setSortMode('store');
                                 window.setTimeout(() => {
