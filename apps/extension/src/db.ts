@@ -1257,6 +1257,30 @@ export async function updateStoreCartItemQty(
   return result;
 }
 
+/** Just added: what the bag shows is the price it was added at, not a price drop. */
+const JUST_ADDED_MS = 2 * 60_000;
+
+/** The unit prices a slide-out bag shows for things that are already in OneBag. */
+export async function noteBagPrices(origin: string, rows: Array<{ target: CartTarget; priceMinor: number; currency: string }>): Promise<void> {
+  const changed = await db.transaction('rw', db.items, async () => {
+    let count = 0;
+    for (const { target, priceMinor, currency } of rows) {
+      const found = findTarget(await activeStoreItems(origin), target ?? {});
+      if (!found || found.item.currency.toUpperCase() !== String(currency).toUpperCase()) continue;
+      const { item, idx } = found;
+      const lines = linesOf(item);
+      const line = lines[idx]!;
+      if (!Number.isFinite(priceMinor) || line.priceMinor === priceMinor || !isPlausiblePriceUpdate(line.priceMinor, priceMinor)) continue;
+      const justAdded = Date.now() - item.createdAt < JUST_ADDED_MS;
+      lines[idx] = justAdded ? { ...line, priceMinor: Math.round(priceMinor), addedPriceMinor: Math.round(priceMinor) } : repriced(line, Math.round(priceMinor));
+      await db.items.update(item.id, { ...fieldsFromLines(lines), updatedAt: Date.now() });
+      count += 1;
+    }
+    return count;
+  });
+  if (changed > 0) await announceChange();
+}
+
 /**
  * When user completes checkout (/thank_you, /order-confirmed), mark items purchased instead of deleting them.
  * `orderKey` identifies the order page, so reopening it later doesn't mark newer items as bought.

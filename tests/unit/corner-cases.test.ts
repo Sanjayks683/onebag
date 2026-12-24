@@ -341,8 +341,8 @@ describe('price comparison', () => {
   const offer = (over: object) => verifyOfferMatch(serum, { merchant: 'Shop', title: serum.title, url: 'https://x.example/p', priceMinor: 49900, currency: 'INR', source: 'serper', ...over });
 
   it('never calls a different product from the same brand an exact match', () => {
-    expect(offer({ title: 'Minimalist Sunscreen Aqua Gel' }).matchStatus).toBe('possible_dupe');
-    expect(offer({ title: 'Minimalist Niacinamide 30 ml' }).matchStatus).toBe('exact_match');
+    expect(offer({ title: 'Dewfield Sunscreen Aqua Gel' }).matchStatus).toBe('possible_dupe');
+    expect(offer({ title: 'Dewfield Niacinamide 30 ml' }).matchStatus).toBe('exact_match');
   });
 
   it('does not find a brand inside another word', () => {

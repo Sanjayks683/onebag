@@ -94,10 +94,11 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
   }, [menuOpen]);
 
   const displayName = store?.displayName || domainToDisplayName(origin);
-  const host = isPlaceholderOrigin(origin) ? '' : safeHost(origin);
   const monogramColor = store?.monogramColor || pickMonogramColor(origin);
   const sig = getStoreSignature(origin);
-  const byHand = isPlaceholderOrigin(origin);
+  // Items added by hand and the example bag have no site to open or pause
+  const byHand = isPlaceholderOrigin(origin) || items.every((i) => i.isSample);
+  const host = byHand ? '' : safeHost(origin);
   const cartUrl = byHand ? null : (safeHttpUrl(store?.cartUrl) ?? safeHttpUrl(`${origin}/cart`));
 
   const totalUnits = items.reduce((s, i) => s + i.quantity, 0);
@@ -110,7 +111,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
     <section
       id={cardId ?? `store-card-${encodeURIComponent(origin)}`}
       className="ob-store-card ob-enter"
-      aria-label={`${displayName} bag`}
+      aria-label={t('{store} bag', { store: displayName })}
       style={
         {
           '--store-accent': sig.accent,

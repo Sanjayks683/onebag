@@ -366,7 +366,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
           {/* Actions */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {safeHttpUrl(item.productUrl) && !isPlaceholderOrigin(item.productUrl) && (
+            {safeHttpUrl(item.productUrl) && !isPlaceholderOrigin(item.productUrl) && !item.isSample && (
               <a
                 href={safeHttpUrl(item.productUrl) as string}
                 target="_blank"

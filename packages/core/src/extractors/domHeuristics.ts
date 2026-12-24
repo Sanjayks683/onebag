@@ -341,7 +341,7 @@ export function extractFromDom(
     const isStrike =
       tag === 'del' ||
       tag === 's' ||
-      /strike|mrp|original|compare[-_]?at|was[-_]?price|old[-_]?price/i.test(cls) ||
+      /strike|line-through|mrp|original|compare[-_]?at|was[-_]?price|old[-_]?price/i.test(cls) ||
       Boolean(node.closest('del, s, [data-a-strike="true"]'));
     const parsed = parsePrice(txt, null, fallbackCurrency);
     if (!parsed) continue;
@@ -478,7 +478,7 @@ function extractBrand(scope: Document | Element): string | null {
 const OUTSIDE_PRODUCT_SEL =
   'header, nav, footer, [class*="recommend" i], [class*="upsell" i], [class*="related" i], [class*="recently" i], [class*="mini-cart" i], [class*="cart-drawer" i]';
 const STRUCK_PRICE_SEL =
-  'del, s, strike, [data-a-strike="true"], [class*="strike" i], [class*="compare" i], [class*="original" i], [class*="was-price" i], [class*="old-price" i], [class*="mrp" i]';
+  'del, s, strike, [data-a-strike="true"], [class*="strike" i], [class*="compare" i], [class*="original" i], [class*="was-price" i], [class*="old-price" i], [class*="mrp" i], [class*="line-through" i]';
 const SR_ONLY_SEL = '.sr-only, .visually-hidden, .screen-reader-text';
 
 /**
@@ -501,7 +501,7 @@ function readNearestPrice(start: Element | null, fallbackCurrency: string): { pr
     for (const el of Array.from(cur.querySelectorAll('span, p, div, b, strong, bdi, h2, h3, h4')).slice(0, 200)) {
       if (el.childElementCount > 0 || el.closest(`${STRUCK_PRICE_SEL}, ${OUTSIDE_PRODUCT_SEL}`)) continue;
       const text = (el.textContent ?? '').trim();
-      if (text.length > 20 || !/^(?:from\s+)?(?:₹|Rs\.?|INR|\$|€|£|AED|¥)\s?\d[\d.,\s]*$|^\d[\d.,\s]*\s?(?:€|₹|zł|kr)$/i.test(text)) continue;
+      if (text.length > 26 || !/^(?:(?:from|buy (?:at|for|now at)|now|price|only)\s*:?\s+)?(?:₹|Rs\.?|INR|\$|€|£|AED|¥)\s?\d[\d.,\s]*$|^\d[\d.,\s]*\s?(?:€|₹|zł|kr)$/i.test(text)) continue;
       const parsed = parsePrice(text, null, fallbackCurrency);
       if (parsed) return parsed;
     }

@@ -231,6 +231,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     return map;
   }, [storesQuery]);
   const hasSampleItems = allItems.some((i) => i.isSample);
+  const realStores = useMemo(() => (storesQuery ?? []).filter((s) => !allItems.some((i) => i.isSample && i.origin === s.origin)), [storesQuery, allItems]);
   const displayCurrency = localSettings.displayCurrency;
 
   // Partition in-bag items strictly by department (never mix Skincare with Clothes)
@@ -555,7 +556,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const handleManualAdd = async (input: ManualItemInput) => {
-    const logoDataUrl = isPlaceholderOrigin(input.origin) ? null : await resolveLiveLogoForOrigin(input.origin);
+    const logoDataUrl = isPlaceholderOrigin(input.origin)
+      ? null
+      : // A slow store must not hold up adding: its logo is also looked up when the card is shown
+        await Promise.race([resolveLiveLogoForOrigin(input.origin), new Promise<null>((done) => window.setTimeout(() => done(null), 700))]);
     const captured = await upsertCapturedProduct({
       candidate: {
         origin: input.origin,
@@ -961,7 +965,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           {tab === 'settings' ? (
             <SettingsView
               settings={localSettings}
-              stores={storesQuery ?? []}
+              stores={realStores}
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
               onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}
@@ -1512,7 +1516,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             </h1>
             <SettingsView
               settings={localSettings}
-              stores={storesQuery ?? []}
+              stores={realStores}
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
               onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}

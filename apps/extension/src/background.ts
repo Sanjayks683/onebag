@@ -4,6 +4,7 @@ import {
   db,
   getSettings,
   markStorePurchasedOnThankYou,
+  noteBagPrices,
   notePriceSeen,
   reconcileStoreCartSnapshot,
   removeFromStoreCart,
@@ -203,6 +204,11 @@ const handlers: Record<string, Handler> = {
 
   ONEBAG_UPDATE_CART_QTY: async (msg) =>
     withToastSetting(updateStoreCartItemQty(String(msg.origin), msg.target ?? {}, Number(msg.quantity), msg.sentAt, msg.answeredAt)),
+
+  ONEBAG_BAG_PRICES: async (msg) => {
+    await noteBagPrices(String(msg.origin), Array.isArray(msg.rows) ? msg.rows : []);
+    return { ok: true };
+  },
 
   ONEBAG_MARK_PURCHASED: async (msg) =>
     withToastSetting(markStorePurchasedOnThankYou(String(msg.origin), typeof msg.orderKey === 'string' ? msg.orderKey : null)),

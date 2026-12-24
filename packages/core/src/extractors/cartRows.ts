@@ -271,8 +271,11 @@ function readUnitPrice(row: Element, quantity: number | null, fallbackCurrency: 
   }
   if (prices.length === 0) return null;
   const lowest = prices.reduce((a, b) => (b.priceMinor < a.priceMinor ? b : a));
-  // With several units a lone amount may be for all of them
-  return { ...lowest, sure: quantity === 1 || prices.some((p) => p.priceMinor > lowest.priceMinor) };
+  // With several units the amount may be for all of them. A higher one next to it only settles that when it is the
+  // total: it can just as well be the crossed-out price, also for all of them.
+  const total = lowest.priceMinor * (quantity ?? 1);
+  const sure = quantity === null ? prices.some((p) => p.priceMinor > lowest.priceMinor) : quantity === 1 || prices.some((p) => p.priceMinor === total);
+  return { ...lowest, sure };
 }
 
 /** Everything that could be showing the bag right now: the cart page itself, or slide-out bags on any other page. */

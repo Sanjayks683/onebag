@@ -225,6 +225,15 @@ describe('reading the bag off the page', () => {
   };
   const brief = (html: string, path?: string) => rows(html, path).map((r) => [r.title, r.variantLabel, r.quantity, r.priceMinor]);
 
+  it('does not take a price for two as the price of one, crossed-out price or not', () => {
+    const row = (q: number, now: string, was: string, total: string) =>
+      brief(`<div><a href="/p/top"><img alt="Thermal Top" src="/x.jpg"></a><a href="/p/top">Thermal Top</a><button>Qty : ${q}</button><button>Remove</button><span>${now}</span><span class="line-through">${was}</span></div><p>To pay ${total}</p>`)[0]?.[3];
+    expect(row(1, '₹1,049', '₹1,099', '₹1,049')).toBe(104900);
+    expect(row(2, '₹2,098', '₹2,198', '₹2,098')).toBe(104900);
+    // A coupon makes the total say something else: better no price than a wrong one
+    expect(row(2, '₹2,098', '₹2,198', '₹1,678')).toBeNull();
+  });
+
   it('reads rows without any telling class names', () => {
     const row = (t: string, size: string, q: number) =>
       `<div class="a1"><div class="b2"><a href="/p/${t}"><img alt="${t}" src="/x.jpg"></a></div><div class="c3"><p><a href="/p/${t}">${t}</a></p>${size && `<p>Size: ${size}</p>`}<p>₹1,990</p>

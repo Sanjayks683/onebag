@@ -54,7 +54,7 @@
   /* Typography */
   --ob-serif: "Newsreader", Georgia, "Times New Roman", serif;
   --ob-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --ob-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ob-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Radii */
   --ob-r-xs: 6px;
@@ -121,7 +121,7 @@ textarea:focus-visible {
 }
 
 .ob-tabular {
-  font-family: var(--ob-mono);
+  font-family: var(--ob-sans);
   font-variant-numeric: tabular-nums;
 }
 
@@ -253,7 +253,7 @@ textarea:focus-visible {
 }
 
 .ob-chip-count {
-  font-family: var(--ob-mono);
+  font-family: var(--ob-sans);
   font-size: 10.5px;
   opacity: 0.72;
 }

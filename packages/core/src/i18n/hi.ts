@@ -333,5 +333,8 @@ export const HINDI: Record<string, string> = {
   "Post on GitHub (needs an account)": "GitHub पर डालें (अकाउंट चाहिए)",
   "Report copied. Paste it into a message to send it.": "रिपोर्ट कॉपी हो गई। भेजने के लिए मैसेज में पेस्ट करें।",
   "Your browser didn't allow copying the report.": "ब्राउज़र ने रिपोर्ट कॉपी नहीं करने दी।",
+  "{store} bag": "{store} का बैग",
+  "Decrease quantity for {title}": "{title} की संख्या घटाएँ",
+  "Increase quantity for {title}": "{title} की संख्या बढ़ाएँ",
   "suspiciously cheap": "शक की हद तक सस्ता",
 };

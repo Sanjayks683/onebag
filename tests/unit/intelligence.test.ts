@@ -21,12 +21,12 @@ describe('buying intelligence, skincare conflicts, and price verification', () =
     expect(parseUnitSize('2 x 50 g Cream')).toEqual({ value: 50, unit: 'g', packCount: 2 });
 
     const { items } = createSampleData();
-    const serum = items.find((i) => i.id === 'sample-niacinamide-1')!;
+    const serum = { ...items.find((i) => i.id === 'sample-niacinamide-1')!, gtin: '8906128100184' };
     expect(buildSearchQuery(serum)).toBe('8906128100184');
 
     const miniOffer = verifyOfferMatch(serum, {
       merchant: 'Flipkart',
-      title: 'Minimalist Niacinamide 10% Serum 10 ml Mini',
+      title: 'Dewfield Niacinamide 10% Serum 10 ml Mini',
       url: 'https://flipkart.com/mini',
       priceMinor: 24900,
       currency: 'INR',
@@ -37,7 +37,7 @@ describe('buying intelligence, skincare conflicts, and price verification', () =
 
     const exactCheap = verifyOfferMatch(serum, {
       merchant: 'Tira',
-      title: 'Minimalist Niacinamide 10% Face Serum 30 ml',
+      title: 'Dewfield Niacinamide 10% Face Serum 30 ml',
       url: 'https://tirabeauty.com/p',
       priceMinor: 49900,
       currency: 'INR',
@@ -48,7 +48,7 @@ describe('buying intelligence, skincare conflicts, and price verification', () =
 
     const fakeLow = verifyOfferMatch(serum, {
       merchant: 'UnknownShop',
-      title: 'Minimalist Niacinamide 10% Face Serum 30 ml',
+      title: 'Dewfield Niacinamide 10% Face Serum 30 ml',
       url: 'https://sketchy.example/p',
       priceMinor: 9900,
       currency: 'INR',
@@ -65,6 +65,13 @@ describe('buying intelligence, skincare conflicts, and price verification', () =
     const rain = parseFabric('100% Polyester', 'Waterproof Rain Jacket', 499000, 'INR');
     expect(rain?.utilityException).toBe(true);
     expect(rain?.note).toBeNull();
+  });
+
+  it('keeps the example bag away from real stores', () => {
+    const { stores, items } = createSampleData();
+    for (const url of [...stores.map((s) => s.origin), ...items.flatMap((i) => [i.origin, i.productUrl, ...i.alternateOffers.map((o) => o.url)])]) expect(new URL(url).hostname).toMatch(/\.example$/);
+    for (const image of [...stores.map((s) => s.logoDataUrl), ...items.map((i) => i.imageUrl)]) expect(image).toMatch(/^data:image\/svg/);
+    expect(items.every((i) => stores.some((s) => s.origin === i.origin))).toBe(true);
   });
 
   it('detects Retinol + AHA conflicts, Niacinamide safety, overlaps, and budget trim plan', () => {

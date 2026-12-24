@@ -59,7 +59,7 @@ Open `http://localhost:5173`.
 
 | Package | Purpose |
 | --- | --- |
-| `packages/tokens` | Warm editorial design tokens (`Newsreader` + `Plus Jakarta Sans` + `IBM Plex Mono`) ready for Phase 2 React Native |
+| `packages/tokens` | Warm editorial design tokens (`Newsreader` + `Plus Jakarta Sans`) ready for Phase 2 React Native |
 | `packages/core` | Pure TypeScript extractors, classifiers, bidirectional sync parsers, skincare/fabric intelligence, price matcher, and insights |
 | `packages/ui` | Shared React components rendered in both the Side Panel (`400px`) and Full Dashboard (`1280px+`) |
 | `apps/extension` | Chrome/Edge MV3 extension (`main-interceptor.ts`, `content-bridge.ts`, `background.ts`, Dexie `db.ts`) |

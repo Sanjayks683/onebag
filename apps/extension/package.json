@@ -8,7 +8,6 @@
     "build": "vite build && node ../../scripts/build-mv3-scripts.mjs"
   },
   "dependencies": {
-    "@fontsource/ibm-plex-mono": "^5.2.6",
     "@fontsource/newsreader": "^5.2.6",
     "@fontsource/plus-jakarta-sans": "^5.2.6",
     "@onebag/core": "*",

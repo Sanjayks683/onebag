@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { buildStoreReport, describeBrowser, daysToReturn, extractFromHtml, findPriceSpots, isReturnDue, readPriceSpots, readReturnDays, returnDeadline, setLanguage, t, type CartItemRecord, type ExtractedProductCandidate } from '@onebag/core';
 import { HINDI } from '../../packages/core/src/i18n/hi.ts';
-import { db, markStorePurchasedOnThankYou, setItemsStatus, setReturnBy, takeReturnReminders, upsertCapturedProduct, usualSize } from '../../apps/extension/src/db.ts';
+import { db, noteBagPrices, markStorePurchasedOnThankYou, setItemsStatus, setReturnBy, takeReturnReminders, upsertCapturedProduct, usualSize } from '../../apps/extension/src/db.ts';
 import { checkOne, isSameProduct, pickForCheck } from '../../apps/extension/src/priceWatch.ts';
 
 const S = 'https://shop.example';
@@ -130,6 +130,25 @@ describe('price watch', () => {
     const html = (data: object) => `<html><head><script type="application/ld+json" id=x>${JSON.stringify(data)}</script></head>`;
     expect(extractFromHtml(html({ '@type': 'Product', name: 'Shirt', offers: { price: 899, priceCurrency: 'INR' } }), `${S}/p/1`)).toMatchObject({ title: 'Shirt', priceMinor: 89900, currency: 'INR' });
     expect(extractFromHtml('<p>₹899</p>', `${S}/p/1`)).toBeNull();
+  });
+});
+
+describe('the price in a slide-out bag', () => {
+  const row = (title: string, priceMinor: number, currency = 'INR') => ({ target: { title, variantLabel: 'M', onlyRow: true }, priceMinor, currency });
+
+  it('replaces the page price of something just added, without calling it a price drop', async () => {
+    const top = await add('Thermal Top', 'M', { priceMinor: 109900 });
+    await noteBagPrices(S, [row('Thermal Top', 104900)]);
+    expect(await db.items.get(top.id)).toMatchObject({ priceMinor: 104900, addedPriceMinor: 104900, quantity: 1 });
+  });
+
+  it('counts as a drop for something added earlier, and ignores what cannot be right', async () => {
+    const top = await add('Thermal Top', 'M', { priceMinor: 109900 });
+    await db.items.update(top.id, { createdAt: Date.now() - DAY });
+    await noteBagPrices(S, [row('Thermal Top', 104900, 'USD'), row('Thermal Top', 100), row('Something Else', 50000)]);
+    expect((await db.items.get(top.id))!.priceMinor).toBe(109900);
+    await noteBagPrices(S, [row('Thermal Top', 104900)]);
+    expect(await db.items.get(top.id)).toMatchObject({ priceMinor: 104900, addedPriceMinor: 109900 });
   });
 });
 

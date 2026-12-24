@@ -239,6 +239,11 @@ function sendCapture(candidate: ExtractedProductCandidate, orgName?: string | nu
         lastStoreWordAt = 0;
         askSoon([700], { removing: false, details: candidate });
       }
+      if (res?.ok && res.itemId && !canAskStore(detectedPlatform) && !isCartPagePath(window.location.pathname)) {
+        // Many stores now slide the bag open
+        sentPrices = '';
+        for (const wait of [1200, 3000, 6000]) window.setTimeout(() => sendRowPrices(readCartRows(document, window.location.href)), wait);
+      }
       if (res?.ok && res.showToast && res.itemId) {
         const toastTitle =
           res.undo?.mode === 'remove-variant' && res.undo.variantLabel
@@ -598,6 +603,25 @@ function bagLooksEmpty(): boolean {
   return findCartAreas(document, window.location.pathname, true).some((el) => saysCartIsEmpty((el as HTMLElement).innerText ?? ''));
 }
 
+let sentPrices = '';
+
+/** A slide-out bag shows what the shopper really pays, which can differ from the product page. */
+function sendRowPrices(rows: CartRow[]): void {
+  const priced = rows.filter((r) => r.priceMinor !== null && r.currency);
+  const key = JSON.stringify(priced.map((r) => [r.title, r.variantLabel, r.priceMinor]));
+  if (priced.length === 0 || key === sentPrices) return;
+  sentPrices = key;
+  chrome.runtime.sendMessage({
+    type: 'ONEBAG_BAG_PRICES',
+    origin: window.location.origin,
+    rows: priced.map((r) => ({
+      target: { title: r.title, productUrl: r.productUrl, variantLabel: r.variantLabel, text: r.text, onlyRow: rows.filter((o) => o.title === r.title).length === 1 },
+      priceMinor: r.priceMinor,
+      currency: r.currency,
+    })),
+  });
+}
+
 function lookAtRows(): void {
   const { pathname } = window.location;
   const rows = readCartRows(document, window.location.href);
@@ -610,6 +634,7 @@ function lookAtRows(): void {
     if (rows.length === 0) return;
     bagRows = rows;
     bagRowsPath = pathname;
+    if (steady && !isCartPagePath(pathname)) sendRowPrices(rows);
     // Once per visit to the cart page: pick up quantities, and anything OneBag missed
     if (steady && isCartPagePath(pathname) && sentRowsFor !== window.location.href && !cameFromHistory()) {
       sentRowsFor = window.location.href;

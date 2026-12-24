@@ -52,7 +52,7 @@ export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onC
         type="button"
         className="ob-step-btn"
         data-trash={isOne ? 'true' : 'false'}
-        aria-label={isOne ? t('Remove {title}', { title: itemTitle }) : `Decrease quantity for ${itemTitle}`}
+        aria-label={isOne ? t('Remove {title}', { title: itemTitle }) : t('Decrease quantity for {title}', { title: itemTitle })}
         onClick={() => step(-1)}
       >
         {isOne ? <IconTrash key="trash" size={12.5} /> : <IconMinus key="minus" size={13} />}
@@ -63,7 +63,7 @@ export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onC
       <button
         type="button"
         className="ob-step-btn"
-        aria-label={`Increase quantity for ${itemTitle}`}
+        aria-label={t('Increase quantity for {title}', { title: itemTitle })}
         disabled={shown >= 99}
         onClick={() => step(1)}
       >

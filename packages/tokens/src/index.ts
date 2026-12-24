@@ -38,7 +38,7 @@ export const radii = {
 export const fonts = {
   serif: 'Newsreader',
   sans: 'Plus Jakarta Sans',
-  mono: 'IBM Plex Mono',
+  mono: 'ui-monospace',
 } as const;
 
 export const monogramPalette = [
