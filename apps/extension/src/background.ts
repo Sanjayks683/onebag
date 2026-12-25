@@ -1,7 +1,10 @@
 import {
   attachCapturedMedia,
+  attachObservedOffers,
+  clearRuntimeCartCache,
   countMissingFromBag,
   db,
+  flushExtensionBadge,
   getSettings,
   markStorePurchasedOnThankYou,
   noteBagPrices,
@@ -18,9 +21,24 @@ import {
   type CaptureUndoInfo,
   type SyncChangeResult,
 } from './db.ts';
-import { startLookingAfter } from './priceWatch.ts';
+import { checkSingleItemPrice, startLookingAfter } from './priceWatch.ts';
 import { mayShare } from './sharing.ts';
-import { buildDirectStoreIconCandidates, categorizeProduct, setLanguage, thumbnailUrl, type CartItemRecord, type ExtractedProductCandidate, type PlatformKind } from '@onebag/core';
+import {
+  buildDirectStoreIconCandidates,
+  categorizeProduct,
+  isListingLikeUrl,
+  isSafeImageUrl,
+  matchObservedProductToBag,
+  parseUnitSize,
+  setLanguage,
+  thumbnailUrl,
+  type CartItemRecord,
+  type ExtractedProductCandidate,
+  type ItemAvailability,
+  type LanguageSetting,
+  type PlatformKind,
+  type UnitSize,
+} from '@onebag/core';
 
 startLookingAfter();
 void getSettings().then((s) => setLanguage(s.language));
@@ -42,35 +60,65 @@ chrome.runtime.onStartup.addListener(() => {
 
 /** One unresponsive image host must not hold up the others (or keep the worker waiting forever). */
 const FETCH_TIMEOUT_MS = 6000;
+const MAX_REMOTE_IMAGE_BYTES = 3 * 1024 * 1024;
+const MAX_CACHED_IMAGE_BLOB_BYTES = 380 * 1024;
+const DOWNSCALE_THRESHOLD_BYTES = 40 * 1024;
+const DOWNSCALE_TRIGGER_WIDTH = 360;
+const DOWNSCALE_TARGET_WIDTH = 320;
+
+const inFlightLogos = new Map<string, Promise<string | null>>();
+
+function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(blob);
+  });
+}
 
 /**
  * Fetch the real brand logo directly from the brand's own website at capture time
  * and cache it as a local data URL (no generated logos, no third-party tracking CDNs).
+ * Deduplicated per origin so syncing multiple items from one store fires only 1 fetch.
  */
 async function fetchLogoAsDataUrl(urls: string[], pageOrigin: string): Promise<string | null> {
+  for (const u of urls) {
+    if (typeof u === 'string' && u.startsWith('data:image/')) return u;
+  }
+  const existing = inFlightLogos.get(pageOrigin);
+  if (existing) return existing;
+
+  const task = doFetchLogoAsDataUrl(urls, pageOrigin).finally(() => {
+    inFlightLogos.delete(pageOrigin);
+  });
+  inFlightLogos.set(pageOrigin, task);
+  return task;
+}
+
+async function doFetchLogoAsDataUrl(urls: string[], pageOrigin: string): Promise<string | null> {
   const candidates: string[] = [];
   for (const u of urls) {
-    if (u.startsWith('data:image/')) return u;
-    if (!candidates.includes(u)) candidates.push(u);
+    if (typeof u === 'string' && u && !candidates.includes(u)) candidates.push(u);
   }
   for (const fallback of buildDirectStoreIconCandidates(pageOrigin)) {
     if (!candidates.includes(fallback)) candidates.push(fallback);
   }
   // Chrome built-in favicon cache serves the visited site's exact real icon offline
-  if (chrome.runtime.getManifest().permissions?.includes('favicon')) candidates.push(chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(pageOrigin)}&size=128`));
+  if (chrome.runtime.getManifest().permissions?.includes('favicon')) {
+    candidates.push(chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(pageOrigin)}&size=128`));
+  }
 
   for (const src of candidates) {
     try {
       const res = await fetch(src, { credentials: 'omit', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (!res.ok) continue;
+      const contentLength = Number(res.headers.get('content-length') ?? 0);
+      if (Number.isFinite(contentLength) && contentLength > 512 * 1024) continue;
       const blob = await res.blob();
       if (!blob.type.startsWith('image/') || blob.size < 80 || blob.size > 512 * 1024) continue;
-      return await new Promise<string | null>((resolve) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(blob);
-      });
+      const dataUrl = await blobToDataUrl(blob);
+      if (dataUrl) return dataUrl;
     } catch {
       continue;
     }
@@ -81,29 +129,72 @@ async function fetchLogoAsDataUrl(urls: string[], pageOrigin: string): Promise<s
 /**
  * Fetch the exact product image from the brand's CDN at capture time and cache it locally
  * so hotlink checks or expiring signed CDN URLs never break thumbnails inside OneBag.
+ * Downscales large non-Shopify images via OffscreenCanvas so IndexedDB and backups stay lean.
  */
 async function cacheProductImageAsDataUrl(imageUrl: string | null | undefined): Promise<string | null> {
   if (!imageUrl) return null;
-  if (imageUrl.startsWith('data:image/')) return imageUrl;
+  if (imageUrl.startsWith('data:image/')) return isSafeImageUrl(imageUrl) ? imageUrl : null;
   try {
     const res = await fetch(thumbnailUrl(imageUrl), { credentials: 'omit', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) return imageUrl;
-    const blob = await res.blob();
-    if (!blob.type.startsWith('image/') || blob.size < 200 || blob.size > 1500 * 1024) {
+    const contentLength = Number(res.headers.get('content-length') ?? 0);
+    if (Number.isFinite(contentLength) && contentLength > MAX_REMOTE_IMAGE_BYTES) {
       return imageUrl;
     }
-    return await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : imageUrl);
-      reader.onerror = () => resolve(imageUrl);
-      reader.readAsDataURL(blob);
-    });
+    const blob = await res.blob();
+    if (!/^image\/(?:png|jpe?g|webp|gif|avif)\b/i.test(blob.type) || blob.size < 200 || blob.size > MAX_REMOTE_IMAGE_BYTES) {
+      return imageUrl;
+    }
+
+    let finalBlob: Blob = blob;
+    if (typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined') {
+      let bitmap: ImageBitmap | null = null;
+      try {
+        bitmap = await createImageBitmap(blob);
+        if (blob.size > DOWNSCALE_THRESHOLD_BYTES || bitmap.width > DOWNSCALE_TRIGGER_WIDTH) {
+          const scale = bitmap.width > DOWNSCALE_TARGET_WIDTH ? DOWNSCALE_TARGET_WIDTH / bitmap.width : 1;
+          const targetW = Math.max(1, Math.round(bitmap.width * scale));
+          const targetH = Math.max(1, Math.round(bitmap.height * scale));
+          const canvas = new OffscreenCanvas(targetW, targetH);
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+            const encoded =
+              (await canvas.convertToBlob({ type: 'image/webp', quality: 0.8 }).catch(() => null)) ??
+              (await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.82 }).catch(() => null));
+            if (encoded && encoded.size > 0 && (encoded.size < blob.size || bitmap.width > DOWNSCALE_TRIGGER_WIDTH)) {
+              finalBlob = encoded;
+            }
+          }
+        }
+      } catch {
+        // Keep original blob if decoding or OffscreenCanvas encoding fails
+      } finally {
+        bitmap?.close();
+      }
+    }
+
+    if (finalBlob.size > MAX_CACHED_IMAGE_BLOB_BYTES) {
+      return imageUrl;
+    }
+    const dataUrl = await blobToDataUrl(finalBlob);
+    return dataUrl && isSafeImageUrl(dataUrl) ? dataUrl : imageUrl;
   } catch {
     return imageUrl;
   }
 }
 
 type Handler = (msg: Record<string, any>) => Promise<Record<string, unknown>>;
+
+const MUTATING_TYPES = new Set([
+  'ONEBAG_CAPTURE_ITEM',
+  'ONEBAG_UNDO_ITEM',
+  'ONEBAG_SYNC_CART_SNAPSHOT',
+  'ONEBAG_REMOVE_FROM_CART',
+  'ONEBAG_UPDATE_CART_QTY',
+  'ONEBAG_MARK_PURCHASED',
+  'ONEBAG_RESTORE_ITEMS',
+]);
 
 const handlers: Record<string, Handler> = {
   ONEBAG_CAPTURE_ITEM: async (msg) => {
@@ -144,14 +235,18 @@ const handlers: Record<string, Handler> = {
     };
   },
 
-  ONEBAG_FETCH_SITE_LOGO: async (msg) => ({
-    logoDataUrl: await fetchLogoAsDataUrl(Array.isArray(msg.logoUrls) ? msg.logoUrls : [], String(msg.origin)),
-  }),
+  ONEBAG_FETCH_SITE_LOGO: async (msg) => {
+    const urls = Array.isArray(msg.logoUrls) ? msg.logoUrls : [];
+    const inline = urls.find((u): u is string => typeof u === 'string' && u.startsWith('data:image/')) ?? null;
+    if (!(await mayShare())) return { logoDataUrl: inline };
+    return { logoDataUrl: await fetchLogoAsDataUrl(urls, String(msg.origin)) };
+  },
 
   ONEBAG_CACHE_IMAGE: async (msg) => {
     const settings = await getSettings();
     const imageUrl = String(msg.imageUrl);
-    return { imageUrl: settings.cacheThumbnails ? await cacheProductImageAsDataUrl(imageUrl) : imageUrl };
+    if (!settings.cacheThumbnails || !(await mayShare())) return { imageUrl };
+    return { imageUrl: await cacheProductImageAsDataUrl(imageUrl) };
   },
 
   ONEBAG_UNDO_ITEM: async (msg) => {
@@ -215,11 +310,76 @@ const handlers: Record<string, Handler> = {
     withToastSetting(markStorePurchasedOnThankYou(String(msg.origin), typeof msg.orderKey === 'string' ? msg.orderKey : null)),
 
   ONEBAG_PRICE_SEEN: async (msg) => {
+    const origin = String(msg.storeOrigin || msg.origin || '');
+    const rawCandidate = (msg.candidate ?? {}) as Partial<ExtractedProductCandidate>;
+    const availability = (msg.availability ?? rawCandidate.availability) as ItemAvailability | undefined;
+    const candidate: ExtractedProductCandidate = {
+      origin: rawCandidate.origin || origin,
+      productUrl: String(rawCandidate.productUrl || msg.productUrl || origin),
+      title: rawCandidate.title ?? (typeof msg.title === 'string' ? msg.title : null),
+      brand: rawCandidate.brand ?? (typeof msg.brand === 'string' ? msg.brand : null),
+      variantLabel: rawCandidate.variantLabel ?? null,
+      priceMinor: rawCandidate.priceMinor ?? (typeof msg.priceMinor === 'number' ? msg.priceMinor : null),
+      priceVaries: rawCandidate.priceVaries,
+      currency: rawCandidate.currency ?? (typeof msg.currency === 'string' ? msg.currency : null),
+      gtin: rawCandidate.gtin ?? (typeof msg.gtin === 'string' ? msg.gtin : null),
+      availability,
+      source: rawCandidate.source ?? 'json-ld',
+      confidence: typeof rawCandidate.confidence === 'number' ? rawCandidate.confidence : 0.85,
+    };
+
     const [drop, settings] = await Promise.all([
-      notePriceSeen(String(msg.origin), msg.candidate as ExtractedProductCandidate),
+      notePriceSeen(origin, candidate, availability ? { availability } : undefined),
       getSettings(),
     ]);
+
+    // Zero-key 100% local cross-store price matching against items sitting in other stores
+    if (
+      candidate.title &&
+      candidate.priceMinor &&
+      candidate.priceMinor > 0 &&
+      candidate.currency &&
+      !candidate.priceVaries &&
+      !isListingLikeUrl(candidate.productUrl)
+    ) {
+      try {
+        const otherStoreItems = (await db.items.where('status').anyOf('in_bag', 'saved').toArray()).filter(
+          (i) => !i.deletedAt && !i.isSample && i.origin !== origin && i.priceMinor > 0,
+        );
+        if (otherStoreItems.length > 0) {
+          const unitSize =
+            (msg.unitSize as UnitSize | null | undefined) ??
+            parseUnitSize(`${candidate.title} ${candidate.variantLabel ?? ''}`);
+          const matches = matchObservedProductToBag(
+            {
+              origin,
+              productUrl: candidate.productUrl,
+              title: candidate.title,
+              brand: candidate.brand ?? null,
+              priceMinor: candidate.priceMinor,
+              currency: candidate.currency,
+              gtin: candidate.gtin ?? null,
+              unitSize,
+              merchant: typeof msg.storeName === 'string' && msg.storeName.trim() ? msg.storeName.trim() : undefined,
+              fetchedAt: Date.now(),
+            },
+            otherStoreItems,
+          );
+          if (matches.length > 0) {
+            await attachObservedOffers(matches);
+          }
+        }
+      } catch {
+        // Non-fatal: local offer enrichment must never block price-drop toasts
+      }
+    }
+
     return { drop: settings.showCaptureToast ? drop : null };
+  },
+
+  ONEBAG_CHECK_PRICE_NOW: async (msg) => {
+    const res = await checkSingleItemPrice(String(msg.itemId ?? ''));
+    return res;
   },
 
   ONEBAG_RESTORE_ITEMS: async (msg) => {
@@ -243,6 +403,7 @@ async function cacheMediaInBackground(
   logoUrls: string[],
   cacheThumbnails: boolean,
 ): Promise<void> {
+  if (!(await mayShare())) return;
   try {
     const store = await db.stores.get(item.origin);
     const [logoDataUrl, imageDataUrl] = await Promise.all([
@@ -255,9 +416,24 @@ async function cacheMediaInBackground(
   }
 }
 
+async function stopOpenPages(): Promise<void> {
+  clearRuntimeCartCache();
+  await flushExtensionBadge();
+  for (const tab of await chrome.tabs.query({})) {
+    if (tab.id !== undefined) void chrome.tabs.sendMessage(tab.id, { type: 'ONEBAG_STOP' }).catch(() => {});
+  }
+}
+
+async function broadcastLanguageToTabs(language: LanguageSetting | undefined): Promise<void> {
+  setLanguage(language);
+  for (const tab of await chrome.tabs.query({})) {
+    if (tab.id !== undefined) void chrome.tabs.sendMessage(tab.id, { type: 'ONEBAG_SET_LANG', language }).catch(() => {});
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  const handler = typeof msg?.type === 'string' && Object.hasOwn(handlers, msg.type) ? handlers[msg.type] : undefined;
-  if (msg?.type === 'ONEBAG_MAY_START') {
+  const type = typeof msg?.type === 'string' ? msg.type : '';
+  if (type === 'ONEBAG_MAY_START') {
     Promise.all([getSettings(), mayShare()]).then(
       ([s, askStore]) => {
         setLanguage(s.language);
@@ -267,23 +443,44 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     );
     return true;
   }
-  if (msg?.type === 'ONEBAG_AGREED') {
+  if (type === 'ONEBAG_AGREED') {
     void startOpenPages();
     return false;
   }
+  if (type === 'ONEBAG_STOP_ALL') {
+    void stopOpenPages().then(
+      () => sendResponse({ ok: true }),
+      () => sendResponse({ ok: false }),
+    );
+    return true;
+  }
+  if (type === 'ONEBAG_BROADCAST_LANG') {
+    void broadcastLanguageToTabs(msg.language as LanguageSetting | undefined).then(
+      () => sendResponse({ ok: true }),
+      () => sendResponse({ ok: false }),
+    );
+    return true;
+  }
+  const handler = Object.hasOwn(handlers, type) ? handlers[type] : undefined;
   if (!handler) return false;
-  runIfAgreed(handler, msg).then(
+  runIfAgreed(handler, msg, MUTATING_TYPES.has(type)).then(
     (res) => sendResponse({ ok: true, ...res }),
     (err: unknown) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'OneBag could not save that change.' }),
   );
   return true;
 });
 
-async function runIfAgreed(handler: Handler, msg: Record<string, unknown>): Promise<Record<string, unknown>> {
+async function runIfAgreed(
+  handler: Handler,
+  msg: Record<string, unknown>,
+  flushBadge = false,
+): Promise<Record<string, unknown>> {
   const settings = await getSettings();
   setLanguage(settings.language);
   if (!settings.agreedAt) throw new Error('OneBag is off until you agree on its welcome page.');
-  return handler(msg);
+  const res = await handler(msg);
+  if (flushBadge) await flushExtensionBadge();
+  return res;
 }
 
 // Firefox: said yes, or changed their mind in its settings

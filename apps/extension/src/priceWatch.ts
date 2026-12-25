@@ -1,5 +1,17 @@
-import { extractFromHtml, findPriceSpots, isListingLikeUrl, readPriceSpots, t, formatMoney, type CartItemRecord } from '@onebag/core';
-import { db, getSettings, notePriceSeen, takeReturnReminders } from './db.ts';
+import {
+  doesVariantLabelMatch,
+  extractFromHtml,
+  findPriceSpots,
+  formatMoney,
+  isListingLikeUrl,
+  isPlaceholderOrigin,
+  readPriceSpots,
+  setLanguage,
+  t,
+  type CartItemRecord,
+  type ItemAvailability,
+} from '@onebag/core';
+import { db, getSettings, notePriceSeen, notifySync, takeReturnReminders } from './db.ts';
 import { mayShare } from './sharing.ts';
 
 const HOUR = 60 * 60 * 1000;
@@ -17,7 +29,13 @@ export function pickForCheck(items: CartItemRecord[], resting: Set<string>, now:
   const picked: CartItemRecord[] = [];
   const due = items
     .filter((i) => !i.deletedAt && !i.isSample && i.status !== 'purchased' && i.priceMinor > 0 && !resting.has(i.origin))
-    .filter((i) => /^https?:/.test(i.productUrl) && !isListingLikeUrl(i.productUrl) && now - Math.max(i.priceCheckedAt ?? 0, i.createdAt) > AGAIN_AFTER)
+    .filter(
+      (i) =>
+        /^https?:/.test(i.productUrl) &&
+        !isPlaceholderOrigin(i.productUrl) &&
+        !isListingLikeUrl(i.productUrl) &&
+        now - Math.max(i.priceCheckedAt ?? 0, i.createdAt) > AGAIN_AFTER,
+    )
     .sort((a, b) => (a.priceCheckedAt ?? 0) - (b.priceCheckedAt ?? 0));
   for (const item of due) {
     if (picked.length >= PER_ROUND) break;
@@ -35,56 +53,303 @@ export function isSameProduct(a: string, b: string): boolean {
   return shared > 0 && shared >= Math.min(x.size, y.size) * 0.6;
 }
 
-interface Drop {
-  title: string;
-  dropMinor: number;
-  currency: string;
+function stripVariantParams(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    u.searchParams.delete('variant');
+    u.searchParams.delete('variant_id');
+    u.searchParams.delete('sku');
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
-export async function checkOne(item: CartItemRecord): Promise<Drop | null> {
-  await db.items.update(item.id, { priceCheckedAt: Date.now() });
-  let html: string;
+function readUrlVariantParam(rawUrl: string): string | null {
   try {
-    // Without cookies: the store sees a visitor, not this shopper
-    const res = await fetch(item.productUrl, { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if ([401, 403, 429, 503].includes(res.status)) {
-      await db.stores.update(item.origin, { priceRestUntil: Date.now() + REST_AFTER_REFUSAL });
-      return null;
-    }
-    if (!res.ok || !/html/i.test(res.headers.get('content-type') ?? '')) return null;
-    html = (await res.text()).slice(0, MAX_PAGE);
+    const p = new URL(rawUrl).searchParams;
+    return p.get('variant') ?? p.get('variant_id') ?? p.get('sku');
   } catch {
     return null;
   }
-  let best: Drop | null = null;
+}
+
+export interface Drop {
+  itemId: string;
+  title: string;
+  dropMinor: number;
+  currency: string;
+  targetReached?: boolean;
+  backInStock?: boolean;
+}
+
+interface InspectResult {
+  ok: boolean;
+  changed: boolean;
+  itemId: string;
+  title: string;
+  priceMinor: number;
+  currency: string;
+  dropMinor: number;
+  targetReached: boolean;
+  backInStock: boolean;
+  availability?: ItemAvailability;
+  checkedAt?: number;
+  error?: string;
+}
+
+async function inspectOneItem(item: CartItemRecord): Promise<InspectResult> {
+  const prevPriceMinor = item.priceMinor;
+  const prevAvailability = item.availability;
+
+  // Never stamp priceCheckedAt before fetch succeeds — offline/transient errors must retry on the next alarm
+  let res: Response;
+  try {
+    // Without cookies: the store sees a visitor, not this shopper
+    res = await fetch(item.productUrl, { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch {
+    return {
+      ok: false,
+      changed: false,
+      itemId: item.id,
+      title: item.title,
+      priceMinor: prevPriceMinor,
+      currency: item.currency,
+      dropMinor: 0,
+      targetReached: false,
+      backInStock: false,
+      availability: prevAvailability,
+      error: 'Could not reach the store right now.',
+    };
+  }
+
+  const checkedAt = Date.now();
+  if ([401, 403, 429, 503].includes(res.status)) {
+    await db.stores.update(item.origin, { priceRestUntil: checkedAt + REST_AFTER_REFUSAL });
+    return {
+      ok: false,
+      changed: false,
+      itemId: item.id,
+      title: item.title,
+      priceMinor: prevPriceMinor,
+      currency: item.currency,
+      dropMinor: 0,
+      targetReached: false,
+      backInStock: false,
+      availability: prevAvailability,
+      error: 'Store temporarily declined background checks.',
+    };
+  }
+
+  // HTTP response received: record priceCheckedAt even if price didn't change
+  await db.items.update(item.id, { priceCheckedAt: checkedAt });
+
+  if (!res.ok || !/html/i.test(res.headers.get('content-type') ?? '')) {
+    return {
+      ok: false,
+      changed: false,
+      itemId: item.id,
+      title: item.title,
+      priceMinor: prevPriceMinor,
+      currency: item.currency,
+      dropMinor: 0,
+      targetReached: false,
+      backInStock: false,
+      availability: prevAvailability,
+      checkedAt,
+      error: 'Store page did not return readable product HTML.',
+    };
+  }
+
+  let html: string;
+  try {
+    html = (await res.text()).slice(0, MAX_PAGE);
+  } catch {
+    return {
+      ok: false,
+      changed: false,
+      itemId: item.id,
+      title: item.title,
+      priceMinor: prevPriceMinor,
+      currency: item.currency,
+      dropMinor: 0,
+      targetReached: false,
+      backInStock: false,
+      availability: prevAvailability,
+      checkedAt,
+      error: 'Could not read store page.',
+    };
+  }
+
+  let bestDrop: { title: string; dropMinor: number; currency: string } | null = null;
   let official = false;
-  const labels = item.variants?.length ? item.variants.map((v) => v.label) : [item.variantLabel];
-  for (const label of labels) {
-    const seen = extractFromHtml(html, item.productUrl, label);
+  let observedAvailability: ItemAvailability | undefined;
+
+  const variantEntries = item.variants?.length
+    ? item.variants.map((v) => ({ label: v.label, sku: v.sku ?? null }))
+    : [{ label: item.variantLabel, sku: item.sku ?? null }];
+  const isMultiVariant = variantEntries.length > 1;
+  const cleanUrl = stripVariantParams(item.productUrl);
+  const urlVariantParam = readUrlVariantParam(item.productUrl);
+
+  for (const { label, sku } of variantEntries) {
+    // On multi-variant cards, strip stale ?variant= params for variants other than the URL's own variant
+    const urlForVariant =
+      isMultiVariant && !(urlVariantParam && sku && sku.trim() === urlVariantParam.trim())
+        ? cleanUrl
+        : item.productUrl;
+    const seen = extractFromHtml(html, urlForVariant, label);
     if (!seen?.title || !isSameProduct(seen.title, item.title)) continue;
+
+    if (seen.availability) {
+      if (seen.availability === 'in_stock') observedAvailability = 'in_stock';
+      else if (!observedAvailability || observedAvailability === 'unknown') observedAvailability = seen.availability;
+    }
+
     // A price that depends on the size is still official data: don't go guessing past it
     official ||= Boolean(seen.priceMinor);
-    const drop = await notePriceSeen(item.origin, { ...seen, origin: item.origin, productUrl: item.productUrl, variantLabel: label ?? null });
-    if (drop && (!best || drop.dropMinor > best.dropMinor)) best = drop;
+
+    // Guard multi-variant cards against cross-variant price corruption: only update when matched or uniform pricing
+    const labelConflict = Boolean(
+      isMultiVariant &&
+        label &&
+        seen.variantLabel &&
+        !doesVariantLabelMatch(label, seen.variantLabel) &&
+        !doesVariantLabelMatch(seen.variantLabel, label),
+    );
+    if (seen.priceVaries || labelConflict) continue;
+
+    const drop = await notePriceSeen(item.origin, {
+      ...seen,
+      origin: item.origin,
+      productUrl: item.productUrl,
+      variantLabel: label ?? null,
+    });
+    if (drop && (!bestDrop || drop.dropMinor > bestDrop.dropMinor)) bestDrop = drop;
   }
-  return official ? best : checkSpots(item, html);
+
+  if (!official) {
+    const spotDrop = await checkSpots(item, html);
+    if (spotDrop && (!bestDrop || spotDrop.dropMinor > bestDrop.dropMinor)) bestDrop = spotDrop;
+  }
+
+  const after = (await db.items.get(item.id)) ?? item;
+  let availabilityChanged = false;
+  if (observedAvailability && (after.availability !== observedAvailability || !after.availabilityCheckedAt)) {
+    availabilityChanged = after.availability !== observedAvailability;
+    await db.items.update(item.id, {
+      availability: observedAvailability,
+      availabilityCheckedAt: checkedAt,
+      ...(availabilityChanged ? { updatedAt: checkedAt } : {}),
+    });
+    if (availabilityChanged) notifySync();
+  } else if (after.priceCheckedAt !== checkedAt) {
+    await db.items.update(item.id, { priceCheckedAt: checkedAt });
+  }
+
+  const finalAvailability = observedAvailability ?? after.availability;
+  const backInStock = prevAvailability === 'out_of_stock' && finalAvailability === 'in_stock';
+  const targetReached = Boolean(
+    after.targetPriceMinor &&
+      after.targetPriceMinor > 0 &&
+      after.priceMinor > 0 &&
+      after.priceMinor <= after.targetPriceMinor &&
+      (prevPriceMinor <= 0 || prevPriceMinor > after.targetPriceMinor),
+  );
+  const priceChanged = after.priceMinor !== prevPriceMinor;
+
+  return {
+    ok: true,
+    changed: priceChanged || availabilityChanged,
+    itemId: item.id,
+    title: after.title,
+    priceMinor: after.priceMinor,
+    currency: after.currency,
+    dropMinor: bestDrop?.dropMinor ?? 0,
+    targetReached,
+    backInStock,
+    availability: finalAvailability,
+    checkedAt,
+  };
+}
+
+export async function checkOne(item: CartItemRecord): Promise<Drop | null> {
+  const res = await inspectOneItem(item);
+  if (!res.ok) return null;
+  if (res.dropMinor > 0 || res.targetReached || res.backInStock) {
+    return {
+      itemId: res.itemId,
+      title: res.title,
+      dropMinor: res.dropMinor,
+      currency: res.currency,
+      ...(res.targetReached ? { targetReached: true } : {}),
+      ...(res.backInStock ? { backInStock: true } : {}),
+    };
+  }
+  return null;
+}
+
+/** On-demand single-item check triggered by "Check price now" in ItemInsightsDrawer. */
+export async function checkSingleItemPrice(itemId: string): Promise<{
+  ok: boolean;
+  changed: boolean;
+  priceMinor?: number;
+  availability?: ItemAvailability;
+  checkedAt?: number;
+  error?: string;
+}> {
+  const settings = await getSettings();
+  setLanguage(settings.language);
+  if (!(await mayShare())) {
+    return { ok: false, changed: false, error: t('Firefox was told not to allow this.') };
+  }
+  const item = await db.items.get(itemId);
+  if (!item || item.deletedAt) {
+    return { ok: false, changed: false, error: 'Item not found.' };
+  }
+  if (!/^https?:/.test(item.productUrl) || isPlaceholderOrigin(item.productUrl) || isListingLikeUrl(item.productUrl)) {
+    return { ok: false, changed: false, error: 'This item does not have a checkable product page link.' };
+  }
+  const res = await inspectOneItem(item);
+  return {
+    ok: res.ok,
+    changed: res.changed,
+    priceMinor: res.priceMinor,
+    availability: res.availability,
+    checkedAt: res.checkedAt,
+    ...(res.error ? { error: res.error } : {}),
+  };
 }
 
 /** For pages without official price data. The first look only learns where the price stands; later ones read it. */
-async function checkSpots(item: CartItemRecord, html: string): Promise<Drop | null> {
+async function checkSpots(item: CartItemRecord, html: string): Promise<{ title: string; dropMinor: number; currency: string } | null> {
   // Sizes with prices of their own can't be told apart this way
   const prices = new Set((item.variants ?? []).map((v) => v.priceMinor));
   if (prices.size > 1) return null;
   const price = item.priceSpots?.length ? readPriceSpots(html, item.title, item.priceSpots, item.currency, item.priceMinor) : null;
   const drop = price
-    ? await notePriceSeen(item.origin, { origin: item.origin, productUrl: item.productUrl, title: item.title, priceMinor: price, currency: item.currency, source: 'dom', confidence: 0.6 })
+    ? await notePriceSeen(item.origin, {
+        origin: item.origin,
+        productUrl: item.productUrl,
+        title: item.title,
+        priceMinor: price,
+        currency: item.currency,
+        source: 'dom',
+        confidence: 0.6,
+      })
     : null;
-  await db.items.update(item.id, { priceSpots: findPriceSpots(html, item.title, price ?? item.priceMinor, item.currency) });
+  const nextSpots = findPriceSpots(html, item.title, price ?? item.priceMinor, item.currency);
+  // Never overwrite existing learned spots with [] (protects against soft HTTP 200 bot-challenge pages)
+  if (nextSpots.length > 0) {
+    await db.items.update(item.id, { priceSpots: nextSpots });
+  }
   return drop;
 }
 
 export async function checkPrices(now = Date.now()): Promise<Drop[]> {
-  if (!(await getSettings()).priceWatch || !(await mayShare())) return [];
+  const settings = await getSettings();
+  setLanguage(settings.language);
+  if (!settings.priceWatch || !(await mayShare())) return [];
   const stores = await db.stores.toArray();
   const resting = new Set(stores.filter((s) => s.ignored || (s.priceRestUntil ?? 0) > now).map((s) => s.origin));
   const picked = pickForCheck(await db.items.toArray(), resting, now);
@@ -97,13 +362,27 @@ function notify(id: string, title: string, message: string): void {
 
 async function round(): Promise<void> {
   const settings = await getSettings();
+  setLanguage(settings.language);
   if (!settings.agreedAt) return;
   const due = await takeReturnReminders();
-  if (due.length === 1) notify('return', t('Last days to return this'), due[0]!.title);
-  else if (due.length > 1) notify('return', t('Last days to return {n} things', { n: due.length }), due.map((i) => i.title).join(', ').slice(0, 180));
-  const drops = await checkPrices();
-  if (drops.length === 1) notify('price', t('{amount} cheaper now', { amount: formatMoney(drops[0]!.dropMinor, drops[0]!.currency) }), drops[0]!.title);
-  else if (drops.length > 1) notify('price', t('{n} things in your bag got cheaper', { n: drops.length }), drops.map((d) => d.title).join(', ').slice(0, 180));
+  for (const item of due) {
+    notify(`return-${item.id}`, t('Last days to return this'), item.title);
+  }
+  const alerts = await checkPrices();
+  for (const alert of alerts) {
+    if (alert.backInStock) {
+      notify(`stock-${alert.itemId}`, t('Back in stock'), alert.title);
+    }
+    if (alert.targetReached) {
+      notify(`price-${alert.itemId}`, t('Target reached'), alert.title);
+    } else if (alert.dropMinor > 0) {
+      notify(
+        `price-${alert.itemId}`,
+        t('{amount} cheaper now', { amount: formatMoney(alert.dropMinor, alert.currency) }),
+        alert.title,
+      );
+    }
+  }
 }
 
 /** Runs in the background worker. */
@@ -113,7 +392,10 @@ export function startLookingAfter(): void {
   });
   chrome.notifications?.onClicked.addListener((id) => {
     chrome.notifications.clear(id);
-    if (id.startsWith('onebag-')) void chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${id === 'onebag-return' ? '#history' : ''}`) });
+    if (id.startsWith('onebag-')) {
+      const hash = id.startsWith('onebag-return') ? '#history' : '';
+      void chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
+    }
   });
   void chrome.alarms?.get(ALARM).then((alarm) => {
     if (!alarm) void chrome.alarms.create(ALARM, { delayInMinutes: 1, periodInMinutes: EVERY_MINUTES });

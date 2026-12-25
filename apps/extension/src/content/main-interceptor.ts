@@ -6,6 +6,10 @@
 import { classifyCartRequest, formOperation, graphqlOperation, type CartRequestKind } from '../../../../packages/core/src/extractors/cartUrls.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_REQ_INSPECT_BYTES = 16 * 1024;
+const SKIP_CONTENT_TYPE_RE = /^(?:image|video|audio|font)\/|octet-stream|event-stream|pdf|zip|gzip|wasm/i;
+const MAYBE_BODY_ROUTED_URL_RE = /graphql|gql|\.data(?:\?|$)|\/cart|\/bag|\/batch/i;
+
 const ALLOWED_REQ_KEYS = new Set([
   'id',
   'variant_id',
@@ -30,6 +34,9 @@ const ALLOWED_REQ_KEYS = new Set([
   'permalink',
 ]);
 
+/** Safe postMessage targetOrigin: always same-origin unless running in an opaque ('null') origin. */
+const targetOrigin = (): string => (window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*');
+
 /** Stores with their bag in a frame of its own: the script that keeps OneBag in step runs in the page around it. */
 function findHost(): Window | null {
   if (window === window.top) return window;
@@ -47,12 +54,54 @@ interface CartRequest {
   operation: string | null;
 }
 
+/** Synchronously extract a bounded text view of common fetch/XHR request body types (including FormData for Hydrogen). */
+function readRequestBodySync(body: unknown): string {
+  if (!body) return '';
+  try {
+    if (typeof body === 'string') return body.slice(0, MAX_REQ_INSPECT_BYTES);
+    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+      return body.toString().slice(0, MAX_REQ_INSPECT_BYTES);
+    }
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      const parts: string[] = [];
+      let total = 0;
+      for (const [k, v] of body.entries()) {
+        if (typeof v !== 'string') continue;
+        const pair = `${encodeURIComponent(k)}=${encodeURIComponent(v.slice(0, 4096))}`;
+        parts.push(pair);
+        total += pair.length + 1;
+        if (total >= MAX_REQ_INSPECT_BYTES) break;
+      }
+      return parts.join('&');
+    }
+    if (body instanceof ArrayBuffer) {
+      if (body.byteLength > MAX_BODY_BYTES) return '';
+      return new TextDecoder().decode(new Uint8Array(body, 0, Math.min(body.byteLength, MAX_REQ_INSPECT_BYTES)));
+    }
+    if (ArrayBuffer.isView(body)) {
+      if (body.byteLength > MAX_BODY_BYTES) return '';
+      return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, Math.min(body.byteLength, MAX_REQ_INSPECT_BYTES)));
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 function cartRequest(url: string, method: string, body: unknown): CartRequest | null {
   if (!url) return null;
-  const text = typeof body === 'string' ? body : body instanceof URLSearchParams ? body.toString() : '';
+  const text = typeof body === 'string' ? body : readRequestBodySync(body);
   const operation = /graphql|gql/i.test(url) ? graphqlOperation(text) : formOperation(text);
   const kind = classifyCartRequest(url, method, document.baseURI, operation);
   return kind ? { kind, operation } : null;
+}
+
+function canInspectResponse(res: Response): boolean {
+  const len = Number(res.headers.get('content-length') ?? 0);
+  if (Number.isFinite(len) && len > MAX_BODY_BYTES * 2) return false;
+  const ct = res.headers.get('content-type') ?? '';
+  if (ct && SKIP_CONTENT_TYPE_RE.test(ct)) return false;
+  return true;
 }
 
 /** Wall-clock time with sub-millisecond steps, so two quick clicks still have an order. */
@@ -88,20 +137,21 @@ function sanitizeRequestBody(rawBody: unknown): Record<string, string | number> 
     }
   };
   try {
-    if (typeof rawBody === 'string') {
-      const trimmed = rawBody.trim();
+    if (typeof URLSearchParams !== 'undefined' && rawBody instanceof URLSearchParams) {
+      for (const [k, v] of rawBody.entries()) assignSafe(k, v);
+    } else if (typeof FormData !== 'undefined' && rawBody instanceof FormData) {
+      for (const [k, v] of rawBody.entries()) {
+        if (typeof v === 'string') assignSafe(k, v);
+      }
+    } else {
+      const text = typeof rawBody === 'string' ? rawBody : readRequestBodySync(rawBody);
+      const trimmed = text.trim();
       if (trimmed.startsWith('{')) {
         const obj = JSON.parse(trimmed) as Record<string, unknown>;
         for (const [k, v] of Object.entries(obj)) assignSafe(k, v);
       } else if (trimmed.includes('=')) {
         const params = new URLSearchParams(trimmed);
         for (const [k, v] of params.entries()) assignSafe(k, v);
-      }
-    } else if (typeof URLSearchParams !== 'undefined' && rawBody instanceof URLSearchParams) {
-      for (const [k, v] of rawBody.entries()) assignSafe(k, v);
-    } else if (typeof FormData !== 'undefined' && rawBody instanceof FormData) {
-      for (const [k, v] of rawBody.entries()) {
-        if (typeof v === 'string') assignSafe(k, v);
       }
     }
   } catch {
@@ -158,7 +208,7 @@ function emitPlatformHint(): void {
     currency: activeCurrency,
     root: storeRoot(w),
   };
-  window.postMessage({ __onebag: true, type: 'ONEBAG_PLATFORM_HINTS', hints }, '*');
+  window.postMessage({ __onebag: true, type: 'ONEBAG_PLATFORM_HINTS', hints }, targetOrigin());
 }
 
 /** Set on the page itself, so its frames see it too, once OneBag is allowed to run and asks for the first time. */
@@ -204,7 +254,7 @@ function relay(
         pageUrl: (host ?? window).location.href,
       },
     },
-    window.location.origin,
+    targetOrigin(),
   );
 }
 
@@ -215,7 +265,7 @@ function relay(
 
   // Patch window.fetch
   const origFetch = window.fetch;
-  window.fetch = async function (...args: Parameters<typeof fetch>): Promise<Response> {
+  async function interceptedFetch(this: unknown, ...args: Parameters<typeof fetch>): Promise<Response> {
     const req = args[0];
     const initCfg = args[1];
     const url =
@@ -227,45 +277,73 @@ function relay(
             ? req.url
             : '';
     const method = (initCfg?.method || (typeof Request !== 'undefined' && req instanceof Request ? req.method : 'GET')).toUpperCase();
+    const directBody = initCfg?.body;
+    const syncText = readRequestBodySync(directBody);
     let matched: CartRequest | null = null;
     try {
-      matched = cartRequest(url, method, initCfg?.body);
-      // GraphQL sent as a Request object: its name has to be read from a copy first
-      if (!matched && req instanceof Request && method === 'POST' && /graphql|gql/i.test(url)) {
-        matched = cartRequest(url, method, await req.clone().text());
-      }
+      matched = cartRequest(url, method, syncText);
     } catch {
       // Never break host site fetch behavior
     }
-    const directReqSummary = matched ? sanitizeRequestBody(initCfg?.body) : null;
-    let requestBodyPromise: Promise<Record<string, string | number> | null> = Promise.resolve(directReqSummary);
-    if (matched && !directReqSummary && typeof Request !== 'undefined' && req instanceof Request && method !== 'GET' && method !== 'HEAD') {
-      try {
-        requestBodyPromise = req
-          .clone()
-          .text()
-          .then((txt) => sanitizeRequestBody(txt))
-          .catch(() => null);
-      } catch {
-        requestBodyPromise = Promise.resolve(null);
+
+    const directReqSummary = matched ? sanitizeRequestBody(directBody ?? syncText) : null;
+    // Clone Request or slice small text Blob ONCE, in parallel with origFetch (never blocks network dispatch)
+    let pendingReqText: Promise<string | null> | null = null;
+    const isMutating = method !== 'GET' && method !== 'HEAD';
+    if (isMutating) {
+      const needForMatch = !matched && MAYBE_BODY_ROUTED_URL_RE.test(url);
+      const needForSummary = Boolean(matched && !directReqSummary);
+      if (needForMatch || needForSummary) {
+        try {
+          if (typeof Blob !== 'undefined' && directBody instanceof Blob && directBody.size > 0 && directBody.size <= 32 * 1024 && (!directBody.type || /json|text|form|graphql/i.test(directBody.type))) {
+            pendingReqText = directBody.slice(0, MAX_REQ_INSPECT_BYTES).text().catch(() => null);
+          } else if (typeof Request !== 'undefined' && req instanceof Request && directBody === undefined) {
+            pendingReqText = req.clone().text().catch(() => null);
+          }
+        } catch {
+          pendingReqText = null;
+        }
       }
     }
+
     const sentAt = clock();
     const res = await origFetch.apply(this, args);
+    if (!matched && !pendingReqText) return res;
 
+    let resClone: Response | null = null;
     try {
-      if (matched && !res.ok) relay(url, method, res.status, '', null, sentAt, matched);
-      if (res.ok && matched) {
-        const request = matched;
-        const clone = res.clone();
-        Promise.all([clone.text(), requestBodyPromise])
-          .then(([body, reqSummary]) => relay(url, method, res.status, body, reqSummary, sentAt, request))
-          .catch(() => {});
-      }
+      if (res.ok && canInspectResponse(res)) resClone = res.clone();
     } catch {
-      // Never break host site fetch behavior
+      resClone = null;
     }
+
+    void (async () => {
+      try {
+        const asyncText = pendingReqText ? await pendingReqText : null;
+        const request = matched ?? (asyncText ? cartRequest(url, method, asyncText) : null);
+        if (!request) {
+          void resClone?.body?.cancel().catch(() => {});
+          return;
+        }
+        if (!res.ok) {
+          void resClone?.body?.cancel().catch(() => {});
+          relay(url, method, res.status, '', null, sentAt, request);
+          return;
+        }
+        const reqSummary = directReqSummary ?? sanitizeRequestBody(asyncText ?? directBody);
+        const body = resClone ? await resClone.text().catch(() => '') : '';
+        relay(url, method, res.status, body, reqSummary, sentAt, request);
+      } catch {
+        void resClone?.body?.cancel().catch(() => {});
+      }
+    })();
+
     return res;
+  }
+
+  window.fetch = function (...args: Parameters<typeof fetch>): Promise<Response> {
+    if (!isListening()) return origFetch.apply(this, args);
+    return interceptedFetch.apply(this, args);
   };
 
   // Patch XMLHttpRequest
@@ -285,22 +363,63 @@ function relay(
     this: XMLHttpRequest & { __obUrl?: string; __obMethod?: string },
     body?: Document | XMLHttpRequestBodyInit | null,
   ) {
+    if (!isListening()) return origSend.call(this, body);
     const url = this.__obUrl || '';
     const method = this.__obMethod || 'GET';
-    const request = cartRequest(url, method, body);
-    if (request) {
-      const reqSummary = sanitizeRequestBody(body);
+    let request: CartRequest | null = null;
+    try {
+      request = cartRequest(url, method, body);
+    } catch {
+      request = null;
+    }
+    const isBlobBody =
+      !request &&
+      typeof Blob !== 'undefined' &&
+      body instanceof Blob &&
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      body.size > 0 &&
+      body.size <= 32 * 1024 &&
+      MAYBE_BODY_ROUTED_URL_RE.test(url);
+
+    if (request || isBlobBody) {
+      const reqSummary = request ? sanitizeRequestBody(body) : null;
+      const blobTextPromise = isBlobBody ? (body as Blob).slice(0, MAX_REQ_INSPECT_BYTES).text().catch(() => '') : null;
       const sentAt = clock();
       this.addEventListener(
         'load',
         () => {
-          try {
-            if (this.status < 200 || this.status >= 300) return relay(url, method, this.status, '', null, sentAt, request);
-            // Reading responseText throws when the store asked for parsed JSON
-            const body = this.responseType === 'json' ? JSON.stringify(this.response) : this.responseText;
-            if (typeof body === 'string') relay(url, method, this.status, body, reqSummary, sentAt, request);
-          } catch {
-            // Ignore binary/non-text responses
+          const finish = (resolvedReq: CartRequest | null, summary: Record<string, string | number> | null) => {
+            if (!resolvedReq) return;
+            try {
+              if (this.status < 200 || this.status >= 300) {
+                relay(url, method, this.status, '', null, sentAt, resolvedReq);
+                return;
+              }
+              const len = Number(this.getResponseHeader('content-length') ?? 0);
+              const ct = this.getResponseHeader('content-type') ?? '';
+              if ((Number.isFinite(len) && len > MAX_BODY_BYTES * 2) || (ct && SKIP_CONTENT_TYPE_RE.test(ct))) {
+                relay(url, method, this.status, '', summary, sentAt, resolvedReq);
+                return;
+              }
+              let resText = '';
+              if (this.responseType === '' || this.responseType === 'text') {
+                resText = typeof this.responseText === 'string' ? this.responseText : '';
+              } else if (this.responseType === 'json' && this.response != null) {
+                resText = JSON.stringify(this.response);
+              }
+              relay(url, method, this.status, resText, summary, sentAt, resolvedReq);
+            } catch {
+              // Ignore binary/non-text responses
+            }
+          };
+          if (request) {
+            finish(request, reqSummary);
+          } else if (blobTextPromise) {
+            void blobTextPromise.then((txt) => {
+              const resolved = txt ? cartRequest(url, method, txt) : null;
+              finish(resolved, resolved ? sanitizeRequestBody(txt) : null);
+            });
           }
         },
         { once: true },
@@ -311,10 +430,38 @@ function relay(
 
   if (window !== host) return;
 
+  // Hook SPA history transitions so content-bridge doesn't need to poll every website every 1200ms
+  const notifyRoute = (kind: 'push' | 'replace') => {
+    if (!isListening()) return;
+    window.postMessage({ __onebag: true, type: 'ONEBAG_ROUTE_CHANGE', url: window.location.href, kind }, targetOrigin());
+  };
+  const origPushState = history.pushState;
+  const origReplaceState = history.replaceState;
+  history.pushState = function (...args: Parameters<History['pushState']>) {
+    const ret = origPushState.apply(this, args);
+    try {
+      notifyRoute('push');
+    } catch {}
+    return ret;
+  };
+  history.replaceState = function (...args: Parameters<History['replaceState']>) {
+    const ret = origReplaceState.apply(this, args);
+    try {
+      notifyRoute('replace');
+    } catch {}
+    return ret;
+  };
+
   // Silent until the bridge script asks, which it only does once the shopper has agreed on the welcome page
   window.addEventListener('message', (event) => {
-    if (event.source !== window || event.data?.__onebag !== true || event.data.type !== 'ONEBAG_REQUEST_HINTS') return;
-    (window as unknown as Record<string, boolean>)[LISTENING] = true;
-    emitPlatformHint();
+    if (event.source !== window || event.data?.__onebag !== true) return;
+    if (event.data.type === 'ONEBAG_STOP_LISTENING') {
+      (window as unknown as Record<string, boolean>)[LISTENING] = false;
+      return;
+    }
+    if (event.data.type === 'ONEBAG_REQUEST_HINTS') {
+      (window as unknown as Record<string, boolean>)[LISTENING] = true;
+      emitPlatformHint();
+    }
   });
 })();
