@@ -1,8 +1,9 @@
 import type { CartItemRecord, StoreRecord } from './schema.ts';
 import { SAMPLE_ART } from './sampleArt.ts';
-import { buildItemFingerprint } from './insights/index.ts';
+import { buildItemFingerprint, buildProductGroupKey } from './insights/index.ts';
 
 const picture = (svg: string): string => `data:image/svg+xml,${encodeURIComponent(svg)}`;
+const DAY = 24 * 60 * 60 * 1000;
 
 /** An example bag from made-up stores. Nothing in it is loaded from, or leads to, a real website. */
 export function createSampleData(deviceId = 'local-browser'): { stores: StoreRecord[]; items: CartItemRecord[] } {
@@ -30,6 +31,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       id: 'sample-niacinamide-1',
       fingerprint: buildItemFingerprint('https://www.dewfield.example', 'https://www.dewfield.example/products/niacinamide-face-serum', '30 ml · Serum'),
+      productGroupKey: buildProductGroupKey('https://www.dewfield.example', 'https://www.dewfield.example/products/niacinamide-face-serum', 'Niacinamide 10% Face Serum with Zinc'),
       origin: 'https://www.dewfield.example',
       productUrl: 'https://www.dewfield.example/products/niacinamide-face-serum',
       title: 'Niacinamide 10% Face Serum with Zinc',
@@ -37,7 +39,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
       imageUrl: picture(SAMPLE_ART.serum),
       variantLabel: '30 ml · Serum',
       priceMinor: 59900,
-      mrpMinor: 59900,
+      mrpMinor: null,
       currency: 'INR',
       quantity: 1,
       category: 'skincare',
@@ -103,6 +105,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       id: 'sample-retinol-1',
       fingerprint: buildItemFingerprint('https://www.dewfield.example', 'https://www.dewfield.example/products/retinol-night-serum', '30 ml · Night Serum'),
+      productGroupKey: buildProductGroupKey('https://www.dewfield.example', 'https://www.dewfield.example/products/retinol-night-serum', 'Retinol 0.3% Night Serum'),
       origin: 'https://www.dewfield.example',
       productUrl: 'https://www.dewfield.example/products/retinol-night-serum',
       title: 'Retinol 0.3% Night Serum',
@@ -110,6 +113,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
       imageUrl: picture(SAMPLE_ART.retinol),
       variantLabel: '30 ml · Night Serum',
       priceMinor: 64900,
+      addedPriceMinor: 69900,
       mrpMinor: 69900,
       currency: 'INR',
       quantity: 1,
@@ -128,6 +132,14 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
       captureSource: 'sample',
       confidence: 0.91,
       isSample: true,
+      priceCheckedAt: now - 3600_000,
+      priceHistory: [
+        { at: now - 21 * DAY, priceMinor: 69900 },
+        { at: now - 15 * DAY, priceMinor: 68900 },
+        { at: now - 9 * DAY, priceMinor: 67900 },
+        { at: now - 4 * DAY, priceMinor: 66900 },
+        { at: now - 3600_000, priceMinor: 64900 },
+      ],
       createdAt: now - 40000,
       updatedAt: now - 40000,
       deletedAt: null,
@@ -136,6 +148,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       id: 'sample-aha-toner-1',
       fingerprint: buildItemFingerprint('https://www.petalpine.example', 'https://www.petalpine.example/products/glycolic-toner', '150 ml'),
+      productGroupKey: buildProductGroupKey('https://www.petalpine.example', 'https://www.petalpine.example/products/glycolic-toner', 'Glycolic Acid 8% Exfoliating Toner (AHA)'),
       origin: 'https://www.petalpine.example',
       productUrl: 'https://www.petalpine.example/products/glycolic-toner',
       title: 'Glycolic Acid 8% Exfoliating Toner (AHA)',
@@ -143,7 +156,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
       imageUrl: picture(SAMPLE_ART.toner),
       variantLabel: '150 ml · Exfoliant',
       priceMinor: 49900,
-      mrpMinor: 49900,
+      mrpMinor: null,
       currency: 'INR',
       quantity: 1,
       category: 'skincare',
@@ -169,6 +182,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       id: 'sample-hoodie-boxy',
       fingerprint: buildItemFingerprint('https://www.northlane.example', 'https://www.northlane.example/products/boxy-hoodie', 'Size L · Black'),
+      productGroupKey: buildProductGroupKey('https://www.northlane.example', 'https://www.northlane.example/products/boxy-hoodie', 'Heavyweight Boxy Drop-Shoulder Hoodie'),
       origin: 'https://www.northlane.example',
       productUrl: 'https://www.northlane.example/products/boxy-hoodie',
       title: 'Heavyweight Boxy Drop-Shoulder Hoodie',
@@ -176,7 +190,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
       imageUrl: picture(SAMPLE_ART.boxyHoodie),
       variantLabel: 'Size L · Black',
       priceMinor: 399000,
-      mrpMinor: 399000,
+      mrpMinor: null,
       currency: 'INR',
       quantity: 1,
       category: 'clothes',
@@ -208,6 +222,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       id: 'sample-hoodie-sweat',
       fingerprint: buildItemFingerprint('https://www.juniperthread.example', 'https://www.juniperthread.example/products/sweat-hoodie', 'Size L · Black'),
+      productGroupKey: buildProductGroupKey('https://www.juniperthread.example', 'https://www.juniperthread.example/products/sweat-hoodie', 'Sweat Pullover Hoodie — Relaxed Fit'),
       origin: 'https://www.juniperthread.example',
       productUrl: 'https://www.juniperthread.example/products/sweat-hoodie',
       title: 'Sweat Pullover Hoodie — Relaxed Fit',
@@ -215,6 +230,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
       imageUrl: picture(SAMPLE_ART.hoodie),
       variantLabel: 'Size L · Black',
       priceMinor: 249000,
+      addedPriceMinor: 299000,
       mrpMinor: 299000,
       currency: 'INR',
       quantity: 1,
@@ -239,6 +255,13 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
       captureSource: 'sample',
       confidence: 0.9,
       isSample: true,
+      priceCheckedAt: now - 2 * 3600_000,
+      priceHistory: [
+        { at: now - 18 * DAY, priceMinor: 299000 },
+        { at: now - 12 * DAY, priceMinor: 279000 },
+        { at: now - 6 * DAY, priceMinor: 269000 },
+        { at: now - 2 * 3600_000, priceMinor: 249000 },
+      ],
       createdAt: now - 25000,
       updatedAt: now - 25000,
       deletedAt: null,
@@ -247,6 +270,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       id: 'sample-sneakers',
       fingerprint: buildItemFingerprint('https://www.saltwick.example', 'https://www.saltwick.example/products/harbour-leather-sneakers', 'UK 9 · Sail'),
+      productGroupKey: buildProductGroupKey('https://www.saltwick.example', 'https://www.saltwick.example/products/harbour-leather-sneakers', 'Harbour Leather Low-Top Sneakers'),
       origin: 'https://www.saltwick.example',
       productUrl: 'https://www.saltwick.example/products/harbour-leather-sneakers',
       title: 'Harbour Leather Low-Top Sneakers',
@@ -285,6 +309,14 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
       captureSource: 'sample',
       confidence: 0.92,
       isSample: true,
+      priceCheckedAt: now - 3 * 3600_000,
+      priceHistory: [
+        { at: now - 24 * DAY, priceMinor: 849500 },
+        { at: now - 17 * DAY, priceMinor: 829500 },
+        { at: now - 10 * DAY, priceMinor: 849500 },
+        { at: now - 5 * DAY, priceMinor: 819500 },
+        { at: now - 3 * 3600_000, priceMinor: 799500 },
+      ],
       createdAt: now - 20000,
       updatedAt: now - 20000,
       deletedAt: null,
@@ -293,6 +325,7 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
     {
       id: 'sample-lip-oil',
       fingerprint: buildItemFingerprint('https://www.dewfield.example', 'https://www.dewfield.example/products/tinted-lip-oil', 'Rosewood · 6 ml'),
+      productGroupKey: buildProductGroupKey('https://www.dewfield.example', 'https://www.dewfield.example/products/tinted-lip-oil', 'Peptide Tinted Lip Oil — Rosewood'),
       origin: 'https://www.dewfield.example',
       productUrl: 'https://www.dewfield.example/products/tinted-lip-oil',
       title: 'Peptide Tinted Lip Oil — Rosewood',
@@ -327,3 +360,4 @@ export function createSampleData(deviceId = 'local-browser'): { stores: StoreRec
 
   return { stores, items };
 }
+

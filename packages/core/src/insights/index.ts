@@ -7,6 +7,7 @@ import type {
 import { getItemLineTotalMinor, stableHash } from '../schema.ts';
 import { minorMultiplier } from '../extractors/price.ts';
 import { getBestVerifiedSaving } from '../priceMatch/index.ts';
+import { t } from '../i18n.ts';
 
 const STRIP_PARAMS = new Set([
   'utm_source',
@@ -17,8 +18,18 @@ const STRIP_PARAMS = new Set([
   'gclid',
   'fbclid',
   'msclkid',
+  'ttclid',
+  'epik',
+  'affid',
+  'irclickid',
   'ref',
+  'ref_',
   'referrer',
+  'keywords',
+  'qid',
+  'sr',
+  'crid',
+  'sp_csd',
   'mc_cid',
   'mc_eid',
   'igshid',
@@ -44,15 +55,19 @@ const STRIP_PARAMS = new Set([
   'pr_seq',
 ]);
 
+const STRIP_PARAM_PREFIXES = ['utm_', 'pd_rd_', 'pf_rd_'];
+
 export function canonicalizeProductUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
     u.hash = '';
     for (const key of Array.from(u.searchParams.keys())) {
-      if (STRIP_PARAMS.has(key.toLowerCase()) || key.toLowerCase().startsWith('utm_')) {
+      const lower = key.toLowerCase();
+      if (STRIP_PARAMS.has(lower) || STRIP_PARAM_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
         u.searchParams.delete(key);
       }
     }
+    u.searchParams.sort();
     const cleanPath = u.pathname.replace(/\/+$/, '') || '/';
     return `${u.origin}${cleanPath}${u.search ? `?${u.searchParams.toString()}` : ''}`;
   } catch {
@@ -87,11 +102,12 @@ export function isListingLikeUrl(rawUrl: string): boolean {
     if (/(?:^|\.)onebag\.local$/i.test(u.hostname)) return true;
     if (identityQuery(u) || /^#!?\//.test(u.hash)) return false;
     const segs = u.pathname.split('/').filter(Boolean);
-    if (segs.some((seg) => /^(?:products?|p|dp|pd|item)$/i.test(seg)) && segs.length > 1) return false;
     const last = segs[segs.length - 1] ?? '';
     const parent = segs[segs.length - 2] ?? '';
+    if (LISTING_SEGMENT_RE.test(last)) return true;
+    if (segs.slice(0, -1).some((seg) => /^(?:products?|p|dp|pd|item)$/i.test(seg))) return false;
     if (/^[a-z]{2}(?:[-_][a-z]{2})?$/i.test(last)) return true; // bare locale root such as /en-in
-    return LISTING_SEGMENT_RE.test(last) || /^(?:collections?|categor(?:y|ies)|search)$/i.test(parent);
+    return /^(?:collections?|categor(?:y|ies)|search)$/i.test(parent);
   } catch {
     return true;
   }
@@ -203,6 +219,17 @@ export const DEFAULT_FX_RATES_PER_USD: Record<CurrencyCode, number> & Record<str
   SAR: 3.75,
   QAR: 3.64,
   KWD: 0.307,
+  BHD: 0.376,
+  OMR: 0.385,
+  JOD: 0.709,
+  TND: 3.12,
+  IDR: 15800,
+  VND: 25300,
+  BRL: 5.75,
+  TRY: 34.5,
+  ARS: 990,
+  CLP: 950,
+  COP: 4350,
 };
 
 export function convertMinor(
@@ -223,6 +250,30 @@ export function convertMinor(
   return Math.round(toMajor * minorMultiplier(to));
 }
 
+const COLOR_FAMILIES: Record<string, string> = {
+  'washed black': 'black',
+  'matte black': 'black',
+  charcoal: 'black',
+  onyx: 'black',
+  jet: 'black',
+  black: 'black',
+  'off-white': 'ivory',
+  'off white': 'ivory',
+  ivory: 'ivory',
+  cream: 'ivory',
+  ecru: 'ivory',
+  navy: 'navy',
+  cobalt: 'navy',
+  indigo: 'navy',
+};
+
+function normalizeColorFamily(color: string | undefined): string | undefined {
+  if (!color) return undefined;
+  const clean = color.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!clean) return undefined;
+  return COLOR_FAMILIES[clean] ?? clean;
+}
+
 export function detectOverlaps(
   items: CartItemRecord[],
   displayCurrency: CurrencyCode,
@@ -230,20 +281,74 @@ export function detectOverlaps(
 ): OverlapGroup[] {
   const active = items.filter((i) => i.status === 'in_bag' && !i.deletedAt);
   const buckets = new Map<string, { label: string; category: CategoryId; items: CartItemRecord[] }>();
+  const coloredKeysByType = new Map<string, string[]>();
+  const uncoloredByType = new Map<string, { itemType: string; category: CategoryId; items: CartItemRecord[] }>();
+  const subOnly: CartItemRecord[] = [];
 
   for (const item of active) {
+    const itemType = item.attributes.itemType?.trim().toLowerCase();
+    const color = normalizeColorFamily(item.attributes.color);
     // 1. Clothes / Footwear color + type overlap (e.g., "Black Hoodies")
-    if (item.attributes.itemType && item.attributes.color) {
-      const key = `attr:${item.attributes.color}:${item.attributes.itemType}`;
-      const label = `${titleCase(item.attributes.color)} ${pluralize(item.attributes.itemType)}`;
-      const list = buckets.get(key) ?? { label, category: item.category, items: [] };
-      list.items.push(item);
-      buckets.set(key, list);
+    if (itemType && color) {
+      const key = `attr:${color}:${itemType}`;
+      const label = `${titleCase(color)} ${pluralize(itemType)}`;
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { label, category: item.category, items: [] };
+        buckets.set(key, bucket);
+        const typeKey = `${item.category}:${itemType}`;
+        const list = coloredKeysByType.get(typeKey) ?? [];
+        list.push(key);
+        coloredKeysByType.set(typeKey, list);
+      }
+      bucket.items.push(item);
+    } else if (itemType) {
+      const typeKey = `${item.category}:${itemType}`;
+      const entry = uncoloredByType.get(typeKey) ?? { itemType, category: item.category, items: [] };
+      entry.items.push(item);
+      uncoloredByType.set(typeKey, entry);
+    } else if (item.subCategory) {
+      subOnly.push(item);
     }
-    // 2. Fallback: same subCategory across >= 2 items (e.g., "Serums" or "Hoodies")
-    else if (item.subCategory) {
-      const key = `sub:${item.category}:${item.subCategory.toLowerCase()}`;
-      const label = pluralize(item.subCategory);
+  }
+
+  // 2. Fold uncolored items of the same itemType into a colored group or their own type group
+  for (const [typeKey, entry] of uncoloredByType) {
+    const coloredKeys = coloredKeysByType.get(typeKey) ?? [];
+    if (coloredKeys.length === 1) {
+      buckets.get(coloredKeys[0]!)!.items.push(...entry.items);
+    } else if (coloredKeys.length > 1 && entry.items.length === 1) {
+      const existingOverlaps = coloredKeys
+        .map((k) => buckets.get(k)!)
+        .filter((b) => b.items.length >= 2)
+        .sort((a, b) => b.items.length - a.items.length);
+      if (existingOverlaps.length > 0) {
+        existingOverlaps[0]!.items.push(...entry.items);
+      } else {
+        buckets.set(`type:${typeKey}`, {
+          label: pluralize(entry.itemType),
+          category: entry.category,
+          items: [...entry.items],
+        });
+      }
+    } else {
+      buckets.set(`type:${typeKey}`, {
+        label: pluralize(entry.itemType),
+        category: entry.category,
+        items: [...entry.items],
+      });
+    }
+  }
+
+  // 3. Fallback: same subCategory across >= 2 items (merging with uncolored type group if same name)
+  for (const item of subOnly) {
+    const subNorm = item.subCategory!.trim().toLowerCase();
+    const matchingTypeKey = `type:${item.category}:${subNorm}`;
+    if (buckets.has(matchingTypeKey)) {
+      buckets.get(matchingTypeKey)!.items.push(item);
+    } else {
+      const key = `sub:${item.category}:${subNorm}`;
+      const label = pluralize(item.subCategory!);
       const list = buckets.get(key) ?? { label, category: item.category, items: [] };
       list.items.push(item);
       buckets.set(key, list);
@@ -269,6 +374,84 @@ export function detectOverlaps(
   return groups.sort((a, b) => b.totalMinor - a.totalMinor);
 }
 
+export interface RecentPurchaseOverlap {
+  bagItemId: string;
+  purchasedItemId: string;
+  purchasedTitle: string;
+  label: string;
+  daysAgo: number;
+  boughtAt: number;
+  message: string;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Calmly flag items in the bag that closely resemble something the shopper already bought recently
+ * (same category & `itemType`, and compatible color family within `withinDays`).
+ */
+export function detectRecentPurchaseOverlaps(
+  bagItems: CartItemRecord[],
+  purchasedItems: CartItemRecord[],
+  withinDays = 45,
+  now = Date.now(),
+): RecentPurchaseOverlap[] {
+  const activeBag = bagItems.filter((i) => i.status === 'in_bag' && !i.deletedAt);
+  const recentPurchased = purchasedItems
+    .filter((i) => i.status === 'purchased' && !i.deletedAt)
+    .map((item) => {
+      const boughtAt = item.boughtAt ?? item.updatedAt;
+      return { item, boughtAt };
+    })
+    .filter(({ boughtAt }) => Number.isFinite(boughtAt) && boughtAt > 0 && boughtAt <= now + DAY_MS)
+    .map(({ item, boughtAt }) => ({
+      item,
+      boughtAt,
+      daysAgo: Math.max(0, Math.round((now - boughtAt) / DAY_MS)),
+    }))
+    .filter(({ daysAgo }) => daysAgo <= withinDays)
+    .sort((a, b) => a.daysAgo - b.daysAgo);
+
+  if (activeBag.length === 0 || recentPurchased.length === 0) return [];
+
+  const overlaps: RecentPurchaseOverlap[] = [];
+  for (const bagItem of activeBag) {
+    const bagType = bagItem.attributes.itemType?.trim().toLowerCase();
+    if (!bagType) continue;
+    const bagColor = normalizeColorFamily(bagItem.attributes.color);
+
+    const match = recentPurchased.find(({ item: bought }) => {
+      if (bought.id === bagItem.id) return false;
+      if (bought.category !== bagItem.category) return false;
+      const boughtType = bought.attributes.itemType?.trim().toLowerCase();
+      if (!boughtType || boughtType !== bagType) return false;
+      const boughtColor = normalizeColorFamily(bought.attributes.color);
+      if (bagColor && boughtColor && bagColor !== boughtColor) return false;
+      return true;
+    });
+
+    if (!match) continue;
+    const matchColor = normalizeColorFamily(match.item.attributes.color) ?? bagColor;
+    const label = matchColor ? `${titleCase(matchColor)} ${titleCase(bagType)}` : titleCase(bagType);
+    const message =
+      match.daysAgo === 0
+        ? `Bought similar ${label} today`
+        : `Bought similar ${label} ${match.daysAgo} ${match.daysAgo === 1 ? 'day' : 'days'} ago`;
+
+    overlaps.push({
+      bagItemId: bagItem.id,
+      purchasedItemId: match.item.id,
+      purchasedTitle: match.item.title,
+      label,
+      daysAgo: match.daysAgo,
+      boughtAt: match.boughtAt,
+      message,
+    });
+  }
+
+  return overlaps.sort((a, b) => a.daysAgo - b.daysAgo);
+}
+
 export function computeCostPerWear(priceMinor: number, wears: number): number {
   const safeWears = Number.isFinite(wears) ? Math.max(1, Math.round(wears)) : 1;
   return Math.round(priceMinor / safeWears);
@@ -286,18 +469,22 @@ export function computeBudgetTrimPlan(
   items: CartItemRecord[],
   budgetMinor: number | null,
   displayCurrency: CurrencyCode,
+  spentThisMonthMinor = 0,
   rates: Record<string, number> = DEFAULT_FX_RATES_PER_USD,
 ): { overByMinor: number; suggestions: TrimSuggestion[]; projectedTotalMinor: number } {
   const active = items.filter((i) => i.status === 'in_bag' && !i.deletedAt);
-  const currentTotal = active.reduce(
+  const bagTotal = active.reduce(
     (sum, i) => sum + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency, rates),
     0,
   );
-  if (!budgetMinor || budgetMinor <= 0 || currentTotal <= budgetMinor) {
-    return { overByMinor: 0, suggestions: [], projectedTotalMinor: currentTotal };
+  const safeSpent = Number.isFinite(spentThisMonthMinor) && spentThisMonthMinor > 0 ? Math.round(spentThisMonthMinor) : 0;
+  const combinedTotal = bagTotal + safeSpent;
+
+  if (!budgetMinor || budgetMinor <= 0 || active.length === 0 || combinedTotal <= budgetMinor) {
+    return { overByMinor: 0, suggestions: [], projectedTotalMinor: bagTotal };
   }
 
-  let remaining = currentTotal - budgetMinor;
+  let remaining = combinedTotal - budgetMinor;
   const suggestions: TrimSuggestion[] = [];
   const dropped = new Set<string>();
 
@@ -312,13 +499,13 @@ export function computeBudgetTrimPlan(
         itemId: item.id,
         title: item.title,
         savingsMinor: saved,
-        note: `Switch to ${best.merchant} (exact match)`,
+        note: t('Switch to {store} (exact match)', { store: best.merchant }),
       });
       remaining -= saved;
     }
   }
 
-  // 2. Suggest dropping higher-priced items inside duplicate overlaps
+  // 2. Suggest dropping higher-priced items inside duplicate overlaps (sorted by full line total)
   if (remaining > 0) {
     const overlaps = detectOverlaps(active, displayCurrency, rates);
     for (const group of overlaps) {
@@ -326,7 +513,11 @@ export function computeBudgetTrimPlan(
       const members = group.itemIds
         .map((id) => active.find((i) => i.id === id))
         .filter((x): x is CartItemRecord => Boolean(x))
-        .sort((a, b) => convertMinor(b.priceMinor, b.currency, displayCurrency, rates) - convertMinor(a.priceMinor, a.currency, displayCurrency, rates));
+        .sort(
+          (a, b) =>
+            convertMinor(getItemLineTotalMinor(b), b.currency, displayCurrency, rates) -
+            convertMinor(getItemLineTotalMinor(a), a.currency, displayCurrency, rates),
+        );
       for (const candidate of members.slice(0, members.length - 1)) {
         if (remaining <= 0 || dropped.has(candidate.id)) continue;
         // Avoid double-counting if this item already had a switch-store saving applied
@@ -344,7 +535,7 @@ export function computeBudgetTrimPlan(
           itemId: candidate.id,
           title: candidate.title,
           savingsMinor: val,
-          note: `Duplicate in "${group.label}"`,
+          note: t('Duplicate in {label}', { label: group.label }),
         });
         remaining -= val;
       }
@@ -355,7 +546,11 @@ export function computeBudgetTrimPlan(
   if (remaining > 0) {
     const byPrice = [...active]
       .filter((i) => !dropped.has(i.id))
-      .sort((a, b) => convertMinor(getItemLineTotalMinor(b), b.currency, displayCurrency, rates) - convertMinor(getItemLineTotalMinor(a), a.currency, displayCurrency, rates));
+      .sort(
+        (a, b) =>
+          convertMinor(getItemLineTotalMinor(b), b.currency, displayCurrency, rates) -
+          convertMinor(getItemLineTotalMinor(a), a.currency, displayCurrency, rates),
+      );
     for (const item of byPrice) {
       if (remaining <= 0) break;
       const prevSwitchIdx = suggestions.findIndex((s) => s.kind === 'switch-store' && s.itemId === item.id);
@@ -369,7 +564,7 @@ export function computeBudgetTrimPlan(
         itemId: item.id,
         title: item.title,
         savingsMinor: val,
-        note: 'Move to Saved for later',
+        note: t('Move to Saved for later'),
       });
       remaining -= val;
     }
@@ -377,9 +572,9 @@ export function computeBudgetTrimPlan(
 
   const totalSaved = suggestions.reduce((s, x) => s + x.savingsMinor, 0);
   return {
-    overByMinor: currentTotal - budgetMinor,
+    overByMinor: combinedTotal - budgetMinor,
     suggestions,
-    projectedTotalMinor: Math.max(0, currentTotal - totalSaved),
+    projectedTotalMinor: Math.max(0, bagTotal - totalSaved),
   };
 }
 
@@ -389,8 +584,11 @@ function titleCase(s: string): string {
 
 function pluralize(word: string): string {
   const clean = word.trim();
-  if (/(?:ch|sh|x|z)$/i.test(clean)) return titleCase(`${clean}es`);
+  if (!clean) return '';
+  if (/scarf$/i.test(clean)) return titleCase(`${clean.slice(0, -1)}ves`);
+  if (/(?:ss|ch|sh|x|z)$/i.test(clean)) return titleCase(`${clean}es`);
   if (/s$/i.test(clean)) return titleCase(clean);
-  if (/y$/i.test(clean)) return titleCase(`${clean.slice(0, -1)}ies`);
+  if (/[^aeiou]y$/i.test(clean)) return titleCase(`${clean.slice(0, -1)}ies`);
   return titleCase(`${clean}s`);
 }
+

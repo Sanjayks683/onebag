@@ -1,6 +1,11 @@
-import type { AlternateOffer, CartItemRecord, MatchStatus, OneBagSettings } from '../schema.ts';
+import type { AlternateOffer, CartItemRecord, MatchStatus, OneBagSettings, UnitSize } from '../schema.ts';
 import { safeHttpUrl } from '../schema.ts';
-import { buildItemFingerprint, buildProductGroupKey } from '../insights/index.ts';
+import {
+  buildItemFingerprint,
+  buildProductGroupKey,
+  convertMinor,
+  DEFAULT_FX_RATES_PER_USD,
+} from '../insights/index.ts';
 import { computeUnitPriceMinor, formatUnitSize, parseUnitSize, sizesMatch, totalUnits } from '../extractors/unitSize.ts';
 
 export interface SmartCompareLink {
@@ -10,6 +15,9 @@ export interface SmartCompareLink {
 }
 
 const SEO_NOISE_RE = /\b(men'?s|women'?s|unisex|trendy|stylish|casual|latest|best|original|authentic|new\s+arrival|free\s+shipping)\b/gi;
+
+const ML_PER_FL_OZ = 29.5735;
+const G_PER_OZ = 28.3495;
 
 /** Real EAN/UPC barcode: right length AND a valid check digit. A part number that happens to be all digits is not one. */
 export function normalizeGtin(raw: string | null | undefined): string | null {
@@ -35,7 +43,7 @@ const GENERIC_WORDS = new Set(['the', 'and', 'for', 'with', 'of', 'in', 'by', 'a
  * abbreviate ("Minimalist Niacinamide 30 ml"), with brand and size left out because those match anyway.
  */
 function titleOverlap(item: CartItemRecord, offerTitle: string): number {
-  const brand = new Set(wordsOf(item.brand ?? '').trim().split(' '));
+  const brand = new Set(wordsOf(item.brand ?? '').trim().split(' ').filter(Boolean));
   const keywords = (title: string) =>
     new Set(
       wordsOf(title)
@@ -46,14 +54,12 @@ function titleOverlap(item: CartItemRecord, offerTitle: string): number {
     );
   const a = keywords(item.title);
   const b = keywords(offerTitle);
-  if (a.size === 0 || b.size === 0) return 1;
+  if (a.size === 0 || b.size === 0) return 0;
   return Array.from(a).filter((w) => b.has(w)).length / Math.min(a.size, b.size);
 }
 
-/** Build exact GTIN-first or cleaned title search query for cross-store comparison. */
-export function buildSearchQuery(item: CartItemRecord): string {
-  const gtin = normalizeGtin(item.gtin);
-  if (gtin) return gtin;
+/** Clean product title query with SEO noise stripped and non-duplicated brand/size. */
+function buildTitleSearchQuery(item: CartItemRecord): string {
   const cleanTitle = item.title
     .replace(SEO_NOISE_RE, ' ')
     .replace(/[|•·–—]+/g, ' ')
@@ -68,18 +74,51 @@ export function buildSearchQuery(item: CartItemRecord): string {
   return `${brandPrefix}${cleanTitle}${sizeSuffix}`.trim().slice(0, 90);
 }
 
+/** Build exact GTIN-first or cleaned title search query for cross-store comparison. */
+export function buildSearchQuery(item: CartItemRecord): string {
+  const gtin = normalizeGtin(item.gtin);
+  if (gtin) return gtin;
+  return buildTitleSearchQuery(item);
+}
+
+/**
+ * Normalize two UnitSizes onto a shared base unit (ml, g, oz, or count) so unit-cost and
+ * pack-size comparisons never pit raw ounces against millilitres/grams.
+ */
+function comparableBaseUnits(
+  itemSize: UnitSize | null | undefined,
+  offerSize: UnitSize | null | undefined,
+): { itemBase: number; offerBase: number } | null {
+  if (!itemSize || !offerSize) return null;
+  const itemRaw = totalUnits(itemSize);
+  const offerRaw = totalUnits(offerSize);
+  if (!itemRaw || !offerRaw || itemRaw <= 0 || offerRaw <= 0) return null;
+  if (itemSize.unit === offerSize.unit) {
+    return { itemBase: itemRaw, offerBase: offerRaw };
+  }
+  if (itemSize.unit === 'oz' && offerSize.unit === 'ml') {
+    return { itemBase: itemRaw * ML_PER_FL_OZ, offerBase: offerRaw };
+  }
+  if (itemSize.unit === 'ml' && offerSize.unit === 'oz') {
+    return { itemBase: itemRaw, offerBase: offerRaw * ML_PER_FL_OZ };
+  }
+  if (itemSize.unit === 'oz' && offerSize.unit === 'g') {
+    return { itemBase: itemRaw * G_PER_OZ, offerBase: offerRaw };
+  }
+  if (itemSize.unit === 'g' && offerSize.unit === 'oz') {
+    return { itemBase: itemRaw, offerBase: offerRaw * G_PER_OZ };
+  }
+  return null;
+}
+
 /** Zero-key regional compare links that work instantly for 100% of users ($0, zero anti-bot risk). */
 export function buildSmartCompareLinks(
   item: CartItemRecord,
   region: OneBagSettings['region'] = 'in',
 ): SmartCompareLink[] {
-  const q = encodeQuery(
-    normalizeGtin(item.gtin) ??
-      `${item.brand ? `${item.brand} ` : ''}${item.title}${item.unitSize ? ` ${formatUnitSize(item.unitSize)}` : ''}`.trim(),
-  );
+  const q = encodeQuery(buildSearchQuery(item));
   // Google has no "eu" storefront; Ireland is its English-language euro one
   const gl = region === 'eu' ? 'ie' : region;
-  const amazon = region === 'gb' ? { label: 'Amazon.co.uk', host: 'www.amazon.co.uk' } : region === 'eu' ? { label: 'Amazon.de', host: 'www.amazon.de' } : { label: 'Amazon', host: 'www.amazon.com' };
   const links: SmartCompareLink[] = [
     {
       label: 'Google Shopping',
@@ -97,7 +136,8 @@ export function buildSmartCompareLinks(
         { label: 'Amazon.in', url: `https://www.amazon.in/s?k=${q}`, kind: 'store' },
       );
     } else {
-      const slug = decodeURIComponent(q)
+      // Never put raw GTIN barcodes into Myntra's path-slug search URL
+      const slug = buildTitleSearchQuery(item)
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '');
@@ -107,18 +147,48 @@ export function buildSmartCompareLinks(
         { label: 'Amazon.in', url: `https://www.amazon.in/s?k=${q}`, kind: 'store' },
       );
     }
+  } else if (region === 'gb') {
+    if (isBeauty) {
+      links.push(
+        { label: 'Boots', url: `https://www.boots.com/sitesearch?searchTerm=${q}`, kind: 'store' },
+        { label: 'Selfridges', url: `https://www.selfridges.com/GB/en/cat/?freeText=${q}`, kind: 'store' },
+        { label: 'John Lewis', url: `https://www.johnlewis.com/search?search-term=${q}`, kind: 'store' },
+        { label: 'Amazon.co.uk', url: `https://www.amazon.co.uk/s?k=${q}`, kind: 'store' },
+      );
+    } else {
+      links.push(
+        { label: 'ASOS', url: `https://www.asos.com/search/?q=${q}`, kind: 'store' },
+        { label: 'John Lewis', url: `https://www.johnlewis.com/search?search-term=${q}`, kind: 'store' },
+        { label: 'Selfridges', url: `https://www.selfridges.com/GB/en/cat/?freeText=${q}`, kind: 'store' },
+        { label: 'Amazon.co.uk', url: `https://www.amazon.co.uk/s?k=${q}`, kind: 'store' },
+      );
+    }
+  } else if (region === 'eu') {
+    if (isBeauty) {
+      links.push(
+        { label: 'Douglas', url: `https://www.douglas.de/de/search?q=${q}`, kind: 'store' },
+        { label: 'Sephora EU', url: `https://www.sephora.fr/recherche?q=${q}`, kind: 'store' },
+        { label: 'Amazon.de', url: `https://www.amazon.de/s?k=${q}`, kind: 'store' },
+      );
+    } else {
+      links.push(
+        { label: 'Zalando', url: `https://www.zalando.de/katalog/?q=${q}`, kind: 'store' },
+        { label: 'ASOS', url: `https://www.asos.com/search/?q=${q}`, kind: 'store' },
+        { label: 'Amazon.de', url: `https://www.amazon.de/s?k=${q}`, kind: 'store' },
+      );
+    }
   } else {
     if (isBeauty) {
       links.push(
         { label: 'Sephora', url: `https://www.sephora.com/search?keyword=${q}`, kind: 'store' },
         { label: 'Ulta', url: `https://www.ulta.com/search?search=${q}`, kind: 'store' },
-        { label: amazon.label, url: `https://${amazon.host}/s?k=${q}`, kind: 'store' },
+        { label: 'Amazon', url: `https://www.amazon.com/s?k=${q}`, kind: 'store' },
       );
     } else {
       links.push(
         { label: 'ASOS', url: `https://www.asos.com/search/?q=${q}`, kind: 'store' },
         { label: 'Nordstrom', url: `https://www.nordstrom.com/sr?keyword=${q}`, kind: 'store' },
-        { label: amazon.label, url: `https://${amazon.host}/s?k=${q}`, kind: 'store' },
+        { label: 'Amazon', url: `https://www.amazon.com/s?k=${q}`, kind: 'store' },
       );
     }
   }
@@ -138,52 +208,79 @@ export function verifyOfferMatch(
     priceMinor: number;
     currency: string;
     source: AlternateOffer['source'];
+    brand?: string | null;
+    unitSize?: UnitSize | null;
     fetchedAt?: number;
   },
 ): AlternateOffer {
   const fetchedAt = raw.fetchedAt ?? Date.now();
-  const offerSize = parseUnitSize(raw.title);
-  const unitPriceMinor = computeUnitPriceMinor(raw.priceMinor, offerSize);
-  const sameCurrency = raw.currency.toUpperCase() === item.currency.toUpperCase();
+  const safeUrl = safeHttpUrl(raw.url) ?? '';
+  const safePriceMinor = Number.isFinite(raw.priceMinor) && raw.priceMinor > 0 ? Math.round(raw.priceMinor) : 0;
+  const offerSize = raw.unitSize ?? parseUnitSize(raw.title);
+  const unitPriceMinor = computeUnitPriceMinor(safePriceMinor, offerSize);
+  const offerCurrency = raw.currency.toUpperCase();
+  const itemCurrency = item.currency.toUpperCase();
+  const sameCurrency = offerCurrency === itemCurrency;
+  const comparableCurrency =
+    sameCurrency || (offerCurrency in DEFAULT_FX_RATES_PER_USD && itemCurrency in DEFAULT_FX_RATES_PER_USD);
+
+  const offerInItemCurrency = sameCurrency
+    ? safePriceMinor
+    : comparableCurrency
+      ? convertMinor(safePriceMinor, offerCurrency, itemCurrency)
+      : safePriceMinor;
 
   // Whole words, so brand "COS" isn't found inside "cosmetics"
   const itemBrand = wordsOf(item.brand ?? '');
-  const brandOk = !itemBrand.trim() || wordsOf(raw.title).includes(itemBrand) || wordsOf(raw.merchant).includes(itemBrand);
+  const offerBrand = wordsOf(raw.brand ?? '');
+  const brandOk = !itemBrand.trim()
+    ? true
+    : offerBrand.trim()
+      ? offerBrand.includes(itemBrand) || itemBrand.includes(offerBrand)
+      : wordsOf(raw.title).includes(itemBrand) || wordsOf(raw.merchant).includes(itemBrand);
   const sameProduct = titleOverlap(item, raw.title) >= 0.5;
 
   // Reject obvious accessories/refills/minis when comparing main bottle/garment
   const isMiniMismatch =
     Boolean(item.unitSize && offerSize && !sizesMatch(item.unitSize, offerSize));
 
-  const ratio = sameCurrency && item.priceMinor > 0 ? raw.priceMinor / item.priceMinor : 1;
+  const ratio = comparableCurrency && item.priceMinor > 0 ? offerInItemCurrency / item.priceMinor : 1;
   let matchStatus: MatchStatus = 'exact_match';
   let savingsMinor: number | null = null;
 
-  if (raw.priceMinor <= 0) {
+  if (!safeUrl || safePriceMinor <= 0) {
     matchStatus = 'unverified';
   } else if (!brandOk || !sameProduct) {
     matchStatus = 'possible_dupe';
   } else if (isMiniMismatch) {
-    const itemUnitPrice = computeUnitPriceMinor(item.priceMinor, item.unitSize);
-    const offerTot = totalUnits(offerSize) ?? 0;
-    const itemTot = totalUnits(item.unitSize) ?? 0;
-    if (sameCurrency && itemUnitPrice && unitPriceMinor && unitPriceMinor < itemUnitPrice * 0.92 && offerTot >= itemTot) {
-      matchStatus = 'better_pack';
+    const base = comparableBaseUnits(item.unitSize, offerSize);
+    if (comparableCurrency && base && item.priceMinor > 0) {
+      const itemPerBase = item.priceMinor / base.itemBase;
+      const offerPerBase = offerInItemCurrency / base.offerBase;
+      if (offerPerBase < itemPerBase * 0.92 && base.offerBase >= base.itemBase) {
+        matchStatus = 'better_pack';
+      } else {
+        matchStatus = 'different_size';
+      }
     } else {
       matchStatus = 'different_size';
     }
-  } else if (sameCurrency && ratio < 0.35) {
+  } else if (comparableCurrency && item.priceMinor > 0 && ratio < 0.35) {
     matchStatus = 'possible_counterfeit';
-  } else if (sameCurrency && raw.priceMinor < item.priceMinor) {
-    savingsMinor = item.priceMinor - raw.priceMinor;
+  } else if (comparableCurrency && item.priceMinor > 0 && offerInItemCurrency < item.priceMinor) {
+    const itemInOfferCurrency = sameCurrency
+      ? item.priceMinor
+      : convertMinor(item.priceMinor, itemCurrency, offerCurrency);
+    const diff = itemInOfferCurrency - safePriceMinor;
+    if (diff > 0) savingsMinor = diff;
   }
 
   return {
     merchant: raw.merchant,
     title: raw.title,
-    url: raw.url,
-    priceMinor: raw.priceMinor,
-    currency: raw.currency.toUpperCase(),
+    url: safeUrl,
+    priceMinor: safePriceMinor,
+    currency: offerCurrency,
     matchStatus,
     unitSize: offerSize,
     unitPriceMinor,
@@ -197,7 +294,11 @@ export function verifyOfferMatch(
 export function getBestVerifiedSaving(item: CartItemRecord): AlternateOffer | null {
   const valid = item.alternateOffers
     .filter((o) => o.matchStatus === 'exact_match' && o.savingsMinor !== null && o.savingsMinor > 0)
-    .sort((a, b) => (b.savingsMinor ?? 0) - (a.savingsMinor ?? 0));
+    .sort(
+      (a, b) =>
+        convertMinor(b.savingsMinor ?? 0, b.currency, item.currency) -
+        convertMinor(a.savingsMinor ?? 0, a.currency, item.currency),
+    );
   return valid[0] ?? null;
 }
 
@@ -245,10 +346,3 @@ export function buildOfferSwitchPatch(
   };
 }
 
-function safeHost(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '').toLowerCase();
-  } catch {
-    return '';
-  }
-}

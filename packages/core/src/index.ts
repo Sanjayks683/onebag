@@ -13,11 +13,16 @@ export * from './extractors/cartJson.ts';
 export * from './extractors/cartRows.ts';
 export * from './beauty/skincare.ts';
 export * from './priceMatch/index.ts';
+export * from './priceMatch/localMatch.ts';
 export * from './insights/index.ts';
+export * from './insights/priceHistory.ts';
+export * from './insights/shareImport.ts';
 export * from './sampleData.ts';
 export * from './backup.ts';
 export * from './insights/priceChange.ts';
 export * from './insights/returns.ts';
 export * from './i18n.ts';
+export { HINDI } from './i18n/hi.ts';
 export * from './insights/report.ts';
 export * from './extractors/priceSpots.ts';
+

@@ -20,14 +20,42 @@ export const REPORT_PROBLEMS = {
 } as const;
 export type ReportProblem = keyof typeof REPORT_PROBLEMS;
 
+const UUID_SEG_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FILE_EXT_RE = /\.(?:html?|php|aspx?|jsp)$/i;
+
+function isTokenizedPathSegment(seg: string): boolean {
+  if (!seg) return false;
+  if (/^c1-[A-Za-z0-9._~-]+$/i.test(seg)) return true;
+  if (UUID_SEG_RE.test(seg)) return true;
+  if (seg.length < 16 || FILE_EXT_RE.test(seg)) return false;
+  // Continuous hex, alphanumeric, base64, or dotted JWT-like token without word hyphens
+  if (/^[A-Za-z0-9_+/=.]{16,}$/.test(seg)) return true;
+  // Base64url-style token containing hyphens alongside digits/underscores/padding (exclude normal lowercase word slugs)
+  if (
+    /^[A-Za-z0-9._~+/=-]{16,}$/.test(seg) &&
+    /[0-9_+/=]/.test(seg) &&
+    !/(?:^|-)[a-z]{3,}-[a-z]{3,}(?:-|$)/.test(seg)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function redactTokenizedPath(pathname: string): string {
+  return pathname
+    .split('/')
+    .map((seg) => (isTokenizedPathSegment(seg) ? '<token>' : seg))
+    .join('/');
+}
+
 /**
- * The address without anything personal: no search part, and nothing at all from pages that could carry an order,
- * an account or a sign-in.
+ * The address without anything personal: no search part, tokenized cart/session segments redacted,
+ * and nothing at all from pages that could carry an order, an account or a sign-in.
  */
 export function reportAddress(rawUrl: string, kind: PageCheck['kind'] | null): string {
   try {
     const u = new URL(rawUrl);
-    return kind === 'bag' || kind === 'product' ? `${u.origin}${u.pathname}` : u.origin;
+    return kind === 'bag' || kind === 'product' ? `${u.origin}${redactTokenizedPath(u.pathname)}` : u.origin;
   } catch {
     return 'unknown';
   }
@@ -57,8 +85,37 @@ export function buildStoreReport(input: { url: string; problem: ReportProblem; c
 
 /** "Chrome 159 on Windows": enough to try the same, without the full browser signature. */
 export function describeBrowser(userAgent: string): string {
-  const [, brand = '', version = ''] = /(Edg|EdgA|Firefox)\/(\d+)/.exec(userAgent) ?? /(Chrome)\/(\d+)/.exec(userAgent) ?? [];
-  const name = brand.startsWith('Edg') ? 'Edge' : brand || 'Unknown browser';
-  const system = [['Android', /Android/], ['Windows', /Windows/], ['ChromeOS', /CrOS/], ['Mac', /Mac OS/], ['Linux', /Linux/]].find(([, re]) => (re as RegExp).test(userAgent))?.[0] ?? 'another system';
-  return `${name} ${version} on ${system as string}`.replace(/\s+/g, ' ');
+  const browserMatch =
+    /(Edg|EdgA|EdgiOS)\/(\d+)/.exec(userAgent) ??
+    /(Firefox|FxiOS)\/(\d+)/.exec(userAgent) ??
+    /(Chrome|CriOS)\/(\d+)/.exec(userAgent);
+
+  let name = 'Unknown browser';
+  let version = '';
+  if (browserMatch) {
+    const rawBrand = browserMatch[1] ?? '';
+    version = browserMatch[2] ?? '';
+    if (rawBrand.startsWith('Edg')) name = 'Edge';
+    else if (rawBrand === 'Firefox' || rawBrand === 'FxiOS') name = 'Firefox';
+    else if (rawBrand === 'Chrome' || rawBrand === 'CriOS') name = 'Chrome';
+  } else if (/Safari\//.test(userAgent)) {
+    name = 'Safari';
+    version = /Version\/(\d+)/.exec(userAgent)?.[1] ?? /Safari\/(\d+)/.exec(userAgent)?.[1] ?? '';
+  }
+
+  const system =
+    (
+      [
+        ['iPadOS', /iPad/],
+        ['iOS', /iPhone|iPod/],
+        ['Android', /Android/],
+        ['Windows', /Windows/],
+        ['ChromeOS', /CrOS/],
+        ['Mac', /Mac OS/],
+        ['Linux', /Linux/],
+      ] as Array<[string, RegExp]>
+    ).find(([, re]) => re.test(userAgent))?.[0] ?? 'another system';
+
+  return `${name} ${version} on ${system}`.replace(/\s+/g, ' ');
 }
+
