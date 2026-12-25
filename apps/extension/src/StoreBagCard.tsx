@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { t } from '@onebag/core';
+import { safeHttpUrl, t } from '@onebag/core';
 import type { ExtractedProductCandidate, PlatformKind } from '@onebag/core';
 import { countMissingFromBag, type SyncChangeResult } from './db.ts';
-import { closePopup } from './sharing.ts';
+import { closePopup, hasHostAccess, isFirefox, requestHostAccess } from './sharing.ts';
 
 interface BagStatus {
   origin: string;
@@ -14,6 +14,8 @@ interface BagStatus {
   logoUrls: string[];
   platform: PlatformKind;
   cartUrl: string | null;
+  returnDays?: number | null;
+  store?: { returnDays?: number | null };
 }
 
 type View =
@@ -41,8 +43,21 @@ export async function readActiveBag(): Promise<{ tabId: number; url: string; loa
 /** Puts a store's whole bag into OneBag, including things taken out of OneBag before: the shopper asked for all of it. */
 export async function bringBagOver(status: BagStatus): Promise<SyncChangeResult | null> {
   const { origin, items, storeName, logoUrls, platform, cartUrl } = status;
+  const returnDays = status.store?.returnDays ?? status.returnDays ?? null;
   const res = (await chrome.runtime.sendMessage({
-    type: 'ONEBAG_SYNC_CART_SNAPSHOT', origin, items, partial: true, read: true, allowRemovals: false, addMissing: true, evenDismissed: true, storeName, logoUrls, platform, cartUrl,
+    type: 'ONEBAG_SYNC_CART_SNAPSHOT',
+    origin,
+    items,
+    partial: true,
+    read: true,
+    allowRemovals: false,
+    addMissing: true,
+    evenDismissed: true,
+    storeName,
+    logoUrls,
+    platform,
+    cartUrl,
+    returnDays,
   })) as (SyncChangeResult & { ok?: boolean }) | undefined;
   return res?.ok ? res : null;
 }
@@ -60,14 +75,30 @@ export const StoreBagCard: React.FC<StoreBagCardProps> = ({ unitsOf, bagVersion,
   const [view, setView] = useState<View | null>(null);
   const [busy, setBusy] = useState(false);
   const [hidden, setHidden] = useState<string | null>(null);
+  const [hostAccess, setHostAccess] = useState(true);
+  const [hostNoticeHidden, setHostNoticeHidden] = useState(false);
   const silent = useRef(0);
+  const activeTabIdRef = useRef<number | null>(null);
   const units = useRef(unitsOf);
   units.current = unitsOf;
 
   const check = useCallback(async () => {
     if (document.visibilityState === 'hidden') return;
+    if (isFirefox()) {
+      const allowed = await hasHostAccess();
+      setHostAccess(allowed);
+      if (!allowed) {
+        setView(null);
+        return;
+      }
+    }
     const tab = await readActiveBag().catch(() => null);
-    if (!tab || tab.loading) return setView(null);
+    if (!tab) {
+      setView(null);
+      return;
+    }
+    activeTabIdRef.current = tab.tabId;
+    if (tab.loading) return setView(null);
     if (!tab.status) {
       // The page may just be starting: only a page that stays silent was open before OneBag
       silent.current += 1;
@@ -81,7 +112,12 @@ export const StoreBagCard: React.FC<StoreBagCardProps> = ({ unitsOf, bagVersion,
       const missing = status.items.length > 0 ? await countMissingFromBag(status.origin, status.items, true) : 0;
       return setView(missing > 0 ? { kind: 'missing', tabId, status: { ...status, items: status.items }, units: missing } : null);
     }
-    setView(!status.onCartPage && status.cartUrl && (status.counter ?? 0) > units.current(status.origin) ? { kind: 'closed', tabId, status } : null);
+    const safeCartUrl = safeHttpUrl(status.cartUrl);
+    setView(
+      !status.onCartPage && safeCartUrl && (status.counter ?? 0) > units.current(status.origin)
+        ? { kind: 'closed', tabId, status: { ...status, cartUrl: safeCartUrl } }
+        : null,
+    );
   }, []);
 
   useEffect(() => {
@@ -90,19 +126,86 @@ export const StoreBagCard: React.FC<StoreBagCardProps> = ({ unitsOf, bagVersion,
 
   useEffect(() => {
     if (typeof chrome === 'undefined' || !chrome.tabs?.onActivated) return;
-    const soon = () => {
+    void chrome.tabs
+      .query({ active: true, currentWindow: true })
+      .then(([active]) => {
+        activeTabIdRef.current = active?.id ?? null;
+      })
+      .catch(() => {});
+
+    const onActivated = (info: { tabId: number }) => {
+      activeTabIdRef.current = info.tabId;
       silent.current = 0;
       void check();
     };
-    chrome.tabs.onActivated.addListener(soon);
-    chrome.tabs.onUpdated.addListener(soon);
+    const onUpdated = (tabId: number, changeInfo: { status?: string; url?: string }) => {
+      if (activeTabIdRef.current === null || tabId !== activeTabIdRef.current) return;
+      if (changeInfo.status !== 'complete' && !changeInfo.url) return;
+      silent.current = 0;
+      void check();
+    };
+    const onPermissionsChanged = () => {
+      if (!isFirefox()) return;
+      void hasHostAccess().then((allowed) => {
+        setHostAccess(allowed);
+        if (allowed) {
+          silent.current = 0;
+          void check();
+        }
+      });
+    };
+
+    chrome.tabs.onActivated.addListener(onActivated);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.permissions?.onAdded?.addListener(onPermissionsChanged);
+    chrome.permissions?.onRemoved?.addListener(onPermissionsChanged);
     const timer = window.setInterval(() => void check(), RECHECK_MS);
     return () => {
-      chrome.tabs.onActivated.removeListener(soon);
-      chrome.tabs.onUpdated.removeListener(soon);
+      chrome.tabs.onActivated.removeListener(onActivated);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.permissions?.onAdded?.removeListener(onPermissionsChanged);
+      chrome.permissions?.onRemoved?.removeListener(onPermissionsChanged);
       window.clearInterval(timer);
     };
   }, [check]);
+
+  if (isFirefox() && !hostAccess && !hostNoticeHidden) {
+    return (
+      <section className="ob-store-offer" aria-label={t('Allow OneBag on store sites')}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 600 }}>{t('Allow OneBag on store sites')}</div>
+          <div style={{ fontSize: 12.5, color: 'var(--ob-muted)', marginTop: 2, lineHeight: 1.4 }}>
+            {t('Firefox needs permission to read store pages so OneBag can pick up your bags automatically.')}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
+            <button
+              type="button"
+              className="ob-btn ob-btn-primary"
+              style={{ padding: '8px 14px', fontSize: 12.5 }}
+              disabled={busy}
+              onClick={() => {
+                setBusy(true);
+                void requestHostAccess()
+                  .then((granted) => {
+                    setHostAccess(granted);
+                    if (granted) {
+                      silent.current = 0;
+                      void check();
+                    }
+                  })
+                  .finally(() => setBusy(false));
+              }}
+            >
+              {busy ? t('One moment…') : t('Allow OneBag on store sites')}
+            </button>
+            <button type="button" className="ob-text-btn" onClick={() => setHostNoticeHidden(true)}>
+              {t('Not now')}
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   if (!view) return null;
   const key = view.kind === 'reload' ? `reload-${view.tabId}` : `${view.kind}-${view.status.origin}-${view.kind === 'missing' ? view.units : view.status.counter}`;
@@ -118,9 +221,15 @@ export const StoreBagCard: React.FC<StoreBagCardProps> = ({ unitsOf, bagVersion,
   const act = async () => {
     setBusy(true);
     try {
-      if (view.kind === 'missing') onBrought(await bringBagOver(view.status).catch(() => null), view.status.storeName);
-      else if (view.kind === 'closed') await chrome.tabs.update(view.tabId, { url: view.status.cartUrl! });
-      else await chrome.tabs.reload(view.tabId);
+      if (view.kind === 'missing') {
+        onBrought(await bringBagOver(view.status).catch(() => null), view.status.storeName);
+      } else if (view.kind === 'closed') {
+        const safeCartUrl = safeHttpUrl(view.status.cartUrl);
+        if (!safeCartUrl) return;
+        await chrome.tabs.update(view.tabId, { url: safeCartUrl });
+      } else {
+        await chrome.tabs.reload(view.tabId);
+      }
       if (view.kind !== 'missing') closePopup();
       setView(null);
     } finally {

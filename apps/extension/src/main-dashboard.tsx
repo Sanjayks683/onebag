@@ -10,6 +10,14 @@ import '@onebag/tokens/tokens.css';
 import '@onebag/ui/ui.css';
 import { OneBagApp } from './OneBagApp.tsx';
 
+try {
+  const savedTheme = localStorage.getItem('onebag-theme');
+  document.documentElement.dataset.theme =
+    savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'auto' ? savedTheme : 'auto';
+} catch {
+  document.documentElement.dataset.theme = 'auto';
+}
+
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <OneBagApp mode="dashboard" />

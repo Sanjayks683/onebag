@@ -10,48 +10,67 @@ import {
   convertMinor,
   detectActives,
   detectOverlaps,
+  detectRecentPurchaseOverlaps,
   domainToDisplayName,
   fetchOpenBeautyFactsInci,
+  findCrossStoreMatches,
   formatMoney,
   getBestVerifiedSaving,
   getDepartmentForCategory,
   getItemLineTotalMinor,
+  getPriceChangeMinor,
   isPlaceholderOrigin,
   pickMonogramColor,
   safeHttpUrl,
+  setLanguage,
+  t,
   type AlternateOffer,
   type CartItemRecord,
   type CategoryId,
   type DepartmentId,
-  setLanguage,
+  type ExtractedProductCandidate,
   type OneBagSettings,
+  type OverlapGroup,
+  type ParsedShareItem,
+  type RoutineConflict,
   type StoreRecord,
-  t,
 } from '@onebag/core';
 import {
   BrandMark,
   BudgetMeter,
   CartItemRow,
   CategoryBar,
+  CheckoutModal,
+  CompareModal,
   EmptyState,
   HistoryView,
+  IconChecklist,
   IconClose,
+  IconCompare,
   IconExpand,
+  IconKeyboard,
   IconPlus,
   IconSearch,
   IconSettings,
+  IconShare,
   InsightsView,
   ItemInsightsDrawer,
   ManualAddModal,
+  SegmentedControl,
   SettingsView,
+  ShortcutHelpModal,
   SlideList,
   StoreGroupCard,
   StoreLogoTile,
   UndoToast,
   Welcome,
+  type BackupExportOptions,
+  type BackupImportResult,
+  type CheckoutStoreGroup,
   type ManualItemInput,
 } from '@onebag/ui';
 import {
+  bulkAddItems,
   clearSampleBag,
   consolidateExistingBagVariants,
   db,
@@ -60,11 +79,14 @@ import {
   getSettings,
   importBackupJson,
   loadSampleBag,
+  markStorePurchased,
+  moveAllSavedToBag,
   notifySync,
   restoreItemRecords,
   saveSettings,
   setItemsStatus,
   setReturnBy,
+  setTargetPrice,
   softDeleteItems,
   undoCapturedItem,
   updateExtensionBadge,
@@ -76,11 +98,21 @@ import {
 } from './db.ts';
 import { PriceWatchOffer, ReturnsDue } from './CareCards.tsx';
 import { askToShare, closePopup, isPopup } from './sharing.ts';
-import { ReportStore } from './ReportStore.tsx';
+import { ReportDialog, ReportStore } from './ReportStore.tsx';
 import { StoreBagCard, bringBagOver, readActiveBag } from './StoreBagCard.tsx';
 
 type DashTab = 'bag' | 'saved' | 'history' | 'insights' | 'settings';
+type SideTab = 'bag' | 'saved' | 'insights';
 
+const HASH_TO_TAB: Record<string, DashTab> = {
+  '#bag': 'bag',
+  '#saved': 'saved',
+  '#history': 'history',
+  '#insights': 'insights',
+  '#settings': 'settings',
+};
+
+const DASH_TABS: DashTab[] = ['bag', 'saved', 'history', 'insights', 'settings'];
 const REMOVED_VISIBLE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const shorten = (text: string, max = 30): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -97,27 +129,42 @@ interface OneBagAppProps {
   mode: 'sidepanel' | 'dashboard';
 }
 
-const ALL_HERO_THEME = {
-  '--hero-accent': '#b4742c',
-  '--hero-deep': '#1f1b16',
-  '--hero-border': '#e3d5bf',
-  '--hero-bg': 'linear-gradient(135deg, #fbf0e3 0%, #eef5f1 56%, #fffdf9 100%)',
-} as React.CSSProperties;
+function sendRuntimeMessage<T = unknown>(msg: Record<string, unknown>): Promise<T | undefined> {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(msg, (res) => {
+        if (chrome.runtime.lastError) resolve(undefined);
+        else resolve(res as T);
+      });
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
 
-function getHeroTheme(dept: DepartmentId | 'all'): React.CSSProperties {
-  if (dept === 'all') return ALL_HERO_THEME;
-  const meta = DEPARTMENT_META[dept];
-  const gradMap: Record<DepartmentId, string> = {
-    wardrobe: 'linear-gradient(135deg, #fcede5 0%, #f8e3d6 52%, #fffaf6 100%)',
-    beauty: 'linear-gradient(135deg, #e5f6ee 0%, #edf6ee 52%, #fffdf8 100%)',
-    accessories: 'linear-gradient(135deg, #fdf2dc 0%, #f8e9ca 52%, #fffdf7 100%)',
-  };
-  return {
-    '--hero-accent': meta.accent,
-    '--hero-deep': meta.accentDeep,
-    '--hero-border': meta.border,
-    '--hero-bg': gradMap[dept],
-  } as React.CSSProperties;
+function offerOriginKey(offer: AlternateOffer): string {
+  try {
+    return new URL(offer.url).origin.toLowerCase();
+  } catch {
+    return offer.merchant.trim().toLowerCase();
+  }
+}
+
+function translateConflict(conflict: RoutineConflict, field: 'title' | 'detail' = 'title'): string {
+  const key = field === 'title' ? conflict.titleKey : conflict.detailKey;
+  if (key) {
+    const params = conflict.conflictParams
+      ? {
+          ...conflict.conflictParams,
+          ...(typeof conflict.conflictParams.active === 'string'
+            ? { active: t(conflict.conflictParams.active) }
+            : {}),
+        }
+      : undefined;
+    return t(key, params);
+  }
+  return t(conflict[field]);
 }
 
 /** Quiet placeholder while the bag is being read, instead of flashing the "your bag is empty" screen. */
@@ -147,7 +194,15 @@ function useStableItems(items: CartItemRecord[] | undefined): CartItemRecord[] |
         old.status === item.status &&
         old.deletedAt === item.deletedAt &&
         old.imageUrl === item.imageUrl &&
-        old.estimatedWears === item.estimatedWears;
+        old.estimatedWears === item.estimatedWears &&
+        old.returnBy === item.returnBy &&
+        old.returnReminded === item.returnReminded &&
+        old.targetPriceMinor === item.targetPriceMinor &&
+        old.availability === item.availability &&
+        old.priceCheckedAt === item.priceCheckedAt &&
+        (old.priceHistory?.length ?? 0) === (item.priceHistory?.length ?? 0) &&
+        old.alternateOffers.length === item.alternateOffers.length &&
+        old.offersCheckedAt === item.offersCheckedAt;
       next.set(item.id, same ? old : item);
     }
     previous.current = next;
@@ -179,23 +234,56 @@ function groupItemsByStore(items: CartItemRecord[]): Array<[string, CartItemReco
 }
 
 export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
-  const [tab, setTab] = useState<DashTab>(() => ({ '#history': 'history', '#settings': 'settings' } as Record<string, DashTab>)[window.location.hash] ?? 'bag');
+  const [tab, setTab] = useState<DashTab>(() => HASH_TO_TAB[window.location.hash] ?? 'bag');
   const [deptFilter, setDeptFilter] = useState<DepartmentId | 'all'>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryId | 'all'>('all');
   const [sortMode, setSortMode] = useState<SortMode>('store');
   const [search, setSearch] = useState('');
+  const [savedSearch, setSavedSearch] = useState('');
+  const [savedDroppedOnly, setSavedDroppedOnly] = useState(false);
   const [inspectItemId, setInspectItemId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [manualPrefill, setManualPrefill] = useState<{ url: string; title: string }>({ url: '', title: '' });
+  const [compareGroup, setCompareGroup] = useState<OverlapGroup | null>(null);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [toast, setToast] = useState<UndoToastState | null>(null);
   const [localSettings, setLocalSettings] = useState<OneBagSettings>(DEFAULT_SETTINGS);
   // Before any text is put together. The language is also the key of each screen, so all of it is drawn anew
   const lang = setLanguage(localSettings.language);
+  const theme = localSettings.theme ?? 'auto';
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [addNotice, setAddNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
+  const deptTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const bagSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const savedSearchInputRef = useRef<HTMLInputElement | null>(null);
+
   const itemsQuery = useStableItems(useLiveQuery(async () => db.items.toArray(), []));
   const storesQuery = useLiveQuery(async () => db.stores.toArray(), []);
+
+  // Always keep document theme and language synced (including on Welcome screen)
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.lang = lang;
+    try {
+      localStorage.setItem('onebag-theme', theme);
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+  }, [theme, lang]);
+
+  // Support hash routing on mount and hashchange (#bag, #saved, #history, #insights, #settings)
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = HASH_TO_TAB[window.location.hash];
+      if (next) setTab(next);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   useEffect(() => {
     void getSettings()
@@ -210,11 +298,55 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     return () => ch.close();
   }, []);
 
-  const allItems = useMemo(() => (itemsQuery ?? []).filter((i) => !i.deletedAt), [itemsQuery]);
+  const rawAllItems = useMemo(() => (itemsQuery ?? []).filter((i) => !i.deletedAt), [itemsQuery]);
+  const activeNonPurchasedItems = useMemo(
+    () => rawAllItems.filter((i) => i.status === 'in_bag' || i.status === 'saved'),
+    [rawAllItems],
+  );
+
+  // Zero-key 100% local cross-store price matching merged with each item's stored alternateOffers
+  const inBagCrossMatches = useMemo(
+    () => findCrossStoreMatches(activeNonPurchasedItems),
+    [activeNonPurchasedItems],
+  );
+
+  const allItems = useMemo(() => {
+    if (Object.keys(inBagCrossMatches).length === 0) return rawAllItems;
+    return rawAllItems.map((item) => {
+      const localOffers = inBagCrossMatches[item.id];
+      if (!localOffers || localOffers.length === 0) return item;
+      const byOrigin = new Map<string, AlternateOffer>();
+      for (const existing of item.alternateOffers) {
+        byOrigin.set(offerOriginKey(existing), existing);
+      }
+      let changed = false;
+      for (const offer of localOffers) {
+        const key = offerOriginKey(offer);
+        const prev = byOrigin.get(key);
+        if (
+          !prev ||
+          (prev.source === 'in_bag' &&
+            convertMinor(offer.savingsMinor ?? 0, offer.currency, item.currency) >
+              convertMinor(prev.savingsMinor ?? 0, prev.currency, item.currency))
+        ) {
+          byOrigin.set(key, offer);
+          changed = true;
+        }
+      }
+      if (!changed) return item;
+      const mergedOffers = Array.from(byOrigin.values()).sort(
+        (a, b) =>
+          convertMinor(b.savingsMinor ?? 0, b.currency, item.currency) -
+          convertMinor(a.savingsMinor ?? 0, a.currency, item.currency),
+      );
+      return { ...item, alternateOffers: mergedOffers };
+    });
+  }, [rawAllItems, inBagCrossMatches]);
+
   const inBagItems = useMemo(() => allItems.filter((i) => i.status === 'in_bag'), [allItems]);
   const savedItems = useMemo(() => allItems.filter((i) => i.status === 'saved'), [allItems]);
   const boughtItems = useMemo(
-    () => allItems.filter((i) => i.status === 'purchased').sort((a, b) => b.updatedAt - a.updatedAt),
+    () => allItems.filter((i) => i.status === 'purchased').sort((a, b) => (b.boughtAt ?? b.updatedAt) - (a.boughtAt ?? a.updatedAt)),
     [allItems],
   );
   const removedItems = useMemo(
@@ -224,6 +356,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)),
     [itemsQuery],
   );
+
   // Until the first read finishes there is nothing to show yet, which is not the same as an empty bag
   const loading = itemsQuery === undefined;
   const storesMap = useMemo(() => {
@@ -231,8 +364,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     for (const s of storesQuery ?? []) map.set(s.origin, s);
     return map;
   }, [storesQuery]);
+  const storesByOrigin = useMemo(() => Object.fromEntries(storesMap), [storesMap]);
+
   const hasSampleItems = allItems.some((i) => i.isSample);
-  const realStores = useMemo(() => (storesQuery ?? []).filter((s) => !allItems.some((i) => i.isSample && i.origin === s.origin)), [storesQuery, allItems]);
+  const realStores = useMemo(
+    () => (storesQuery ?? []).filter((s) => !allItems.some((i) => i.isSample && i.origin === s.origin)),
+    [storesQuery, allItems],
+  );
   const displayCurrency = localSettings.displayCurrency;
 
   // Partition in-bag items strictly by department (never mix Skincare with Clothes)
@@ -245,16 +383,6 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     for (const i of inBagItems) map[getDepartmentForCategory(i.category)].push(i);
     return map;
   }, [inBagItems]);
-
-  const savedByDept = useMemo(() => {
-    const map: Record<DepartmentId, CartItemRecord[]> = {
-      wardrobe: [],
-      beauty: [],
-      accessories: [],
-    };
-    for (const i of savedItems) map[getDepartmentForCategory(i.category)].push(i);
-    return map;
-  }, [savedItems]);
 
   const populatedDepts = useMemo(
     () => DEPARTMENT_ORDER.filter((d) => inBagByDept[d].length > 0),
@@ -269,7 +397,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     [effectiveDept, inBagItems, inBagByDept],
   );
 
-  // Domain-scoped intelligence (Beauty alerts ONLY touch Beauty items; overlaps ONLY touch Wardrobe)
+  // Domain-scoped intelligence (Beauty alerts ONLY touch Beauty items; overlaps stay scoped per department)
   const beautyConflicts = useMemo(() => analyzeSkincareBag(inBagByDept.beauty), [inBagByDept.beauty]);
   const conflictItemIds = useMemo(() => {
     const set = new Set<string>();
@@ -283,6 +411,22 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const wardrobeOverlaps = useMemo(
     () => detectOverlaps(inBagByDept.wardrobe, displayCurrency),
     [inBagByDept.wardrobe, displayCurrency],
+  );
+  const accessoriesOverlaps = useMemo(
+    () => detectOverlaps(inBagByDept.accessories, displayCurrency),
+    [inBagByDept.accessories, displayCurrency],
+  );
+  const allOverlaps = useMemo(
+    () => [...wardrobeOverlaps, ...accessoriesOverlaps],
+    [wardrobeOverlaps, accessoriesOverlaps],
+  );
+  const recentOverlaps = useMemo(
+    () => detectRecentPurchaseOverlaps(inBagItems, boughtItems),
+    [inBagItems, boughtItems],
+  );
+  const dealItems = useMemo(
+    () => inBagItems.filter((i) => Boolean(getBestVerifiedSaving(i)?.savingsMinor)),
+    [inBagItems],
   );
 
   const deptCategoryCounts = useMemo(() => {
@@ -336,6 +480,55 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   );
   const bagTotalUnits = useMemo(() => inBagItems.reduce((s, i) => s + i.quantity, 0), [inBagItems]);
 
+  const savedTotalMinor = useMemo(
+    () =>
+      savedItems.reduce(
+        (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
+        0,
+      ),
+    [savedItems, displayCurrency],
+  );
+  const savedTotalUnits = useMemo(() => savedItems.reduce((s, i) => s + i.quantity, 0), [savedItems]);
+  const savedDroppedCount = useMemo(
+    () => savedItems.filter((i) => (getPriceChangeMinor(i) ?? 0) < 0).length,
+    [savedItems],
+  );
+  const filteredSavedItems = useMemo(() => {
+    const q = savedSearch.trim().toLowerCase();
+    return savedItems.filter((i) => {
+      if (savedDroppedOnly && !((getPriceChangeMinor(i) ?? 0) < 0)) return false;
+      if (q) {
+        const storeName = storesMap.get(i.origin)?.displayName || domainToDisplayName(i.origin);
+        const hay = `${i.title} ${i.brand ?? ''} ${i.variantLabel ?? ''} ${i.note ?? ''} ${i.origin} ${storeName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [savedItems, savedSearch, savedDroppedOnly, storesMap]);
+
+  const filteredSavedByDept = useMemo(() => {
+    const map: Record<DepartmentId, CartItemRecord[]> = {
+      wardrobe: [],
+      beauty: [],
+      accessories: [],
+    };
+    for (const i of filteredSavedItems) map[getDepartmentForCategory(i.category)].push(i);
+    return map;
+  }, [filteredSavedItems]);
+
+  const spentThisMonthMinor = useMemo(() => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    return boughtItems.reduce((sum, item) => {
+      const ts = item.boughtAt ?? item.updatedAt;
+      if (!ts) return sum;
+      const d = new Date(ts);
+      if (d.getFullYear() !== year || d.getMonth() !== month) return sum;
+      return sum + convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency);
+    }, 0);
+  }, [boughtItems, displayCurrency]);
+
   const deptTotalMinor = useMemo(
     () =>
       deptItems.reduce(
@@ -356,9 +549,47 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     [deptItems, displayCurrency],
   );
 
+  const usesOfflineFx = useMemo(() => {
+    const currencies = new Set(deptItems.map((i) => i.currency.toUpperCase()));
+    return currencies.size > 1 || (currencies.size === 1 && !currencies.has(displayCurrency.toUpperCase()));
+  }, [deptItems, displayCurrency]);
+
   const inspectedItem = useMemo(
     () => allItems.find((i) => i.id === inspectItemId) ?? null,
     [allItems, inspectItemId],
+  );
+
+  const compareItems = useMemo(
+    () =>
+      compareGroup
+        ? compareGroup.itemIds
+            .map((id) => inBagItems.find((i) => i.id === id))
+            .filter((x): x is CartItemRecord => Boolean(x))
+        : [],
+    [compareGroup, inBagItems],
+  );
+
+  const checkoutGroups: CheckoutStoreGroup[] = useMemo(
+    () =>
+      groupItemsByStore(inBagItems).map(([origin, items]) => {
+        const existingStore = storesMap.get(origin);
+        const store: StoreRecord = existingStore ?? {
+          origin,
+          displayName: domainToDisplayName(origin),
+          logoDataUrl: null,
+          monogramColor: pickMonogramColor(origin),
+          platform: 'custom',
+          syncMode: 'capture-only',
+          cartUrl: safeHttpUrl(`${origin}/cart`),
+          updatedAt: Date.now(),
+        };
+        const subtotalMinor = items.reduce(
+          (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
+          0,
+        );
+        return { origin, store, items, subtotalMinor, currency: displayCurrency };
+      }),
+    [inBagItems, storesMap, displayCurrency],
   );
 
   const selectDepartment = (next: DepartmentId | 'all') => {
@@ -401,6 +632,35 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     });
   };
 
+  const handleMoveAllSavedToBag = async () => {
+    const previous = await moveAllSavedToBag();
+    if (previous.length === 0) return;
+    setSavedSearch('');
+    setSavedDroppedOnly(false);
+    setTab('bag');
+    setToast({
+      message: `${t('Moved to your bag')} (${countLabel(previous.reduce((s, i) => s + i.quantity, 0))})`,
+      restore: () => restoreItemRecords(previous),
+    });
+  };
+
+  const handleKeepOneFromCompare = async (_keepId: string, saveOthersIds: string[]) => {
+    if (saveOthersIds.length === 0) return;
+    const snapshots = (await db.items.bulkGet(saveOthersIds)).filter((i): i is CartItemRecord => Boolean(i));
+    if (snapshots.length === 0) return;
+    await setItemsStatus(
+      snapshots.map((i) => i.id),
+      'saved',
+    );
+    setToast({
+      message:
+        snapshots.length === 1
+          ? t('Saved for later')
+          : `${t('Saved for later')} (${countLabel(snapshots.length)})`,
+      restore: () => restoreItemRecords(snapshots),
+    });
+  };
+
   const handleMarkBought = async (id: string) => {
     const snapshot = await db.items.get(id);
     if (!snapshot) return;
@@ -421,6 +681,20 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     });
   };
 
+  const handlePermanentDeleteFromHistory = async (item: CartItemRecord) => {
+    await db.items.delete(item.id);
+    notifySync();
+    await updateExtensionBadge();
+    setToast({
+      message: t('Removed {title}', { title: shorten(item.title) }),
+      restore: async () => {
+        await db.items.put(item);
+        notifySync();
+        await updateExtensionBadge();
+      },
+    });
+  };
+
   const storeTargets = (origin: string, scopedDept?: DepartmentId) =>
     inBagItems.filter((i) => i.origin === origin && (!scopedDept || getDepartmentForCategory(i.category) === scopedDept));
 
@@ -428,7 +702,35 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     const targets = storeTargets(origin, scopedDept);
     if (targets.length === 0) return;
     await setItemsStatus(targets.map((i) => i.id), 'purchased');
-    setToast({ message: t('Marked {n} item as bought|Marked {n} items as bought', { n: targets.length }), restore: () => restoreItemRecords(targets) });
+    setToast({
+      message: t('Marked {n} item as bought|Marked {n} items as bought', { n: targets.length }),
+      restore: () => restoreItemRecords(targets),
+    });
+  };
+
+  const handleCheckoutOpenStoreBag = (origin: string, cartUrl?: string) => {
+    const safeUrl =
+      safeHttpUrl(cartUrl) ??
+      safeHttpUrl(storesMap.get(origin)?.cartUrl) ??
+      safeHttpUrl(`${origin}/cart`);
+    if (!safeUrl) return;
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+      void chrome.tabs.create({ url: safeUrl });
+    } else {
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleCheckoutMarkStoreBought = async (origin: string, returnDays?: number) => {
+    const previous = await markStorePurchased(origin, returnDays ? { returnDays } : undefined);
+    if (previous.length === 0) return;
+    setToast({
+      message: t('Marked {n} {store} item as bought|Marked {n} {store} items as bought', {
+        n: previous.length,
+        store: storesMap.get(origin)?.displayName || domainToDisplayName(origin),
+      }),
+      restore: () => restoreItemRecords(previous),
+    });
   };
 
   const handleClearBag = async () => {
@@ -438,28 +740,21 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     if (targets.length === 0) return;
     await softDeleteItems(targets.map((i) => i.id));
     setInspectItemId(null);
-    setToast({ message: t('Cleared your bag ({n} item)|Cleared your bag ({n} items)', { n: targets.length }), restore: () => restoreItemRecords(targets) });
+    setToast({
+      message: t('Cleared your bag ({n} item)|Cleared your bag ({n} items)', { n: targets.length }),
+      restore: () => restoreItemRecords(targets),
+    });
   };
 
-  const sampleNotice = hasSampleItems && (
-    <section className="ob-store-offer" style={{ alignItems: 'center', gap: 12, justifyContent: 'space-between' }} aria-label={t('Example bag')}>
-      <div style={{ fontSize: 13, lineHeight: 1.45 }}>
-        <strong style={{ fontWeight: 600 }}>{t('This is an example bag.')}</strong>{' '}{t('It disappears when you add something of your own.')}
-      </div>
-      <button type="button" className="ob-btn ob-btn-secondary" style={{ padding: '7px 12px', fontSize: 12.5, flexShrink: 0 }} onClick={() => void clearSampleBag()}>
-        {t('Remove example')}
-      </button>
-    </section>
-  );
-
-  const careCards = !loading && !hasSampleItems && (
-    <>
-      <ReturnsDue bought={boughtItems} stores={storesMap} onKeep={(id) => void setReturnBy(id, null)} />
-      {localSettings.priceWatch === null && inBagItems.length + savedItems.length >= 2 && (
-        <PriceWatchOffer onAnswer={(yes) => void handleUpdateSettings({ priceWatch: yes })} />
-      )}
-    </>
-  );
+  const handleDeleteAll = async () => {
+    await deleteAllData();
+    setInspectItemId(null);
+    setCompareGroup(null);
+    setCheckoutOpen(false);
+    setReportOpen(false);
+    void sendRuntimeMessage({ type: 'ONEBAG_STOP_ALL' });
+    setLocalSettings(await getSettings());
+  };
 
   const handleClearStore = async (origin: string, scopedDept?: DepartmentId) => {
     const targets = storeTargets(origin, scopedDept);
@@ -496,7 +791,9 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
   /** Phones and tablets get the system share sheet; on a computer the list goes to the clipboard, ready to paste. */
   const handleShare = async () => {
-    const text = buildShareText(deptItems, displayCurrency);
+    const itemsToShare = filteredItems.length > 0 ? filteredItems : deptItems;
+    if (itemsToShare.length === 0) return;
+    const text = buildShareText(itemsToShare, displayCurrency, { translate: t });
     if (window.matchMedia('(pointer: coarse)').matches && navigator.share) {
       try {
         await navigator.share({ title: t('My bag'), text });
@@ -519,6 +816,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   };
 
   const handleUpdateSettings = async (patch: Partial<OneBagSettings>) => {
+    const prevLanguage = localSettings.language;
     if (patch.priceWatch && !(await askToShare())) {
       setToast({ message: t('Price checks stay off, because Firefox was told not to allow them.') });
       patch = { ...patch, priceWatch: false };
@@ -541,22 +839,18 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     }
     const next = await saveSettings(effectivePatch);
     setLocalSettings(next);
+    if (patch.language !== undefined && patch.language !== prevLanguage) {
+      void sendRuntimeMessage({ type: 'ONEBAG_BROADCAST_LANG', language: next.language });
+    }
   };
 
   const resolveLiveLogoForOrigin = async (origin: string, logoUrls?: string[]): Promise<string | null> => {
-    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-      try {
-        const res = await new Promise<{ logoDataUrl?: string | null } | undefined>((resolve) => {
-          chrome.runtime.sendMessage({ type: 'ONEBAG_FETCH_SITE_LOGO', origin, logoUrls }, (r) => {
-            if (chrome.runtime.lastError) resolve(undefined);
-            else resolve(r);
-          });
-        });
-        if (res?.logoDataUrl) return res.logoDataUrl;
-      } catch {
-        // Fall through to direct store icon URL
-      }
-    }
+    const res = await sendRuntimeMessage<{ logoDataUrl?: string | null }>({
+      type: 'ONEBAG_FETCH_SITE_LOGO',
+      origin,
+      logoUrls,
+    });
+    if (res?.logoDataUrl) return res.logoDataUrl;
     return logoUrls?.[0] ?? null;
   };
 
@@ -588,6 +882,35 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     announceAdded(captured);
   };
 
+  const handleImportSharedList = async (parsed: ParsedShareItem[]) => {
+    const candidates: ExtractedProductCandidate[] = parsed.map((item) => ({
+      origin: item.storeOrigin,
+      productUrl: item.productUrl ?? `${item.storeOrigin}/item`,
+      title: item.title,
+      variantLabel: item.variantLabel,
+      priceMinor: item.priceMinor > 0 ? item.priceMinor : null,
+      currency: item.currency,
+      quantity: item.quantity,
+      source: 'manual',
+      confidence: 0.9,
+    }));
+    const created = await bulkAddItems(candidates, 'in_bag');
+    if (created.length === 0) return;
+    const totalUnits = created.reduce((s, i) => s + i.quantity, 0);
+    setTab('bag');
+    setToast({
+      message:
+        created.length === 1
+          ? t('Added {title}', { title: shorten(created[0]!.title) })
+          : t('Added {title}', { title: countLabel(totalUnits) }),
+      restore: () =>
+        restoreItemRecords(
+          [],
+          created.map((i) => i.id),
+        ),
+    });
+  };
+
   const announceAdded = (captured: Awaited<ReturnType<typeof upsertCapturedProduct>>) => {
     const { item, previousItemSnapshot } = captured;
     if (!item) return;
@@ -614,8 +937,12 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     });
   };
 
-  const openAddForm = (notice: string | null = null) => {
+  const openAddForm = (notice: string | null = null, prefill?: { url?: string; title?: string }) => {
     setAddNotice(notice);
+    setManualPrefill({
+      url: safeHttpUrl(prefill?.url) ?? '',
+      title: prefill?.title?.trim() ?? '',
+    });
     setAddOpen(true);
   };
 
@@ -626,6 +953,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       return;
     }
     setAdding(true);
+    let activeTab: chrome.tabs.Tab | undefined;
     try {
       // "Add this page" on a bag page means the whole bag, not a product called "Your bag"
       const bag = await readActiveBag().catch(() => null);
@@ -633,14 +961,21 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         announceBrought(await bringBagOver(bag.status), bag.status.storeName);
         return;
       }
-      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!activeTab?.id) {
         openAddForm();
         return;
       }
-      const readActiveTab = (): Promise<{ candidate?: { origin: string; title?: string }; logoUrls?: string[]; storeName?: string; platform?: 'shopify' | 'woocommerce' | 'bigcommerce' | 'magento' | 'sfcc' | 'custom'; cartUrl?: string } | null> =>
+      const readActiveTab = (): Promise<{
+        candidate?: { origin: string; title?: string };
+        logoUrls?: string[];
+        storeName?: string;
+        platform?: 'shopify' | 'woocommerce' | 'bigcommerce' | 'magento' | 'sfcc' | 'custom';
+        cartUrl?: string;
+        returnDays?: number | null;
+      } | null> =>
         new Promise((resolve) => {
-          chrome.tabs.sendMessage(activeTab.id!, { type: 'ONEBAG_EXTRACT_CURRENT_PAGE' }, (r) => {
+          chrome.tabs.sendMessage(activeTab!.id!, { type: 'ONEBAG_EXTRACT_CURRENT_PAGE' }, (r) => {
             if (chrome.runtime.lastError || !r) resolve(null);
             else resolve(r);
           });
@@ -653,27 +988,29 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         res = await readActiveTab();
       }
       if (!res?.candidate?.title) {
-        openAddForm(t("OneBag couldn't read a product on this page. You can fill it in here."));
+        openAddForm(t("OneBag couldn't read a product on this page. You can fill it in here."), {
+          url: activeTab.url,
+          title: activeTab.title,
+        });
         return;
       }
       if (storesMap.get(res.candidate.origin)?.ignored) {
-        openAddForm(t('{store} is paused. Resume it in Settings, under Stores, to add from there.', { store: storesMap.get(res.candidate.origin)!.displayName }));
+        openAddForm(
+          t('{store} is paused. Resume it in Settings, under Stores, to add from there.', {
+            store: storesMap.get(res.candidate.origin)!.displayName,
+          }),
+          { url: activeTab.url, title: res.candidate.title || activeTab.title },
+        );
         return;
       }
       const rawCandidate = res.candidate as Parameters<typeof upsertCapturedProduct>[0]['candidate'];
       let cachedImageUrl = rawCandidate.imageUrl ?? null;
-      if (cachedImageUrl && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-        try {
-          const imgRes = await new Promise<{ imageUrl?: string | null } | undefined>((resolve) => {
-            chrome.runtime.sendMessage({ type: 'ONEBAG_CACHE_IMAGE', imageUrl: cachedImageUrl }, (r) => {
-              if (chrome.runtime.lastError) resolve(undefined);
-              else resolve(r);
-            });
-          });
-          if (imgRes?.imageUrl) cachedImageUrl = imgRes.imageUrl;
-        } catch {
-          // Keep original URL if caching fails
-        }
+      if (cachedImageUrl) {
+        const imgRes = await sendRuntimeMessage<{ imageUrl?: string | null }>({
+          type: 'ONEBAG_CACHE_IMAGE',
+          imageUrl: cachedImageUrl,
+        });
+        if (imgRes?.imageUrl) cachedImageUrl = imgRes.imageUrl;
       }
       const logoDataUrl = await resolveLiveLogoForOrigin(res.candidate.origin, res.logoUrls);
       const captured = await upsertCapturedProduct({
@@ -682,10 +1019,14 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         logoDataUrl,
         platform: res.platform,
         cartUrl: res.cartUrl,
+        returnDays: res.returnDays ?? null,
       });
       announceAdded(captured);
     } catch {
-      openAddForm(t("OneBag couldn't add this page. You can fill it in here."));
+      openAddForm(t("OneBag couldn't add this page. You can fill it in here."), {
+        url: activeTab?.url,
+        title: activeTab?.title,
+      });
     } finally {
       setAdding(false);
     }
@@ -743,32 +1084,189 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     notifySync();
   };
 
-  const handleExportJson = async () => {
-    const json = await exportBackupJson();
+  const handleCheckPriceNow = async (item: CartItemRecord) => {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+      setToast({ message: t('Live price checks run inside the OneBag extension.') });
+      return;
+    }
+    if (!(await askToShare())) {
+      throw new Error(t('Firefox was told not to allow this.'));
+    }
+    const res = await sendRuntimeMessage<{
+      ok?: boolean;
+      changed?: boolean;
+      error?: string;
+    }>({ type: 'ONEBAG_CHECK_PRICE_NOW', itemId: item.id });
+    if (!res) {
+      throw new Error(t("That couldn't be saved. Try again."));
+    }
+    if (!res.ok) {
+      throw new Error(res.error || t("That couldn't be saved. Try again."));
+    }
+    const storeName = storesMap.get(item.origin)?.displayName || domainToDisplayName(item.origin);
+    setToast({
+      message: res.changed
+        ? t('Updated your {store} items', { store: storeName })
+        : t('Checked {time} ago', { time: '1m' }),
+    });
+  };
+
+  const handleSetTargetPrice = async (item: CartItemRecord, targetMinor: number | undefined) => {
+    await setTargetPrice(item.id, targetMinor);
+    setToast({
+      message: targetMinor
+        ? `${t('Alert below')}: ${formatMoney(targetMinor, item.currency)}`
+        : t('Remove reminder'),
+    });
+  };
+
+  const handleExportJson = async (opts?: BackupExportOptions) => {
+    const json = await exportBackupJson(opts);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
+    const date = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = `onebag-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = opts?.passphrase
+      ? `onebag-backup-${date}.onebag.json`
+      : `onebag-backup-${date}.json`;
     a.click();
     // A slow phone may still be saving it
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
-  const openFullDashboard = (at = '') => {
-    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
-      // On phones this screen lies over the browser, and would hide the new tab
-      void chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${at}`) }).then(closePopup);
-    } else {
-      window.open('./dashboard.html', '_blank');
+  const handleImportJson = async (raw: string, passphrase?: string): Promise<BackupImportResult> => {
+    try {
+      const result = await importBackupJson(raw, passphrase);
+      setLocalSettings(await getSettings());
+      return result;
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      const msg = err instanceof Error ? err.message : '';
+      if (code === 'PASSPHRASE_REQUIRED' || msg.includes('ENCRYPTED_BACKUP_NEEDS_PASSPHRASE')) {
+        return { imported: 0, skipped: 0, needsPassphrase: true };
+      }
+      throw err;
     }
   };
+
+  const openFullDashboard = (at = '') => {
+    const hash = typeof at === 'string' ? at : '';
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+      // On phones this screen lies over the browser, and would hide the new tab
+      void chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) }).then(closePopup);
+    } else {
+      window.open(`./dashboard.html${hash}`, '_blank');
+    }
+  };
+
+  const handleSelectCategoryFromInsights = (cat: CategoryId) => {
+    const targetDept = getDepartmentForCategory(cat);
+    setDeptFilter(populatedDepts.length > 1 ? targetDept : 'all');
+    setCategoryFilter(cat);
+    setTab('bag');
+  };
+
+  // Calm global keyboard shortcuts in Dashboard mode
+  const shortcutStateRef = useRef({
+    tab,
+    search,
+    savedSearch,
+    toast,
+    anyOverlay: false,
+    shortcutsOpen,
+    openAddForm,
+  });
+  shortcutStateRef.current = {
+    tab,
+    search,
+    savedSearch,
+    toast,
+    anyOverlay: Boolean(inspectItemId || addOpen || compareGroup || checkoutOpen || reportOpen || shortcutsOpen),
+    shortcutsOpen,
+    openAddForm,
+  };
+
+  useEffect(() => {
+    if (mode !== 'dashboard' || !localSettings.agreedAt) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        Boolean(target) &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.tagName === 'SELECT' ||
+          target!.isContentEditable);
+      if (isEditing) return;
+
+      const s = shortcutStateRef.current;
+
+      // Cmd/Ctrl+Z triggers Undo whenever an Undo toast is active
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+        if (s.toast?.restore) {
+          e.preventDefault();
+          void s.toast.restore();
+          setToast(null);
+        }
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === '?') {
+        if (s.shortcutsOpen) {
+          e.preventDefault();
+          setShortcutsOpen(false);
+        } else if (!s.anyOverlay) {
+          e.preventDefault();
+          setShortcutsOpen(true);
+        }
+        return;
+      }
+
+      if (e.key === 'Escape' && !s.anyOverlay) {
+        if (s.search) setSearch('');
+        else if (s.savedSearch) setSavedSearch('');
+        return;
+      }
+
+      if (s.anyOverlay) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        if (s.tab === 'saved' && savedSearchInputRef.current) {
+          savedSearchInputRef.current.focus();
+        } else {
+          setTab('bag');
+          window.setTimeout(() => bagSearchInputRef.current?.focus(), 0);
+        }
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        s.openAddForm();
+        return;
+      }
+
+      if (e.key >= '1' && e.key <= '5') {
+        const nextTab = DASH_TABS[Number(e.key) - 1];
+        if (nextTab) {
+          e.preventDefault();
+          setTab(nextTab);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, localSettings.agreedAt]);
 
   const on = useStableHandlers({
     qty: handleQtyChange,
     variantQty: handleVariantQtyChange,
     open: (item: CartItemRecord) => setInspectItemId(item.id),
     save: handleSaveToggle,
+    quickSave: (item: CartItemRecord) => handleSaveToggle(item.id),
     remove: handleRemove,
     ignoreStore: handleIgnoreStore,
     // Scoped to the department the card is shown in: the same store can have a card in two of them
@@ -785,47 +1283,61 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     accessories: { bought: on.boughtAccessories, clear: on.clearAccessories },
   };
 
+  const deptTabValues: Array<DepartmentId | 'all'> = ['all', ...populatedDepts];
+  const handleDeptTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % deptTabValues.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + deptTabValues.length) % deptTabValues.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = deptTabValues.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const target = deptTabValues[nextIdx];
+    if (!target) return;
+    selectDepartment(target);
+    deptTabRefs.current[nextIdx]?.focus();
+  };
+
   const renderDepartmentTabs = () => {
     if (populatedDepts.length <= 1) return null;
     return (
       <div className="ob-dept-tabs" role="tablist" aria-label={t('Department sections')}>
         <button
+          ref={(el) => {
+            deptTabRefs.current[0] = el;
+          }}
           type="button"
           role="tab"
           aria-selected={effectiveDept === 'all'}
+          tabIndex={effectiveDept === 'all' ? 0 : -1}
           data-active={effectiveDept === 'all' ? 'true' : 'false'}
+          data-dept="all"
           className="ob-dept-tab"
-          style={
-            {
-              '--dept-accent': '#1f1b16',
-              '--dept-deep': '#1f1b16',
-              '--dept-wash': '#f1ece2',
-            } as React.CSSProperties
-          }
           onClick={() => selectDepartment('all')}
+          onKeyDown={(e) => handleDeptTabKeyDown(e, 0)}
         >
           {t('All')}
           <span className="ob-dept-count">{bagTotalUnits}</span>
         </button>
-        {populatedDepts.map((deptId) => {
+        {populatedDepts.map((deptId, idx) => {
           const meta = DEPARTMENT_META[deptId];
           const count = inBagByDept[deptId].reduce((s, i) => s + i.quantity, 0);
+          const tabIdx = idx + 1;
           return (
             <button
               key={deptId}
+              ref={(el) => {
+                deptTabRefs.current[tabIdx] = el;
+              }}
               type="button"
               role="tab"
               aria-selected={effectiveDept === deptId}
+              tabIndex={effectiveDept === deptId ? 0 : -1}
               data-active={effectiveDept === deptId ? 'true' : 'false'}
+              data-dept={deptId}
               className="ob-dept-tab"
-              style={
-                {
-                  '--dept-accent': meta.accent,
-                  '--dept-deep': meta.accentDeep,
-                  '--dept-wash': meta.wash,
-                } as React.CSSProperties
-              }
               onClick={() => selectDepartment(deptId)}
+              onKeyDown={(e) => handleDeptTabKeyDown(e, tabIdx)}
             >
               <span className="ob-dept-dot" aria-hidden="true" />
               {t(meta.shortLabel)}
@@ -851,33 +1363,24 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         key={deptId}
         id={`dept-section-${deptId}`}
         className="ob-dept-section"
+        data-dept={deptId}
         aria-label={t(meta.label)}
-        style={
-          {
-            '--dept-accent': meta.accent,
-            '--dept-deep': meta.accentDeep,
-            '--dept-wash': meta.wash,
-            '--dept-border': meta.border,
-          } as React.CSSProperties
-        }
       >
         {effectiveDept === 'all' && populatedDepts.length > 1 && (
           <div className="ob-dept-divider">
             <div className="ob-dept-divider-left">
               <span className="ob-dept-pill-dot" aria-hidden="true" />
               <span className="ob-dept-divider-title">{t(meta.label)}</span>
-              <span className="ob-dept-divider-meta">
-                {countLabel(units)}
-              </span>
+              <span className="ob-dept-divider-meta">{countLabel(units)}</span>
             </div>
             <div className="ob-dept-divider-right">
-              <span className="ob-tabular" style={{ fontSize: 13.5, fontWeight: 600, color: meta.accentDeep }}>
+              <span className="ob-tabular" style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--dept-deep)' }}>
                 {formatMoney(deptSub, displayCurrency)}
               </span>
               <button
                 type="button"
                 className="ob-text-btn"
-                style={{ color: meta.accent }}
+                style={{ color: 'var(--dept-accent)' }}
                 onClick={() => selectDepartment(deptId)}
               >
                 {t('Open tab →')}
@@ -901,6 +1404,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             onVariantQtyChange={on.variantQty}
             onOpenInsights={on.open}
             onSaveToggle={on.save}
+            onQuickSave={compactView ? on.quickSave : undefined}
             onMarkStoreBought={storeActions[deptId].bought}
             onClearStore={storeActions[deptId].clear}
             onIgnoreStore={on.ignoreStore}
@@ -909,6 +1413,102 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       </SlideList>
     );
   };
+
+  const sampleNotice = hasSampleItems && (
+    <section className="ob-store-offer" style={{ alignItems: 'center', gap: 12, justifyContent: 'space-between' }} aria-label={t('Example bag')}>
+      <div style={{ fontSize: 13, lineHeight: 1.45 }}>
+        <strong style={{ fontWeight: 600 }}>{t('This is an example bag.')}</strong>{' '}{t('It disappears when you add something of your own.')}
+      </div>
+      <button type="button" className="ob-btn ob-btn-secondary" style={{ padding: '7px 12px', fontSize: 12.5, flexShrink: 0 }} onClick={() => void clearSampleBag()}>
+        {t('Remove example')}
+      </button>
+    </section>
+  );
+
+  const careCards = !loading && !hasSampleItems && (
+    <>
+      <ReturnsDue bought={boughtItems} stores={storesMap} onKeep={(id) => void setReturnBy(id, null)} />
+      {localSettings.priceWatch === null && inBagItems.length + savedItems.length >= 2 && (
+        <PriceWatchOffer onAnswer={(yes) => void handleUpdateSettings({ priceWatch: yes })} />
+      )}
+    </>
+  );
+
+  const unitsOfOrigin = (origin: string) =>
+    inBagItems.reduce((n, i) => (i.origin === origin ? n + i.quantity : n), 0);
+
+  const sharedOverlays = (
+    <>
+      <ItemInsightsDrawer
+        item={inspectedItem}
+        storeName={inspectedItem ? storesMap.get(inspectedItem.origin)?.displayName || domainToDisplayName(inspectedItem.origin) : ''}
+        displayCurrency={displayCurrency}
+        settings={localSettings}
+        conflicts={inspectedItem && getDepartmentForCategory(inspectedItem.category) === 'beauty' ? beautyConflicts : []}
+        onClose={() => setInspectItemId(null)}
+        onUpdateWears={(id, wears) => void handleUpdateWears(id, wears)}
+        onSaveToggle={(id) => void handleSaveToggle(id)}
+        onMarkBought={(id) => void handleMarkBought(id)}
+        onRemove={(id) => void handleRemove(id)}
+        onUpdateDetails={updateItemDetails}
+        onFetchInci={handleFetchInci}
+        onCheckPriceNow={handleCheckPriceNow}
+        onSetTargetPrice={(item, targetMinor) => void handleSetTargetPrice(item, targetMinor)}
+        onApplyOffer={(id, offer) => {
+          void handleApplyOffer(id, offer);
+          setInspectItemId(null);
+        }}
+      />
+
+      <ManualAddModal
+        open={addOpen}
+        notice={addNotice}
+        initialUrl={manualPrefill.url}
+        initialTitle={manualPrefill.title}
+        defaultCurrency={displayCurrency}
+        onClose={() => setAddOpen(false)}
+        onAdd={handleManualAdd}
+        onImportList={handleImportSharedList}
+      />
+
+      <CompareModal
+        open={Boolean(compareGroup && compareItems.length > 0)}
+        title={compareGroup?.label ?? ''}
+        items={compareItems}
+        storesByOrigin={storesByOrigin}
+        displayCurrency={displayCurrency}
+        onKeepOne={(keepId, saveOthersIds) => void handleKeepOneFromCompare(keepId, saveOthersIds)}
+        onOpenItem={(item) => {
+          setCompareGroup(null);
+          setInspectItemId(item.id);
+        }}
+        onClose={() => setCompareGroup(null)}
+      />
+
+      {reportOpen && (
+        <ReportDialog
+          stores={realStores}
+          unitsOf={unitsOfOrigin}
+          onClose={() => setReportOpen(false)}
+          onCopied={() => setToast({ message: t('Report copied. Paste it into a message to send it.') })}
+        />
+      )}
+
+      {toast && (
+        <UndoToast
+          message={toast.message}
+          onUndo={
+            toast.restore &&
+            (() => {
+              void toast.restore?.();
+              setToast(null);
+            })
+          }
+          onDismiss={() => setToast(null)}
+        />
+      )}
+    </>
+  );
 
   const isCompact = mode === 'sidepanel';
   // With a single department there are no tabs, so "all" and that department are the same view
@@ -919,13 +1519,22 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     const agree = async () => {
       const answered = askToShare();
       setLocalSettings(await saveSettings({ agreedAt: Date.now() }));
-      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) void answered.then(() => chrome.runtime.sendMessage({ type: 'ONEBAG_AGREED' })).catch(() => {});
+      if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
+        void answered.then(() => sendRuntimeMessage({ type: 'ONEBAG_AGREED' })).catch(() => {});
+      }
     };
-    return <Welcome compact={isCompact} onAgree={() => void agree()} />;
+    return (
+      <div key={lang} lang={lang}>
+        <Welcome compact={isCompact} onAgree={() => void agree()} />
+      </div>
+    );
   }
 
-  // Sidepanel Mode (Chrome MV3 persistent panel)
+  // Sidepanel Mode (Chrome MV3 persistent panel & Firefox popup / Android)
   if (isCompact) {
+    const sideTab: SideTab = tab === 'saved' || tab === 'insights' ? tab : 'bag';
+    const highBeautyConflict = beautyConflicts.find((c) => c.severity === 'high');
+
     return (
       <div className="ob-sidepanel-shell" key={lang} lang={lang}>
         <header className="ob-topbar" style={{ padding: '12px 14px' }}>
@@ -934,6 +1543,17 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             <span>{t('OneBag')}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            {tab !== 'settings' && inBagItems.length > 0 && (
+              <button
+                type="button"
+                className="ob-icon-btn"
+                aria-label={t('Share list')}
+                title={t('Share list')}
+                onClick={() => void handleShare()}
+              >
+                <IconShare size={15} />
+              </button>
+            )}
             <button
               type="button"
               className="ob-icon-btn"
@@ -945,7 +1565,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             >
               {adding ? <span className="ob-spinner" aria-hidden="true" /> : <IconPlus size={16} />}
             </button>
-            <button type="button" className="ob-icon-btn" aria-label={t('Open full dashboard')} title={t('Open full dashboard')} onClick={() => openFullDashboard()}>
+            <button
+              type="button"
+              className="ob-icon-btn"
+              aria-label={t('Open full dashboard')}
+              title={t('Open full dashboard')}
+              onClick={() => openFullDashboard(sideTab === 'bag' ? '' : `#${sideTab}`)}
+            >
               <IconExpand size={14} />
             </button>
             <button
@@ -954,7 +1580,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               aria-label={tab === 'settings' ? t('Close settings') : t('Open settings')}
               title={tab === 'settings' ? t('Back to bag') : t('Settings')}
               data-active={tab === 'settings' ? 'true' : undefined}
-              onClick={() => (isPopup() ? openFullDashboard('#settings') : setTab((t) => (t === 'settings' ? 'bag' : 'settings')))}
+              onClick={() => (isPopup() ? openFullDashboard('#settings') : setTab((cur) => (cur === 'settings' ? 'bag' : 'settings')))}
             >
               {tab === 'settings' ? <IconClose size={16} /> : <IconSettings size={16} />}
             </button>
@@ -962,15 +1588,22 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         </header>
 
         <div className="ob-sidepanel-scroll">
-          {tab !== 'settings' && sampleNotice}
-          {tab !== 'settings' && !loading && (
-            <StoreBagCard
-              unitsOf={(origin) => inBagItems.reduce((n, i) => (i.origin === origin ? n + i.quantity : n), 0)}
-              bagVersion={inBagItems}
-              onBrought={announceBrought}
-            />
+          {tab !== 'settings' && (
+            <div className="ob-sidepanel-tabs">
+              <SegmentedControl<SideTab>
+                compact
+                ariaLabel={t('Primary')}
+                value={sideTab}
+                onChange={(next) => setTab(next)}
+                options={[
+                  { value: 'bag', label: `${t('Bag')}${bagTotalUnits ? ` (${bagTotalUnits})` : ''}` },
+                  { value: 'saved', label: `${t('Saved')}${savedTotalUnits ? ` (${savedTotalUnits})` : ''}` },
+                  { value: 'insights', label: t('Insights') },
+                ]}
+              />
+            </div>
           )}
-          {tab !== 'settings' && careCards}
+
           {tab === 'settings' ? (
             <SettingsView
               settings={localSettings}
@@ -978,72 +1611,295 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
               onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}
-              onExportJson={() => void handleExportJson()}
-              onImportJson={importBackupJson}
+              onExportJson={(opts) => handleExportJson(opts)}
+              onImportJson={handleImportJson}
               onLoadSample={() => void loadSampleBag()}
               onClearSample={() => void clearSampleBag()}
-              onDeleteAll={() => void deleteAllData()}
+              onDeleteAll={() => void handleDeleteAll()}
+              onReportStore={() => setReportOpen(true)}
             />
-          ) : loading ? (
-            <BagSkeleton rows={2} />
-          ) : inBagItems.length === 0 ? (
-            <EmptyState
-              compact
-              addLabel={t('Add This Page')}
-              onAddManual={() => void handleAddActiveTab()}
-              onLoadSample={() => void loadSampleBag()}
-            />
+          ) : sideTab === 'saved' ? (
+            loading ? (
+              <BagSkeleton rows={2} />
+            ) : savedItems.length === 0 ? (
+              <div className="ob-panel" style={{ padding: 20, fontSize: 13, color: 'var(--ob-muted)', lineHeight: 1.5 }}>
+                {t('Items you pause from your bag land here so you can rethink purchases without losing links.')}
+              </div>
+            ) : (
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <span className="ob-tabular" style={{ fontSize: 12.5, color: 'var(--ob-muted)' }}>
+                    {countLabel(savedTotalUnits)} · <strong style={{ color: 'var(--ob-ink)' }}>{formatMoney(savedTotalMinor, displayCurrency)}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    className="ob-btn ob-btn-secondary ob-btn-small"
+                    onClick={() => void handleMoveAllSavedToBag()}
+                  >
+                    {t('Move all to bag')}
+                  </button>
+                </div>
+                <div className="ob-store-card">
+                  {savedItems.map((item) => (
+                    <CartItemRow
+                      key={item.id}
+                      item={item}
+                      displayCurrency={displayCurrency}
+                      storeBadgeName={storesMap.get(item.origin)?.displayName || domainToDisplayName(item.origin)}
+                      storeLogoDataUrl={storesMap.get(item.origin)?.logoDataUrl ?? null}
+                      storeOrigin={item.origin}
+                      onQtyChange={on.qty}
+                      onVariantQtyChange={on.variantQty}
+                      onOpenInsights={on.open}
+                      onSaveToggle={on.save}
+                      onRemove={on.remove}
+                    />
+                  ))}
+                </div>
+              </>
+            )
+          ) : sideTab === 'insights' ? (
+            loading ? (
+              <BagSkeleton rows={2} />
+            ) : inBagItems.length === 0 ? (
+              <div className="ob-panel" style={{ padding: 20, fontSize: 13, color: 'var(--ob-muted)', lineHeight: 1.5 }}>
+                {t('Add items to your bag to unlock department spend charts, wardrobe overlap checks, and skincare routine planning.')}
+              </div>
+            ) : (
+              <>
+                {beautyConflicts.length > 0 && (
+                  <section className="ob-sidepanel-section" aria-label={t('Beauty insights')}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ob-ink)' }}>{t('Skincare alerts')}</div>
+                    {beautyConflicts.map((c) => (
+                      <div
+                        key={c.id}
+                        className="ob-note-strip"
+                        data-tone={c.severity === 'compatible' ? 'success' : 'accent'}
+                        style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}
+                      >
+                        <strong style={{ fontSize: 12 }}>{translateConflict(c, 'title')}</strong>
+                        <span style={{ fontWeight: 400, opacity: 0.92 }}>{translateConflict(c, 'detail')}</span>
+                      </div>
+                    ))}
+                  </section>
+                )}
+
+                {allOverlaps.length > 0 && (
+                  <section className="ob-sidepanel-section" aria-label={t('Wardrobe overlaps')}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ob-ink)' }}>{t('Wardrobe overlaps')}</div>
+                    {allOverlaps.map((group) => (
+                      <div
+                        key={group.key}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '9px 11px',
+                          borderRadius: 10,
+                          background: 'var(--ob-bg)',
+                          border: '1px solid var(--ob-border)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ob-ink)' }}>
+                            {group.itemIds.length}× {group.label}
+                          </div>
+                          <div className="ob-tabular" style={{ fontSize: 11.5, color: 'var(--ob-muted)', marginTop: 2 }}>
+                            {t('{amount} together', { amount: formatMoney(group.totalMinor, displayCurrency) })}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="ob-btn ob-btn-secondary ob-btn-small"
+                          onClick={() => setCompareGroup(group)}
+                        >
+                          <IconCompare size={12.5} />
+                          {t('Compare')}
+                        </button>
+                      </div>
+                    ))}
+                  </section>
+                )}
+
+                {dealItems.length > 0 && (
+                  <section className="ob-sidepanel-section" aria-label={t('Verified deals')}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ob-ink)' }}>{t('Verified deals')}</div>
+                    {dealItems.map((item) => {
+                      const best = getBestVerifiedSaving(item)!;
+                      const saved = convertMinor((best.savingsMinor ?? 0) * item.quantity, best.currency, displayCurrency);
+                      return (
+                        <div
+                          key={item.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '9px 11px',
+                            borderRadius: 10,
+                            background: 'var(--ob-success-soft)',
+                            border: '1px solid var(--ob-success-line)',
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <button
+                              type="button"
+                              className="ob-item-title"
+                              style={{ fontSize: 12.5 }}
+                              onClick={() => setInspectItemId(item.id)}
+                            >
+                              {item.title}
+                            </button>
+                            <div style={{ fontSize: 11.5, color: 'var(--ob-success)', marginTop: 2 }}>
+                              {t('Save {amount} at {store}', { amount: formatMoney(saved, displayCurrency), store: best.merchant })}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="ob-btn ob-btn-secondary ob-btn-small"
+                            style={{ borderColor: 'var(--ob-success-line)', color: 'var(--ob-success)', flexShrink: 0 }}
+                            onClick={() => void handleApplyOffer(item.id, best)}
+                          >
+                            {t('Switch')}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {recentOverlaps.length > 0 && (
+                  <section className="ob-sidepanel-section">
+                    {recentOverlaps.slice(0, 3).map((overlap) => {
+                      const bagItem = inBagItems.find((i) => i.id === overlap.bagItemId);
+                      if (!bagItem) return null;
+                      return (
+                        <div key={`${overlap.bagItemId}-${overlap.purchasedItemId}`} className="ob-note-strip" style={{ flexWrap: 'wrap' }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 600, color: 'var(--ob-ink)' }}>{bagItem.title}</div>
+                            <div style={{ fontSize: 11.5, marginTop: 2 }}>
+                              {overlap.daysAgo === 0
+                                ? t(overlap.message)
+                                : `${overlap.label} · ${t('Bought similar {n}d ago', { n: overlap.daysAgo })}`}
+                            </div>
+                          </div>
+                          <button type="button" className="ob-text-btn" data-tone="accent" onClick={() => void handleSaveToggle(bagItem.id)}>
+                            {t('Save instead')}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {beautyConflicts.length === 0 && allOverlaps.length === 0 && dealItems.length === 0 && recentOverlaps.length === 0 && (
+                  <div className="ob-panel" style={{ padding: 18, fontSize: 13, color: 'var(--ob-muted)', lineHeight: 1.5 }}>
+                    {t('No duplicate silhouettes or fabric flags found in your wardrobe items.')}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  className="ob-btn ob-btn-primary"
+                  style={{ width: '100%' }}
+                  onClick={() => openFullDashboard('#insights')}
+                >
+                  {t('See Insights')}
+                  <span className="ob-arrow">→</span>
+                </button>
+              </>
+            )
           ) : (
             <>
-              {renderDepartmentTabs()}
-
-              <BudgetMeter
-                totalMinor={bagTotalMinor}
-                budgetMinor={localSettings.monthlyBudgetMinor}
-                currency={displayCurrency}
-                onTrimClick={openFullDashboard}
-              />
-
-              {effectiveDept === 'all'
-                ? populatedDepts.map((d) => renderDepartmentSection(d, inBagByDept[d], true))
-                : renderDepartmentSection(effectiveDept, filteredItems, true)}
-
-              {shownDept === 'beauty' && beautyConflicts.some((c) => c.severity === 'high') && (
-                <div className="ob-note-strip">
-                  <span>{beautyConflicts.find((c) => c.severity === 'high')?.title}</span>
-                  <button type="button" className="ob-text-btn" data-tone="accent" onClick={() => openFullDashboard()}>
-                    {t('View')}
-                  </button>
-                </div>
+              {sampleNotice}
+              {!loading && (
+                <StoreBagCard
+                  unitsOf={unitsOfOrigin}
+                  bagVersion={inBagItems}
+                  onBrought={announceBrought}
+                />
               )}
+              {careCards}
+              {loading ? (
+                <BagSkeleton rows={2} />
+              ) : inBagItems.length === 0 ? (
+                <EmptyState
+                  compact
+                  addLabel={t('Add This Page')}
+                  onAddManual={() => void handleAddActiveTab()}
+                  onLoadSample={() => void loadSampleBag()}
+                />
+              ) : (
+                <>
+                  {renderDepartmentTabs()}
 
-              {shownDept === 'wardrobe' && wardrobeOverlaps.length > 0 && (
-                <div className="ob-note-strip" style={{ background: DEPARTMENT_META.wardrobe.wash, borderColor: DEPARTMENT_META.wardrobe.border, color: DEPARTMENT_META.wardrobe.accentDeep }}>
-                  <span>{t('{n} similar: {what}', { n: wardrobeOverlaps[0]!.itemIds.length, what: wardrobeOverlaps[0]!.label.toLowerCase() })}</span>
-                  <button type="button" className="ob-text-btn" style={{ color: DEPARTMENT_META.wardrobe.accent }} onClick={() => openFullDashboard()}>
-                    {t('Compare')}
-                  </button>
-                </div>
+                  <BudgetMeter
+                    totalMinor={bagTotalMinor}
+                    budgetMinor={localSettings.monthlyBudgetMinor}
+                    currency={displayCurrency}
+                    spentThisMonthMinor={spentThisMonthMinor}
+                    onTrimClick={() => openFullDashboard('#insights')}
+                  />
+
+                  {effectiveDept === 'all'
+                    ? populatedDepts.map((d) => renderDepartmentSection(d, inBagByDept[d], true))
+                    : renderDepartmentSection(effectiveDept, filteredItems, true)}
+
+                  {shownDept === 'beauty' && highBeautyConflict && (
+                    <div className="ob-note-strip">
+                      <span>{translateConflict(highBeautyConflict, 'title')}</span>
+                      <button type="button" className="ob-text-btn" data-tone="accent" onClick={() => setTab('insights')}>
+                        {t('View')}
+                      </button>
+                    </div>
+                  )}
+
+                  {shownDept === 'wardrobe' && wardrobeOverlaps.length > 0 && (
+                    <div
+                      className="ob-note-strip"
+                      data-dept="wardrobe"
+                      style={{
+                        background: 'var(--dept-wash)',
+                        borderColor: 'var(--dept-border)',
+                        color: 'var(--dept-deep)',
+                      }}
+                    >
+                      <span>{t('{n} similar: {what}', { n: wardrobeOverlaps[0]!.itemIds.length, what: wardrobeOverlaps[0]!.label.toLowerCase() })}</span>
+                      <button
+                        type="button"
+                        className="ob-text-btn"
+                        style={{ color: 'var(--dept-accent)' }}
+                        onClick={() => setCompareGroup(wardrobeOverlaps[0]!)}
+                      >
+                        {t('Compare')}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+              {!loading && (
+                <ReportStore
+                  unitsOf={unitsOfOrigin}
+                  onCopied={() => setToast({ message: t('Report copied. Paste it into a message to send it.') })}
+                />
               )}
             </>
           )}
-          {!loading && (
-            <ReportStore
-              unitsOf={(origin) => inBagItems.reduce((n, i) => (i.origin === origin ? n + i.quantity : n), 0)}
-              onCopied={() => setToast({ message: t('Report copied. Paste it into a message to send it.') })}
-            />
-          )}
         </div>
 
-        {tab !== 'settings' && inBagItems.length > 0 && (
+        {tab !== 'settings' && sideTab === 'bag' && inBagItems.length > 0 && (
           <footer className="ob-sidepanel-footer">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-              <span style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
-                {countLabel(deptTotalUnits)} · {t('{n} store|{n} stores', { n: deptStoreOrigins.length })}
-              </span>
-              <span key={`${deptTotalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 16, fontWeight: 600 }}>
-                {formatMoney(deptTotalMinor, displayCurrency)}
-              </span>
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                <span style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
+                  {countLabel(deptTotalUnits)} · {t('{n} store|{n} stores', { n: deptStoreOrigins.length })}
+                </span>
+                <span key={`${deptTotalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 16, fontWeight: 600 }}>
+                  {formatMoney(deptTotalMinor, displayCurrency)}
+                </span>
+              </div>
+              {usesOfflineFx && <p className="ob-fx-note">{t('Converted using offline estimates')}</p>}
             </div>
             <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%' }} onClick={() => openFullDashboard()}>
               {t('Open Full Dashboard')}
@@ -1057,42 +1913,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           </footer>
         )}
 
-        <ItemInsightsDrawer
-          item={inspectedItem}
-          storeName={inspectedItem ? storesMap.get(inspectedItem.origin)?.displayName || domainToDisplayName(inspectedItem.origin) : ''}
-          displayCurrency={displayCurrency}
-          settings={localSettings}
-          conflicts={inspectedItem && getDepartmentForCategory(inspectedItem.category) === 'beauty' ? beautyConflicts : []}
-          onClose={() => setInspectItemId(null)}
-          onUpdateWears={(id, wears) => void handleUpdateWears(id, wears)}
-          onSaveToggle={(id) => void handleSaveToggle(id)}
-          onMarkBought={(id) => void handleMarkBought(id)}
-          onRemove={(id) => void handleRemove(id)}
-          onUpdateDetails={updateItemDetails}
-          onFetchInci={handleFetchInci}
-        />
-
-        <ManualAddModal
-          open={addOpen}
-          notice={addNotice}
-          defaultCurrency={displayCurrency}
-          onClose={() => setAddOpen(false)}
-          onAdd={handleManualAdd}
-        />
-
-        {toast && (
-          <UndoToast
-            message={toast.message}
-            onUndo={
-              toast.restore &&
-              (() => {
-                void toast.restore?.();
-                setToast(null);
-              })
-            }
-            onDismiss={() => setToast(null)}
-          />
-        )}
+        {sharedOverlays}
       </div>
     );
   }
@@ -1102,6 +1923,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     effectiveDept === 'all'
       ? [countLabel(deptTotalUnits), t('{n} store|{n} stores', { n: deptStoreOrigins.length }), t('{n} department|{n} departments', { n: populatedDepts.length })].join(' · ')
       : [t(DEPARTMENT_META[effectiveDept].subtitle), countLabel(deptTotalUnits), t('{n} store|{n} stores', { n: deptStoreOrigins.length })].join(' · ');
+
+  const heroStyle =
+    effectiveDept === 'all'
+      ? undefined
+      : ({ '--hero-bg': 'linear-gradient(135deg, var(--dept-wash) 0%, var(--ob-surface) 100%)' } as React.CSSProperties);
 
   return (
     <div style={{ minHeight: '100vh' }} key={lang} lang={lang}>
@@ -1113,8 +1939,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           </a>
           <nav className="ob-nav" aria-label={t('Primary')}>
             {([
-              ['bag', `${t('Bag')}${inBagItems.length ? ` (${bagTotalUnits})` : ''}`],
-              ['saved', `${t('Saved')}${savedItems.length ? ` (${savedItems.length})` : ''}`],
+              ['bag', `${t('Bag')}${bagTotalUnits ? ` (${bagTotalUnits})` : ''}`],
+              ['saved', `${t('Saved')}${savedTotalUnits ? ` (${savedTotalUnits})` : ''}`],
               ['history', t('History')],
               ['insights', t('Insights')],
               ['settings', t('Settings')],
@@ -1133,9 +1959,20 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
           </nav>
         </div>
 
-        <button type="button" className="ob-btn ob-btn-secondary" onClick={() => openAddForm()}>
-          <IconPlus size={13} />{' '}{t('Add Item')}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button
+            type="button"
+            className="ob-icon-btn"
+            aria-label={t('Keyboard shortcuts')}
+            title={`${t('Keyboard shortcuts')} (?)`}
+            onClick={() => setShortcutsOpen(true)}
+          >
+            <IconKeyboard size={15} />
+          </button>
+          <button type="button" className="ob-btn ob-btn-secondary" onClick={() => openAddForm()}>
+            <IconPlus size={13} />{' '}{t('Add Item')}
+          </button>
+        </div>
       </header>
 
       <main className="ob-dash-shell">
@@ -1157,7 +1994,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                 {renderDepartmentTabs()}
 
                 {/* Editorial Department Hero Banner */}
-                <div className="ob-dept-hero" style={getHeroTheme(effectiveDept)}>
+                <div className="ob-dept-hero" data-dept={effectiveDept} style={heroStyle}>
                   <div className="ob-hero-left">
                     <h1 className="ob-hero-title">{heroTitle}</h1>
                     <p className="ob-hero-sub">{heroSubtitle}</p>
@@ -1193,7 +2030,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     selected={categoryFilter}
                     onSelect={setCategoryFilter}
                     allowedCategories={effectiveDept === 'all' ? undefined : DEPARTMENT_META[effectiveDept].categories}
-                    accentColor={effectiveDept === 'all' ? undefined : DEPARTMENT_META[effectiveDept].accent}
+                    accentColor={effectiveDept === 'all' ? undefined : `var(--ob-${effectiveDept})`}
                   />
                   <div className="ob-toolbar-end">
                     {deptItems.length > 2 && (
@@ -1202,6 +2039,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                           <IconSearch size={13} />
                         </span>
                         <input
+                          ref={bagSearchInputRef}
                           className="ob-input"
                           style={{ paddingLeft: 32, paddingTop: 7, paddingBottom: 7, borderRadius: 999, fontSize: 12.5 }}
                           type="search"
@@ -1277,9 +2115,9 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
               {/* Calm Sticky Editorial Summary Column (no cluttered alert dump) */}
               <aside className="ob-sticky-col">
-                <div className="ob-summary-card" style={getHeroTheme(effectiveDept)}>
+                <div className="ob-summary-card" data-dept={effectiveDept}>
                   <h2 className="ob-serif" style={{ margin: 0, fontSize: 21, fontWeight: 500 }}>
-                    {effectiveDept === 'all' ? t('Summary') : t('Summary')}
+                    {t('Summary')}
                   </h2>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 7, fontSize: 13 }}>
@@ -1295,23 +2133,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                               key={deptId}
                               type="button"
                               className="ob-summary-row"
+                              data-dept={deptId}
                               onClick={() => selectDepartment(deptId)}
-                              style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                border: 0,
-                                background: 'transparent',
-                                padding: '5px 6px',
-                                margin: '0 -6px',
-                                borderRadius: 8,
-                                color: 'var(--ob-ink-soft)',
-                                cursor: 'pointer',
-                                textAlign: 'left',
-                              }}
                             >
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
-                                <span style={{ width: 8, height: 8, borderRadius: 999, background: meta.accent }} aria-hidden="true" />
+                                <span style={{ width: 8, height: 8, borderRadius: 999, background: 'var(--dept-accent)' }} aria-hidden="true" />
                                 <span>{t(meta.label)}</span>
                               </span>
                               <span className="ob-tabular">{formatMoney(sub, displayCurrency)}</span>
@@ -1333,25 +2159,16 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                                 if (sortMode !== 'store') setSortMode('store');
                                 window.setTimeout(() => {
                                   const el = document.getElementById(`store-card-${targetDept}-${encodeURIComponent(origin)}`);
-                                  el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                  el?.animate(
-                                    [{ transform: 'scale(1)' }, { transform: 'scale(1.015)' }, { transform: 'scale(1)' }],
-                                    { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
-                                  );
+                                  if (!el) return;
+                                  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                                  el.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+                                  if (!reducedMotion) {
+                                    el.animate(
+                                      [{ transform: 'scale(1)' }, { transform: 'scale(1.015)' }, { transform: 'scale(1)' }],
+                                      { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+                                    );
+                                  }
                                 }, 40);
-                              }}
-                              style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                border: 0,
-                                background: 'transparent',
-                                padding: '4px 6px',
-                                margin: '0 -6px',
-                                borderRadius: 8,
-                                color: 'var(--ob-ink-soft)',
-                                cursor: 'pointer',
-                                textAlign: 'left',
                               }}
                             >
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -1369,11 +2186,14 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                         })}
                   </div>
 
-                  <div style={{ borderTop: '1px solid var(--ob-border)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    <span style={{ fontSize: 13, fontWeight: 600 }}>{t('Estimated subtotal')}</span>
-                    <span key={`${deptTotalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 19, fontWeight: 600 }}>
-                      {formatMoney(deptTotalMinor, displayCurrency)}
-                    </span>
+                  <div style={{ borderTop: '1px solid var(--ob-border)', paddingTop: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                      <span style={{ fontSize: 13, fontWeight: 600 }}>{t('Estimated subtotal')}</span>
+                      <span key={`${deptTotalMinor}-${displayCurrency}`} className="ob-tabular ob-price-tick" style={{ fontSize: 19, fontWeight: 600 }}>
+                        {formatMoney(deptTotalMinor, displayCurrency)}
+                      </span>
+                    </div>
+                    {usesOfflineFx && <p className="ob-fx-note">{t('Converted using offline estimates')}</p>}
                   </div>
 
                   {deptSavingsMinor > 0 && (
@@ -1398,6 +2218,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     totalMinor={bagTotalMinor}
                     budgetMinor={localSettings.monthlyBudgetMinor}
                     currency={displayCurrency}
+                    spentThisMonthMinor={spentThisMonthMinor}
                     onTrimClick={() => setTab('insights')}
                   />
 
@@ -1405,6 +2226,18 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                     {t('See Insights')}
                     <span className="ob-arrow">→</span>
                   </button>
+
+                  {checkoutGroups.length >= 1 && (
+                    <button
+                      type="button"
+                      className="ob-btn ob-btn-secondary"
+                      style={{ width: '100%' }}
+                      onClick={() => setCheckoutOpen(true)}
+                    >
+                      <IconChecklist size={14} />
+                      {t('Start checkout')}
+                    </button>
+                  )}
 
                   <div style={{ display: 'flex', justifyContent: 'center', gap: 20, flexWrap: 'wrap' }}>
                     <button type="button" className="ob-text-btn" onClick={() => void handleShare()}>
@@ -1429,38 +2262,93 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
         {tab === 'saved' && (
           <div style={{ maxWidth: 820, display: 'flex', flexDirection: 'column', gap: 18 }}>
-            <h1 className="ob-serif" style={{ margin: 0, fontSize: 32, fontWeight: 500 }}>
-              {t('Saved for later')}
-            </h1>
+            <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <div>
+                <h1 className="ob-serif" style={{ margin: 0, fontSize: 32, fontWeight: 500 }}>
+                  {t('Saved for later')}
+                </h1>
+                {savedItems.length > 0 && (
+                  <p className="ob-tabular" style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--ob-muted)' }}>
+                    {countLabel(savedTotalUnits)} · <strong style={{ color: 'var(--ob-ink)' }}>{formatMoney(savedTotalMinor, displayCurrency)}</strong>
+                  </p>
+                )}
+              </div>
+              {savedItems.length > 0 && (
+                <button
+                  type="button"
+                  className="ob-btn ob-btn-secondary"
+                  onClick={() => void handleMoveAllSavedToBag()}
+                >
+                  {t('Move all to bag')}
+                </button>
+              )}
+            </div>
+
+            {savedItems.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                {savedItems.length >= 3 && (
+                  <div className="ob-search" style={{ maxWidth: 320 }}>
+                    <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ob-faint)', display: 'flex' }}>
+                      <IconSearch size={13} />
+                    </span>
+                    <input
+                      ref={savedSearchInputRef}
+                      className="ob-input"
+                      style={{ paddingLeft: 32, paddingTop: 7, paddingBottom: 7, borderRadius: 999, fontSize: 12.5 }}
+                      type="search"
+                      aria-label={t('Filter products')}
+                      placeholder={t('Filter products…')}
+                      value={savedSearch}
+                      onChange={(e) => setSavedSearch(e.target.value)}
+                    />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="ob-chip"
+                  aria-pressed={savedDroppedOnly}
+                  data-active={savedDroppedOnly ? 'true' : 'false'}
+                  onClick={() => setSavedDroppedOnly((v) => !v)}
+                >
+                  {t('Dropped in price')}
+                  {savedDroppedCount > 0 && <span className="ob-chip-count">{savedDroppedCount}</span>}
+                </button>
+              </div>
+            )}
+
             {savedItems.length === 0 ? (
               <div className="ob-panel" style={{ padding: 28, color: 'var(--ob-muted)' }}>
                 {t('Items you pause from your bag land here so you can rethink purchases without losing links.')}
               </div>
+            ) : filteredSavedItems.length === 0 ? (
+              <div className="ob-panel" style={{ textAlign: 'center', padding: 28, color: 'var(--ob-muted)' }}>
+                {t('No items match that filter.')}{' '}
+                <button
+                  type="button"
+                  className="ob-text-btn"
+                  onClick={() => {
+                    setSavedSearch('');
+                    setSavedDroppedOnly(false);
+                  }}
+                >
+                  {t('Reset filters')}
+                </button>
+              </div>
             ) : (
-              DEPARTMENT_ORDER.filter((d) => savedByDept[d].length > 0).map((d) => {
+              DEPARTMENT_ORDER.filter((d) => filteredSavedByDept[d].length > 0).map((d) => {
                 const meta = DEPARTMENT_META[d];
+                const deptUnits = filteredSavedByDept[d].reduce((s, i) => s + i.quantity, 0);
                 return (
-                  <section
-                    key={d}
-                    className="ob-dept-section"
-                    style={
-                      {
-                        '--dept-accent': meta.accent,
-                        '--dept-deep': meta.accentDeep,
-                        '--dept-wash': meta.wash,
-                        '--dept-border': meta.border,
-                      } as React.CSSProperties
-                    }
-                  >
+                  <section key={d} className="ob-dept-section" data-dept={d}>
                     <div className="ob-dept-divider">
                       <div className="ob-dept-divider-left">
                         <span className="ob-dept-pill-dot" aria-hidden="true" />
                         <span className="ob-dept-divider-title">{t(meta.label)}</span>
-                        <span className="ob-dept-divider-meta">{countLabel(savedByDept[d].length)}</span>
+                        <span className="ob-dept-divider-meta">{countLabel(deptUnits)}</span>
                       </div>
                     </div>
                     <div className="ob-store-card">
-                      {savedByDept[d].map((item) => (
+                      {filteredSavedByDept[d].map((item) => (
                         <CartItemRow
                           key={item.id}
                           item={item}
@@ -1472,7 +2360,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                           onVariantQtyChange={on.variantQty}
                           onOpenInsights={on.open}
                           onSaveToggle={on.save}
-                          onRemove={(id) => void handleRemove(id)}
+                          onRemove={on.remove}
                         />
                       ))}
                     </div>
@@ -1496,6 +2384,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               onOpen={(item) => setInspectItemId(item.id)}
               onRestore={(item) => void handleRestoreFromHistory(item)}
               onSetReturnBy={(id, returnBy) => void setReturnBy(id, returnBy)}
+              onPermanentDelete={(item) => void handlePermanentDeleteFromHistory(item)}
             />
           </div>
         )}
@@ -1509,8 +2398,12 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               items={allItems}
               settings={localSettings}
               initialDepartment={effectiveDept}
+              recentOverlaps={recentOverlaps}
+              spentThisMonthMinor={spentThisMonthMinor}
               onOpenInsights={on.open}
               onSaveForLater={(id) => void handleSaveToggle(id)}
+              onCompareGroup={setCompareGroup}
+              onSelectCategory={handleSelectCategoryFromInsights}
               onSwitchCheaper={(itemId) => {
                 const item = allItems.find((i) => i.id === itemId);
                 const best = item ? getBestVerifiedSaving(item) : null;
@@ -1531,56 +2424,29 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
               onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}
-              onExportJson={() => void handleExportJson()}
-              onImportJson={importBackupJson}
+              onExportJson={(opts) => handleExportJson(opts)}
+              onImportJson={handleImportJson}
               onLoadSample={() => void loadSampleBag()}
               onClearSample={() => void clearSampleBag()}
-              onDeleteAll={() => void deleteAllData()}
+              onDeleteAll={() => void handleDeleteAll()}
+              onReportStore={() => setReportOpen(true)}
             />
           </div>
         )}
       </main>
 
-      <ItemInsightsDrawer
-        item={inspectedItem}
-        storeName={inspectedItem ? storesMap.get(inspectedItem.origin)?.displayName || domainToDisplayName(inspectedItem.origin) : ''}
+      <CheckoutModal
+        open={checkoutOpen}
+        groups={checkoutGroups}
         displayCurrency={displayCurrency}
-        settings={localSettings}
-        conflicts={inspectedItem && getDepartmentForCategory(inspectedItem.category) === 'beauty' ? beautyConflicts : []}
-        onClose={() => setInspectItemId(null)}
-        onUpdateWears={(id, wears) => void handleUpdateWears(id, wears)}
-        onSaveToggle={(id) => void handleSaveToggle(id)}
-        onMarkBought={(id) => void handleMarkBought(id)}
-        onRemove={(id) => void handleRemove(id)}
-        onUpdateDetails={updateItemDetails}
-        onFetchInci={handleFetchInci}
-        onApplyOffer={(id, offer) => {
-          void handleApplyOffer(id, offer);
-          setInspectItemId(null);
-        }}
+        onOpenStoreBag={handleCheckoutOpenStoreBag}
+        onMarkStoreBought={(origin, returnDays) => void handleCheckoutMarkStoreBought(origin, returnDays)}
+        onClose={() => setCheckoutOpen(false)}
       />
 
-      <ManualAddModal
-        open={addOpen}
-        notice={addNotice}
-        defaultCurrency={displayCurrency}
-        onClose={() => setAddOpen(false)}
-        onAdd={handleManualAdd}
-      />
+      <ShortcutHelpModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
-      {toast && (
-          <UndoToast
-            message={toast.message}
-            onUndo={
-              toast.restore &&
-              (() => {
-                void toast.restore?.();
-                setToast(null);
-              })
-            }
-            onDismiss={() => setToast(null)}
-          />
-        )}
+      {sharedOverlays}
     </div>
   );
 };

@@ -10,6 +10,14 @@ import '@onebag/tokens/tokens.css';
 import '@onebag/ui/ui.css';
 import { OneBagApp } from './OneBagApp.tsx';
 
+try {
+  const savedTheme = localStorage.getItem('onebag-theme');
+  document.documentElement.dataset.theme =
+    savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'auto' ? savedTheme : 'auto';
+} catch {
+  document.documentElement.dataset.theme = 'auto';
+}
+
 // Firefox has no side panel: this page is a pop-up there, lying over the browser on phones
 if (typeof chrome !== 'undefined' && chrome.tabs && !chrome.sidePanel) {
   if (window.matchMedia('(pointer: fine)').matches) Object.assign(document.body.style, { width: '400px', minHeight: '560px' });

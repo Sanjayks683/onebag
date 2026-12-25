@@ -1,5 +1,5 @@
 import React from 'react';
-import { domainToDisplayName, isReturnDue, safeHttpUrl, t, type CartItemRecord, type StoreRecord } from '@onebag/core';
+import { domainToDisplayName, isPlaceholderOrigin, isReturnDue, safeHttpUrl, t, type CartItemRecord, type StoreRecord } from '@onebag/core';
 import { returnText } from '@onebag/ui';
 
 interface ReturnsDueProps {
@@ -15,7 +15,7 @@ export const ReturnsDue: React.FC<ReturnsDueProps> = ({ bought, stores, onKeep }
   return (
     <section className="ob-store-offer" style={{ flexDirection: 'column', gap: 10 }} aria-label={t('Returns')}>
       {due.slice(0, 3).map((item) => {
-        const link = safeHttpUrl(item.origin);
+        const link = isPlaceholderOrigin(item.origin) ? null : safeHttpUrl(item.origin);
         return (
           <div key={item.id}>
             <div style={{ fontSize: 13.5, fontWeight: 600 }}>{returnText(item)}</div>
