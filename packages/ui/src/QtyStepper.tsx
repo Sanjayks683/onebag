@@ -19,6 +19,9 @@ export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onC
   saved.current = quantity;
   const isOne = shown <= 1;
 
+  const valRef = useRef<HTMLSpanElement | null>(null);
+  const prevShown = useRef(shown);
+
   const show = (value: number) => {
     latest.current = value;
     setShown(value);
@@ -29,6 +32,16 @@ export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onC
     else if (quantity === latest.current) waiting.current = false;
   }, [quantity]);
   useEffect(() => () => window.clearTimeout(settle.current), []);
+
+  useEffect(() => {
+    if (prevShown.current === shown) return;
+    prevShown.current = shown;
+    const el = valRef.current;
+    if (!el) return;
+    el.classList.remove('ob-qty-pop');
+    void el.offsetWidth;
+    el.classList.add('ob-qty-pop');
+  }, [shown]);
 
   const step = (delta: number) => {
     const next = Math.min(99, latest.current + delta);
@@ -57,7 +70,7 @@ export const QtyStepper: React.FC<QtyStepperProps> = ({ quantity, itemTitle, onC
       >
         {isOne ? <IconTrash key="trash" size={12.5} /> : <IconMinus key="minus" size={13} />}
       </button>
-      <span key={shown} className="ob-step-val ob-qty-pop" aria-live="polite">
+      <span ref={valRef} className="ob-step-val" aria-live="polite" aria-atomic="true">
         {shown}
       </span>
       <button

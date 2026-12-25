@@ -1,14 +1,7 @@
 import React from 'react';
 import { CATEGORY_COLORS, CATEGORY_META, type CategoryId, t } from '@onebag/core';
 
-interface CategoryBarProps {
-  counts: Partial<Record<CategoryId, number>>;
-  totalCount: number;
-  selected: CategoryId | 'all';
-  onSelect: (value: CategoryId | 'all') => void;
-}
-
-interface CategoryBarProps {
+export interface CategoryBarProps {
   counts: Partial<Record<CategoryId, number>>;
   totalCount: number;
   selected: CategoryId | 'all';
@@ -33,11 +26,10 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
   if (activeCategories.length <= 1) return null;
 
   return (
-    <div className="ob-scroll-x" role="tablist" aria-label={t('Filter by lifestyle category')}>
+    <div className="ob-scroll-x" role="group" aria-label={t('Filter by category')}>
       <button
         type="button"
-        role="tab"
-        aria-selected={selected === 'all'}
+        aria-pressed={selected === 'all'}
         data-active={selected === 'all' ? 'true' : 'false'}
         className="ob-chip"
         style={selected === 'all' && accentColor ? { background: accentColor, borderColor: accentColor } : undefined}
@@ -49,8 +41,7 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
         <button
           key={cat}
           type="button"
-          role="tab"
-          aria-selected={selected === cat}
+          aria-pressed={selected === cat}
           data-active={selected === cat ? 'true' : 'false'}
           className="ob-chip"
           style={selected === cat ? { background: CATEGORY_COLORS[cat], borderColor: CATEGORY_COLORS[cat] } : undefined}
@@ -58,7 +49,7 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
         >
           <span
             className="ob-cat-dot"
-            style={{ background: selected === cat ? '#FFFDF9' : CATEGORY_COLORS[cat] }}
+            style={{ background: selected === cat ? 'currentColor' : CATEGORY_COLORS[cat] }}
             aria-hidden="true"
           />
           {t(CATEGORY_META[cat].shortLabel)}

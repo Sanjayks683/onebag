@@ -20,3 +20,7 @@ export * from './EditDetails.tsx';
 export * from './Welcome.tsx';
 export * from './ReturnControl.tsx';
 export * from './motion.tsx';
+export * from './PriceSparkline.tsx';
+export * from './CompareModal.tsx';
+export * from './CheckoutModal.tsx';
+export * from './ShortcutHelpModal.tsx';

@@ -2,10 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { buildDirectStoreIconCandidates } from '@onebag/core';
 import { IconBag } from './Icons.tsx';
 
-interface StoreLogoTileProps {
+export interface StoreLogoTileProps {
   name: string;
   origin?: string;
   logoDataUrl: string | null;
+  /** @deprecated Unused; retained as optional for caller compatibility. */
   monogramColor?: string;
   size?: number;
 }

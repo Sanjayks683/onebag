@@ -6,7 +6,6 @@ import {
   getItemLineTotalMinor,
   getStoreSignature,
   isPlaceholderOrigin,
-  pickMonogramColor,
   safeHttpUrl,
   type CartItemRecord,
   type CurrencyCode,
@@ -18,7 +17,7 @@ import { StoreLogoTile } from './StoreLogoTile.tsx';
 import { CartItemRow } from './CartItemRow.tsx';
 import { SlideList } from './motion.tsx';
 
-interface StoreGroupCardProps {
+export interface StoreGroupCardProps {
   origin: string;
   cardId?: string;
   store?: StoreRecord;
@@ -31,6 +30,7 @@ interface StoreGroupCardProps {
   onVariantQtyChange?: (id: string, variantLabel: string, nextQty: number) => void;
   onOpenInsights: (item: CartItemRecord) => void;
   onSaveToggle: (id: string) => void;
+  onQuickSave?: (item: CartItemRecord) => void;
   onMarkStoreBought: (origin: string) => void;
   onClearStore: (origin: string) => void;
   onIgnoreStore?: (origin: string) => void;
@@ -55,6 +55,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
   onVariantQtyChange,
   onOpenInsights,
   onSaveToggle,
+  onQuickSave,
   onMarkStoreBought,
   onClearStore,
   onIgnoreStore,
@@ -94,7 +95,6 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
   }, [menuOpen]);
 
   const displayName = store?.displayName || domainToDisplayName(origin);
-  const monogramColor = store?.monogramColor || pickMonogramColor(origin);
   const sig = getStoreSignature(origin);
   // Items added by hand and the example bag have no site to open or pause
   const byHand = isPlaceholderOrigin(origin) || items.every((i) => i.isSample);
@@ -111,6 +111,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
     <section
       id={cardId ?? `store-card-${encodeURIComponent(origin)}`}
       className="ob-store-card ob-enter"
+      data-menu-open={menuOpen ? 'true' : undefined}
       aria-label={t('{store} bag', { store: displayName })}
       style={
         {
@@ -127,7 +128,6 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
             name={displayName}
             origin={origin}
             logoDataUrl={store?.logoDataUrl ?? null}
-            monogramColor={monogramColor}
             size={compact ? 36 : 42}
           />
           <div style={{ minWidth: 0 }}>
@@ -230,6 +230,7 @@ export const StoreGroupCard = React.memo<StoreGroupCardProps>(function StoreGrou
             onVariantQtyChange={onVariantQtyChange}
             onOpenInsights={onOpenInsights}
             onSaveToggle={onSaveToggle}
+            onQuickSave={onQuickSave}
           />
         ))}
       </SlideList>

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ACTIVE_LABELS,
+  analyzePriceHistory,
   buildSmartCompareLinks,
   computeCostPerWear,
   convertMinor,
@@ -10,17 +11,21 @@ import {
   getItemLineTotalMinor,
   getPriceChangeMinor,
   isPlaceholderOrigin,
+  minorMultiplier,
+  parsePrice,
   safeHttpUrl,
   type ActiveKey,
   type CartItemRecord,
+  type CategoryId,
   type CurrencyCode,
   type MatchStatus,
   type OneBagSettings,
   type RoutineConflict,
   t,
 } from '@onebag/core';
-import { IconArrowUpRight, IconCheck, IconClose, IconTrash } from './Icons.tsx';
+import { IconArrowUpRight, IconBell, IconCheck, IconClose, IconRefresh, IconTrash } from './Icons.tsx';
 import { EditDetails, type ItemDetailsPatch } from './EditDetails.tsx';
+import { PriceSparkline } from './PriceSparkline.tsx';
 import { useDialog } from './useDialog.ts';
 
 const MATCH_LABELS: Record<MatchStatus, string> = {
@@ -32,7 +37,59 @@ const MATCH_LABELS: Record<MatchStatus, string> = {
   unverified: 'price not checked',
 };
 
-interface ItemInsightsDrawerProps {
+const CONSUMABLE_CATEGORIES = new Set<CategoryId>(['skincare', 'makeup', 'haircare', 'fragrance', 'home']);
+const BEAUTY_CATEGORIES = new Set<CategoryId>(['skincare', 'makeup', 'haircare']);
+const FABRIC_NOTE_SUFFIX = '— check breathability for this price';
+
+function formatActiveLabel(key: string): string {
+  if (key === 'spf') return t('SPF');
+  const full = ACTIVE_LABELS[key as ActiveKey];
+  if (!full) return t(key);
+  const shortName = full.split(' (')[0]!;
+  return t(shortName);
+}
+
+function translateFabricNote(note: string): string {
+  if (note.endsWith(FABRIC_NOTE_SUFFIX)) {
+    const prefix = note.slice(0, -FABRIC_NOTE_SUFFIX.length).trim();
+    return `${prefix} ${t(FABRIC_NOTE_SUFFIX)}`;
+  }
+  return t(note);
+}
+
+function translateConflictText(conflict: RoutineConflict, field: 'title' | 'detail'): string {
+  const key = field === 'title' ? conflict.titleKey : conflict.detailKey;
+  if (key) {
+    const params = conflict.conflictParams
+      ? {
+          ...conflict.conflictParams,
+          ...(typeof conflict.conflictParams.active === 'string'
+            ? { active: t(conflict.conflictParams.active) }
+            : {}),
+        }
+      : undefined;
+    return t(key, params);
+  }
+  return t(conflict[field]);
+}
+
+function formatRelativeAge(ts: number): string {
+  const diffMs = Math.max(0, Date.now() - ts);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `${Math.max(1, mins)}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d`;
+}
+
+function targetMinorToInput(minor: number | undefined, currency: string): string {
+  if (!minor || minor <= 0) return '';
+  const mult = minorMultiplier(currency);
+  return (minor / mult).toFixed(minor % mult === 0 ? 0 : 2);
+}
+
+export interface ItemInsightsDrawerProps {
   item: CartItemRecord | null;
   storeName: string;
   displayCurrency: CurrencyCode;
@@ -46,6 +103,8 @@ interface ItemInsightsDrawerProps {
   onUpdateDetails: (id: string, patch: ItemDetailsPatch) => Promise<void>;
   onApplyOffer?: (itemId: string, offer: CartItemRecord['alternateOffers'][number]) => void;
   onFetchInci?: (item: CartItemRecord) => Promise<void>;
+  onCheckPriceNow?: (item: CartItemRecord) => Promise<void> | void;
+  onSetTargetPrice?: (item: CartItemRecord, targetMinor: number | undefined) => void;
 }
 
 export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
@@ -62,13 +121,30 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
   onUpdateDetails,
   onApplyOffer,
   onFetchInci,
+  onCheckPriceNow,
+  onSetTargetPrice,
 }) => {
   const [fetchingInci, setFetchingInci] = useState(false);
   const [inciError, setInciError] = useState<string | null>(null);
+  const [checkingPrice, setCheckingPrice] = useState(false);
+  const [checkPriceError, setCheckPriceError] = useState<string | null>(null);
+  const [targetDraft, setTargetDraft] = useState(() =>
+    item ? targetMinorToInput(item.targetPriceMinor, item.currency) : '',
+  );
+  const [targetError, setTargetError] = useState<string | null>(null);
 
   useEffect(() => {
     setInciError(null);
+    setCheckPriceError(null);
+    setCheckingPrice(false);
+    setTargetError(null);
   }, [item?.id]);
+
+  useEffect(() => {
+    if (!item) return;
+    setTargetDraft(targetMinorToInput(item.targetPriceMinor, item.currency));
+    setTargetError(null);
+  }, [item?.id, item?.targetPriceMinor, item?.currency]);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialog(dialogRef, Boolean(item), onClose);
@@ -77,14 +153,25 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
   const currentMinor = convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency);
   const priceChange = getPriceChangeMinor(item);
-  const priceMissing = currentMinor <= 0;
+  const priceMissing = currentMinor <= 0 || item.priceMinor <= 0;
   const unitPrice = !item.variants || item.variants.length <= 1 ? formatUnitPrice(item.priceMinor, item.currency, item.unitSize) : null;
   const sizeLabel = formatUnitSize(item.unitSize);
   const compareLinks = buildSmartCompareLinks(item, settings.region);
   const itemConflicts = conflicts.filter((c) => c.itemIds.includes(item.id));
   const exactOffers = item.alternateOffers.filter((o) => o.matchStatus === 'exact_match');
   const excludedOffers = item.alternateOffers.filter((o) => o.matchStatus !== 'exact_match');
-  const cpwMinor = computeCostPerWear(currentMinor, item.estimatedWears || 30);
+  const isConsumable = CONSUMABLE_CATEGORIES.has(item.category);
+  const cpwMinor = !priceMissing ? computeCostPerWear(currentMinor, item.estimatedWears || 30) : 0;
+  const showIngredientsSection = BEAUTY_CATEGORIES.has(item.category) || item.detectedActives.length > 0;
+  const priceSummary = analyzePriceHistory(item);
+  const hasSparkline = priceSummary.points.length >= 2;
+  const canCheckPrice = Boolean(onCheckPriceNow && !isPlaceholderOrigin(item.productUrl) && !item.isSample);
+  const hasAvailability = item.availability === 'out_of_stock' || item.availability === 'in_stock';
+  const showPriceWatchPanel = Boolean(
+    hasSparkline || item.priceCheckedAt || hasAvailability || canCheckPrice || onSetTargetPrice,
+  );
+  const showValuePanel = Boolean(item.fabric) || !priceMissing;
+
   const handleFetchInci = async () => {
     if (!onFetchInci) return;
     setFetchingInci(true);
@@ -97,6 +184,39 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
       setFetchingInci(false);
     }
   };
+
+  const handleCheckPriceNow = async () => {
+    if (!onCheckPriceNow || checkingPrice) return;
+    setCheckingPrice(true);
+    setCheckPriceError(null);
+    try {
+      await onCheckPriceNow(item);
+    } catch (err) {
+      setCheckPriceError(err instanceof Error ? err.message : t("That couldn't be saved. Try again."));
+    } finally {
+      setCheckingPrice(false);
+    }
+  };
+
+  const handleSaveTargetPrice = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSetTargetPrice) return;
+    setTargetError(null);
+    const trimmed = targetDraft.trim();
+    if (!trimmed) {
+      onSetTargetPrice(item, undefined);
+      return;
+    }
+    const parsed = parsePrice(trimmed, item.currency);
+    if (!parsed) {
+      setTargetError(t('Enter a price above zero, for example 1499.'));
+      return;
+    }
+    onSetTargetPrice(item, parsed.priceMinor);
+  };
+
+  const formatInDisplayCurrency = (minor: number, currency: string) =>
+    formatMoney(convertMinor(minor, currency, displayCurrency), displayCurrency);
 
   return (
     <div
@@ -145,6 +265,110 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
 
         <div className="ob-drawer-body">
           {priceMissing && <EditDetails item={item} onSave={onUpdateDetails} />}
+
+          {/* Local Price History Sparkline, Freshness, Availability & Target Alert */}
+          {showPriceWatchPanel && (
+            <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {hasSparkline && (
+                <PriceSparkline item={item} formatPrice={formatInDisplayCurrency} />
+              )}
+
+              {(item.priceCheckedAt || hasAvailability || canCheckPrice) && (
+                <div className="ob-price-meta-row">
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    {hasAvailability && (
+                      <span
+                        className="ob-avail-pill"
+                        data-status={item.availability}
+                      >
+                        {item.availability === 'out_of_stock' ? t('Out of stock') : t('In stock')}
+                      </span>
+                    )}
+                    {item.priceCheckedAt && (
+                      <span>
+                        {t('Checked {time} ago', { time: formatRelativeAge(item.priceCheckedAt) })}
+                      </span>
+                    )}
+                  </div>
+                  {canCheckPrice && (
+                    <button
+                      type="button"
+                      className="ob-text-btn"
+                      disabled={checkingPrice}
+                      onClick={() => void handleCheckPriceNow()}
+                    >
+                      <IconRefresh size={12} />
+                      {checkingPrice ? t('Checking…') : t('Check price now')}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {checkPriceError && (
+                <div role="alert" style={{ fontSize: 12, color: 'var(--ob-danger)' }}>
+                  {checkPriceError}
+                </div>
+              )}
+
+              {onSetTargetPrice && (
+                <form noValidate onSubmit={handleSaveTargetPrice} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <label
+                      className="ob-label"
+                      htmlFor="ob-target-price"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                    >
+                      <IconBell size={12.5} />
+                      <span>{t('Alert below')} ({item.currency})</span>
+                    </label>
+                    {priceSummary.hitTargetPrice && !hasSparkline && (
+                      <span className="ob-sparkline-badge" data-tone="success">
+                        {t('Target reached')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="ob-target-row">
+                    <input
+                      id="ob-target-price"
+                      className="ob-input ob-tabular"
+                      inputMode="decimal"
+                      placeholder={t('Target price')}
+                      value={targetDraft}
+                      onChange={(e) => {
+                        setTargetDraft(e.target.value);
+                        setTargetError(null);
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      className="ob-btn ob-btn-secondary ob-btn-small"
+                      disabled={targetDraft.trim() === targetMinorToInput(item.targetPriceMinor, item.currency)}
+                    >
+                      {t('Save')}
+                    </button>
+                    {item.targetPriceMinor && item.targetPriceMinor > 0 && (
+                      <button
+                        type="button"
+                        className="ob-text-btn"
+                        onClick={() => {
+                          setTargetDraft('');
+                          setTargetError(null);
+                          onSetTargetPrice(item, undefined);
+                        }}
+                      >
+                        {t('Remove')}
+                      </button>
+                    )}
+                  </div>
+                  {targetError && (
+                    <div role="alert" style={{ fontSize: 12, color: 'var(--ob-danger)' }}>
+                      {targetError}
+                    </div>
+                  )}
+                </form>
+              )}
+            </section>
+          )}
 
           {/* Alternate Store Price Comparison */}
           <section className="ob-panel">
@@ -217,7 +441,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
             {excludedOffers.length > 0 && (
               <div style={{ fontSize: 11.5, color: 'var(--ob-muted)', marginBottom: 12, lineHeight: 1.45 }}>
                 {t('Not counted as cheaper:')}{' '}
-                {excludedOffers.map((o) => `${o.merchant} (${t(MATCH_LABELS[o.matchStatus] ?? t('price not checked'))})`).join(', ')}.
+                {excludedOffers.map((o) => `${o.merchant} (${t(MATCH_LABELS[o.matchStatus] ?? 'price not checked')})`).join(', ')}.
               </div>
             )}
 
@@ -243,8 +467,8 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
             <div style={{ marginTop: 10, fontSize: 11.5, color: 'var(--ob-muted)' }}>{t('Each link searches that store for this product.')}</div>
           </section>
 
-          {/* Skincare Actives & Conflicts */}
-          {(item.category === 'skincare' || item.detectedActives.length > 0 || item.gtin) && (
+          {/* Skincare / Beauty Actives & Conflicts — strictly gated on beauty categories or detected actives */}
+          {showIngredientsSection && (
             <section className="ob-panel">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
                 <h3 className="ob-panel-title" style={{ margin: 0 }}>{t('Ingredients & routine')}</h3>
@@ -271,7 +495,7 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                         color: 'var(--ob-ink-soft)',
                       }}
                     >
-                      {ACTIVE_LABELS[k as ActiveKey]?.split(' (')[0] ?? k}
+                      {formatActiveLabel(k)}
                     </span>
                   ))}
                 </div>
@@ -288,13 +512,13 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
                   data-tone={c.severity === 'compatible' ? 'success' : 'accent'}
                   style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 3, marginTop: 8 }}
                 >
-                  <strong style={{ fontSize: 12 }}>{t(c.title)}</strong>
-                  <span style={{ fontWeight: 400, opacity: 0.92 }}>{t(c.detail)}</span>
+                  <strong style={{ fontSize: 12 }}>{translateConflictText(c, 'title')}</strong>
+                  <span style={{ fontWeight: 400, opacity: 0.92 }}>{translateConflictText(c, 'detail')}</span>
                 </div>
               ))}
 
               {inciError && (
-                <div style={{ fontSize: 12, color: 'var(--ob-danger)', marginTop: 8 }}>{inciError}</div>
+                <div role="alert" style={{ fontSize: 12, color: 'var(--ob-danger)', marginTop: 8 }}>{inciError}</div>
               )}
 
               {item.ingredientsRaw && (
@@ -313,55 +537,63 @@ export const ItemInsightsDrawer: React.FC<ItemInsightsDrawerProps> = ({
             </section>
           )}
 
-          {/* Material / Fabric + Cost Per Wear */}
-          <section className="ob-panel">
-            <h3 className="ob-panel-title">{t('Value breakdown')}</h3>
-            {item.fabric && (
-              <div
-                style={{
-                  padding: '9px 11px',
-                  borderRadius: 10,
-                  background: item.fabric.note ? 'var(--ob-accent-soft)' : 'var(--ob-bg)',
-                  border: `1px solid ${item.fabric.note ? 'var(--ob-accent-line)' : 'var(--ob-border)'}`,
-                  marginBottom: 12,
-                  fontSize: 12.5,
-                }}
-              >
-                <div style={{ fontWeight: 600, color: item.fabric.note ? 'var(--ob-accent)' : 'var(--ob-ink)' }}>
-                  {item.fabric.raw}
-                </div>
-                {item.fabric.note && (
-                  <div style={{ fontSize: 11.5, color: 'var(--ob-accent)', marginTop: 2 }}>
-                    {item.fabric.note}
+          {/* Material / Fabric + Cost Per Wear (Cost-per-wear hidden when price is missing) */}
+          {showValuePanel && (
+            <section className="ob-panel">
+              <h3 className="ob-panel-title">{t('Value breakdown')}</h3>
+              {item.fabric && (
+                <div
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: 10,
+                    background: item.fabric.note ? 'var(--ob-accent-soft)' : 'var(--ob-bg)',
+                    border: `1px solid ${item.fabric.note ? 'var(--ob-accent-line)' : 'var(--ob-border)'}`,
+                    marginBottom: priceMissing ? 0 : 12,
+                    fontSize: 12.5,
+                  }}
+                >
+                  <div style={{ fontWeight: 600, color: item.fabric.note ? 'var(--ob-accent)' : 'var(--ob-ink)' }}>
+                    {item.fabric.raw}
                   </div>
-                )}
-              </div>
-            )}
+                  {item.fabric.note && (
+                    <div style={{ fontSize: 11.5, color: 'var(--ob-accent)', marginTop: 2 }}>
+                      {translateFabricNote(item.fabric.note)}
+                    </div>
+                  )}
+                </div>
+              )}
 
-            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 6 }}>
-              <span style={{ fontSize: 12.5, color: 'var(--ob-ink-soft)' }}>
-                {t(item.category === 'skincare' || item.category === 'makeup' ? 'Estimated uses' : 'Estimated wears')}
-              </span>
-              <span className="ob-tabular" style={{ fontSize: 13, fontWeight: 600 }}>
-                {formatMoney(cpwMinor, displayCurrency)} / {t(item.category === 'skincare' || item.category === 'makeup' ? 'use' : 'wear')}
-              </span>
-            </div>
-            <input
-              type="range"
-              min={5}
-              max={120}
-              step={5}
-              value={item.estimatedWears || 30}
-              aria-label={t('Estimated wears or uses')}
-              style={{ width: '100%', accentColor: '#8f5a1f' }}
-              onChange={(e) => onUpdateWears(item.id, Number(e.target.value))}
-            />
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ob-faint)', marginTop: 2 }}>
-              <span>5</span>
-              <span>{t(item.category === 'skincare' || item.category === 'makeup' ? '{n} use|{n} uses' : '{n} wear|{n} wears', { n: item.estimatedWears || 30 })}</span>
-              <span>120</span>
-            </div>
-          </section>
+              {!priceMissing && (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 6 }}>
+                    <span style={{ fontSize: 12.5, color: 'var(--ob-ink-soft)' }}>
+                      {t(isConsumable ? 'Estimated uses' : 'Estimated wears')}
+                    </span>
+                    <span className="ob-tabular" style={{ fontSize: 13, fontWeight: 600 }}>
+                      {formatMoney(cpwMinor, displayCurrency)} / {t(isConsumable ? 'use' : 'wear')}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={120}
+                    step={5}
+                    value={item.estimatedWears || 30}
+                    aria-label={t('Estimated wears or uses')}
+                    style={{ width: '100%', accentColor: 'var(--ob-accent)' }}
+                    onChange={(e) => onUpdateWears(item.id, Number(e.target.value))}
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ob-faint)', marginTop: 2 }}>
+                    <span>5</span>
+                    <span>
+                      {t(isConsumable ? '{n} use|{n} uses' : '{n} wear|{n} wears', { n: item.estimatedWears || 30 })}
+                    </span>
+                    <span>120</span>
+                  </div>
+                </>
+              )}
+            </section>
+          )}
 
           {!priceMissing && <EditDetails item={item} onSave={onUpdateDetails} />}
 

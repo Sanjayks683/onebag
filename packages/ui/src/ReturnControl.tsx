@@ -26,8 +26,10 @@ export function returnText(item: CartItemRecord): string | null {
 /** On something bought: a reminder to return it, which only exists once the shopper sets it. */
 export const ReturnControl: React.FC<ReturnControlProps> = ({ item, storeDays, onSetReturnBy }) => {
   const [draft, setDraft] = useState<string | null>(null);
+  const days = daysToReturn(item);
+  const expired = Boolean(item.returnBy) && days !== null && days < 0;
   const text = returnText(item);
-  const soon = (daysToReturn(item) ?? 99) <= REMIND_DAYS;
+  const soon = days !== null && days >= 0 && days <= REMIND_DAYS;
   const suggested = storeDays ? returnDeadline(item.boughtAt ?? item.updatedAt, storeDays) : 0;
   const open = () => setDraft(item.returnBy ? toInput(item.returnBy) : suggested > Date.now() ? toInput(suggested) : '');
 
@@ -55,13 +57,26 @@ export const ReturnControl: React.FC<ReturnControlProps> = ({ item, storeDays, o
         <button type="button" className="ob-text-btn" onClick={() => setDraft(null)}>
           {t('Cancel')}
         </button>
-        {storeDays && !item.returnBy ? <span className="ob-return-chip">{t('This store takes things back for {n} days.', { n: storeDays })}</span> : null}
+        {storeDays && !item.returnBy ? (
+          <span className="ob-return-chip">
+            {storeDays === 1
+              ? t('This store takes things back for {n} day.|This store takes things back for {n} days.', { n: storeDays })
+              : t('This store takes things back for {n} days.', { n: storeDays })}
+          </span>
+        ) : null}
       </form>
     );
   }
   return (
     <span className="ob-return-row">
-      {text ? (
+      {expired ? (
+        <>
+          <span className="ob-return-chip">{t('Return window ended')}</span>
+          <button type="button" className="ob-text-btn" onClick={() => onSetReturnBy(item.id, null)}>
+            {t('Remove reminder')}
+          </button>
+        </>
+      ) : text ? (
         <>
           <span className="ob-return-chip" data-soon={soon ? 'true' : undefined}>{text}</span>
           <button type="button" className="ob-text-btn" onClick={open}>

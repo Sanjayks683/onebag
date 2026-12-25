@@ -1,25 +1,45 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  isEncryptedBackup,
   minorMultiplier,
   parsePrice,
   t,
   type CurrencyCode,
   type OneBagSettings,
   type StoreRecord,
+  type ThemePreference,
 } from '@onebag/core';
+import { IconLock } from './Icons.tsx';
+import { SegmentedControl } from './SegmentedControl.tsx';
 import { StoreLogoTile } from './StoreLogoTile.tsx';
 
-interface SettingsViewProps {
+const PRIVACY_URL = 'https://github.com/Sanjayks683/onebag/blob/main/PRIVACY.md';
+
+export interface BackupExportOptions {
+  compact?: boolean;
+  passphrase?: string;
+}
+
+export interface BackupImportResult {
+  imported: number;
+  skipped: number;
+  needsPassphrase?: boolean;
+}
+
+export interface SettingsViewProps {
   settings: OneBagSettings;
   stores?: StoreRecord[];
   hasSampleItems: boolean;
   onUpdateSettings: (patch: Partial<OneBagSettings>) => void;
   onToggleIgnoreStore?: (origin: string) => void;
-  onExportJson: () => void;
-  onImportJson: (raw: string) => Promise<{ imported: number; skipped: number }>;
+  onExportJson?: (opts?: BackupExportOptions) => Promise<void> | void;
+  onExportBackup?: (opts?: BackupExportOptions) => Promise<void> | void;
+  onImportJson?: (raw: string, passphrase?: string) => Promise<BackupImportResult>;
+  onImportBackup?: (raw: string, passphrase?: string) => Promise<BackupImportResult>;
   onLoadSample: () => void;
   onClearSample: () => void;
   onDeleteAll: () => void;
+  onReportStore?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -29,18 +49,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateSettings,
   onToggleIgnoreStore,
   onExportJson,
+  onExportBackup,
   onImportJson,
+  onImportBackup,
   onLoadSample,
   onClearSample,
   onDeleteAll,
+  onReportStore,
 }) => {
   const mult = minorMultiplier(settings.displayCurrency);
   const [budgetDraft, setBudgetDraft] = useState(
     settings.monthlyBudgetMinor ? String(Math.round(settings.monthlyBudgetMinor / mult)) : '',
   );
   const [budgetMsg, setBudgetMsg] = useState<{ text: string; ok: boolean } | null>(null);
-  const [dataStatus, setDataStatus] = useState<string | null>(null);
+  const [dataStatus, setDataStatus] = useState<{ text: string; isError?: boolean } | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  // Compact & encrypted backup controls
+  const [compactBackup, setCompactBackup] = useState(false);
+  const [exportPassphrase, setExportPassphrase] = useState('');
+  const [exporting, setExporting] = useState(false);
+
+  // Encrypted backup import unlock flow
+  const [pendingEncryptedRaw, setPendingEncryptedRaw] = useState<string | null>(null);
+  const [unlockPassphrase, setUnlockPassphrase] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const exportHandler = onExportBackup ?? onExportJson;
+  const importHandler = onImportBackup ?? onImportJson;
 
   useEffect(() => {
     setBudgetDraft(
@@ -63,12 +101,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setBudgetMsg({ text: t('Monthly budget saved.'), ok: true });
   };
 
+  const handleExport = async () => {
+    if (!exportHandler || exporting) return;
+    setExporting(true);
+    setDataStatus(null);
+    try {
+      const passphrase = exportPassphrase.trim() || undefined;
+      await exportHandler({ compact: compactBackup, passphrase });
+      setExportPassphrase('');
+      setDataStatus({ text: t('Backup downloaded.') });
+    } catch (err) {
+      setDataStatus({
+        text: err instanceof Error ? err.message : t("That couldn't be saved. Try again."),
+        isError: true,
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const formatRestoreSummary = (imported: number, skipped: number) =>
+    [
+      t('Restored {n} item.|Restored {n} items.', { n: imported }),
+      skipped > 0 ? t('Skipped {n} that could not be read.', { n: skipped }) : '',
+    ]
+      .join(' ')
+      .trim();
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !importHandler) return;
+
+    setDataStatus(null);
+    const raw = await file.text();
+    const looksEncrypted = isEncryptedBackup(raw);
+
+    try {
+      const result = await importHandler(raw);
+      if (result.needsPassphrase) {
+        setPendingEncryptedRaw(raw);
+        setUnlockPassphrase('');
+        return;
+      }
+      setPendingEncryptedRaw(null);
+      setUnlockPassphrase('');
+      setDataStatus({ text: formatRestoreSummary(result.imported, result.skipped) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('ENCRYPTED_BACKUP_NEEDS_PASSPHRASE') || looksEncrypted) {
+        setPendingEncryptedRaw(raw);
+        setUnlockPassphrase('');
+        return;
+      }
+      setDataStatus({ text: msg || t('Could not read backup file.'), isError: true });
+    }
+  };
+
+  const handleUnlockEncrypted = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingEncryptedRaw || !importHandler || !unlockPassphrase.trim() || unlocking) return;
+    setUnlocking(true);
+    setDataStatus(null);
+    try {
+      const result = await importHandler(pendingEncryptedRaw, unlockPassphrase.trim());
+      if (result.needsPassphrase) {
+        setDataStatus({ text: t('Could not read backup file.'), isError: true });
+        return;
+      }
+      setPendingEncryptedRaw(null);
+      setUnlockPassphrase('');
+      setDataStatus({ text: formatRestoreSummary(result.imported, result.skipped) });
+    } catch (err) {
+      setDataStatus({
+        text: err instanceof Error ? err.message : t('Could not read backup file.'),
+        isError: true,
+      });
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 660 }} className="ob-enter">
       <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
           {t('Preferences')}
         </h2>
+
+        <div className="ob-field">
+          <span className="ob-label">{t('Appearance')}</span>
+          <div style={{ width: 'fit-content' }}>
+            <SegmentedControl<ThemePreference>
+              ariaLabel={t('Appearance')}
+              value={settings.theme ?? 'auto'}
+              onChange={(theme) => onUpdateSettings({ theme })}
+              options={[
+                { value: 'auto', label: t('Auto') },
+                { value: 'light', label: t('Light') },
+                { value: 'dark', label: t('Dark') },
+              ]}
+            />
+          </div>
+        </div>
+
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
           <div className="ob-field">
             <label className="ob-label" htmlFor="set-currency">{t('Currency')}</label>
@@ -142,7 +278,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </form>
           {budgetMsg && (
-            <span role="status" style={{ fontSize: 12.5, color: budgetMsg.ok ? 'var(--ob-success)' : 'var(--ob-danger)' }}>
+            <span
+              role={budgetMsg.ok ? 'status' : 'alert'}
+              style={{ fontSize: 12.5, color: budgetMsg.ok ? 'var(--ob-success)' : 'var(--ob-danger)' }}
+            >
               {budgetMsg.text}
             </span>
           )}
@@ -172,11 +311,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </label>
       </section>
 
-      {/* Simple Data Actions */}
+      {/* Simple Data Actions + Compact / Encrypted Backups */}
       <section className="ob-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <h2 className="ob-serif" style={{ margin: 0, fontSize: 20, fontWeight: 500 }}>
           {t('Your data')}
         </h2>
+
+        <div className="ob-backup-options">
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer', flex: '1 1 190px' }}>
+            <input
+              type="checkbox"
+              checked={compactBackup}
+              onChange={(e) => setCompactBackup(e.target.checked)}
+            />
+            <span>{t('Compact backup (no photos)')}</span>
+          </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 220px', minWidth: 180 }}>
+            <label
+              htmlFor="set-backup-pass"
+              style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--ob-muted)', flexShrink: 0 }}
+              title={t('Encrypt with passphrase')}
+            >
+              <IconLock size={13.5} />
+              <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>
+                {t('Encrypt with passphrase')}
+              </span>
+            </label>
+            <input
+              id="set-backup-pass"
+              type="password"
+              autoComplete="new-password"
+              className="ob-input"
+              style={{ padding: '7px 10px', fontSize: 12.5 }}
+              placeholder={t('Encrypt with passphrase')}
+              value={exportPassphrase}
+              onChange={(e) => setExportPassphrase(e.target.value)}
+            />
+          </div>
+        </div>
+
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           {hasSampleItems ? (
             <button
@@ -184,7 +357,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="ob-btn ob-btn-secondary"
               onClick={() => {
                 onClearSample();
-                setDataStatus(t('Example bag removed.'));
+                setDataStatus({ text: t('Example bag removed.') });
               }}
             >
               {t('Remove Example Bag')}
@@ -195,45 +368,96 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="ob-btn ob-btn-secondary"
               onClick={() => {
                 onLoadSample();
-                setDataStatus(t('Example bag added.'));
+                setDataStatus({ text: t('Example bag added.') });
               }}
             >
               {t('See Example Bag')}
             </button>
           )}
-          <button
-            type="button"
-            className="ob-btn ob-btn-secondary"
-            onClick={() => {
-              onExportJson();
-              setDataStatus(t('Backup downloaded.'));
-            }}
-          >
-            {t('Export Backup')}
-          </button>
-          <label className="ob-btn ob-btn-secondary" style={{ cursor: 'pointer' }}>
-            {t('Import Backup')}
-            <input
-              type="file"
-              accept="application/json"
-              style={{ display: 'none' }}
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                try {
-                  const { imported, skipped } = await onImportJson(await file.text());
-                  setDataStatus(
-                    [t('Restored {n} item.|Restored {n} items.', { n: imported }), skipped > 0 ? t('Skipped {n} that could not be read.', { n: skipped }) : ''].join(' ').trim(),
-                  );
-                } catch (err) {
-                  setDataStatus(err instanceof Error ? err.message : t('Could not read backup file.'));
-                }
-                e.target.value = '';
-              }}
-            />
-          </label>
+          {exportHandler && (
+            <button
+              type="button"
+              className="ob-btn ob-btn-secondary"
+              disabled={exporting}
+              onClick={() => void handleExport()}
+            >
+              {t('Export Backup')}
+            </button>
+          )}
+          {importHandler && (
+            <>
+              <button
+                type="button"
+                className="ob-btn ob-btn-secondary"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {t('Import Backup')}
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json"
+                tabIndex={-1}
+                aria-hidden="true"
+                style={{ display: 'none' }}
+                onChange={(e) => void handleFileChange(e)}
+              />
+            </>
+          )}
         </div>
-        {dataStatus && <div role="status" style={{ fontSize: 12.5, color: 'var(--ob-muted)' }}>{dataStatus}</div>}
+
+        {pendingEncryptedRaw !== null && (
+          <form
+            className="ob-backup-options"
+            style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}
+            onSubmit={(e) => void handleUnlockEncrypted(e)}
+          >
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600, color: 'var(--ob-ink)' }}>
+              <IconLock size={13.5} />
+              <span>{t('Unlock encrypted backup')}</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <input
+                type="password"
+                autoFocus
+                autoComplete="current-password"
+                className="ob-input"
+                style={{ flex: '1 1 180px', padding: '7px 10px', fontSize: 12.5 }}
+                aria-label={t('Passphrase')}
+                placeholder={t('Passphrase')}
+                value={unlockPassphrase}
+                onChange={(e) => setUnlockPassphrase(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="ob-btn ob-btn-primary ob-btn-small"
+                disabled={unlocking || !unlockPassphrase.trim()}
+              >
+                {t('Unlock encrypted backup')}
+              </button>
+              <button
+                type="button"
+                className="ob-text-btn"
+                onClick={() => {
+                  setPendingEncryptedRaw(null);
+                  setUnlockPassphrase('');
+                  setDataStatus(null);
+                }}
+              >
+                {t('Cancel')}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {dataStatus && (
+          <div
+            role={dataStatus.isError ? 'alert' : 'status'}
+            style={{ fontSize: 12.5, color: dataStatus.isError ? 'var(--ob-danger)' : 'var(--ob-muted)' }}
+          >
+            {dataStatus.text}
+          </div>
+        )}
 
         <div style={{ paddingTop: 8, borderTop: '1px solid var(--ob-border)' }}>
           {confirmClearAll ? (
@@ -244,11 +468,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 className="ob-btn"
-                style={{ background: 'var(--ob-danger)', color: '#fffdf9', padding: '7px 12px', fontSize: 12 }}
+                style={{ background: 'var(--ob-danger)', color: 'var(--ob-accent-on)', padding: '7px 12px', fontSize: 12 }}
                 onClick={() => {
                   onDeleteAll();
                   setConfirmClearAll(false);
-                  setDataStatus(t('All local data cleared.'));
+                  setDataStatus({ text: t('All local data cleared.') });
                 }}
               >
                 {t('Delete everything')}
@@ -287,6 +511,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </section>
       )}
+
+      {/* Trust & Support Footer */}
+      <footer className="ob-settings-footer">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+          <a href={PRIVACY_URL} target="_blank" rel="noreferrer" className="ob-text-btn">
+            {t('Privacy policy')}
+          </a>
+          {onReportStore && (
+            <button type="button" className="ob-text-btn" onClick={onReportStore}>
+              {t("This store isn't working?")}
+            </button>
+          )}
+        </div>
+        <div>{t('Everything stays in your browser. No account and no tracking.')}</div>
+      </footer>
     </div>
   );
 };

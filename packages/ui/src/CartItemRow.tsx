@@ -5,6 +5,7 @@ import {
   convertMinor,
   formatMoney,
   formatUnitPrice,
+  formatVariantSummary,
   getBestVerifiedSaving,
   getItemLineTotalMinor,
   getPriceChangeMinor,
@@ -12,11 +13,11 @@ import {
   type CurrencyCode,
   t,
 } from '@onebag/core';
-import { IconBag } from './Icons.tsx';
+import { IconBag, IconBookmark } from './Icons.tsx';
 import { QtyStepper } from './QtyStepper.tsx';
 import { StoreLogoTile } from './StoreLogoTile.tsx';
 
-interface CartItemRowProps {
+export interface CartItemRowProps {
   item: CartItemRecord;
   displayCurrency: CurrencyCode;
   compact?: boolean;
@@ -27,6 +28,7 @@ interface CartItemRowProps {
   onVariantQtyChange?: (id: string, variantLabel: string, nextQty: number) => void;
   onOpenInsights: (item: CartItemRecord) => void;
   onSaveToggle?: (id: string) => void;
+  onQuickSave?: (item: CartItemRecord) => void;
   onRemove?: (id: string) => void;
   hasConflict?: boolean;
 }
@@ -43,6 +45,7 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
   onVariantQtyChange,
   onOpenInsights,
   onSaveToggle,
+  onQuickSave,
   onRemove,
   hasConflict = false,
 }) {
@@ -56,12 +59,7 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
       ? convertMinor(item.mrpMinor * item.quantity, item.currency, displayCurrency)
       : null;
 
-  const allSizes = hasMultiVariants
-    ? item.variants!.every((v) =>
-        /^(?:size\s+|uk\s+|us\s+|eu\s+)?(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|\d+(?:\.\d+)?)$/i.test(v.label.trim()),
-      )
-    : false;
-
+  const variantSummary = hasMultiVariants ? formatVariantSummary(item.variants!, t) : '';
   const unitLabel = !hasMultiVariants ? formatUnitPrice(item.priceMinor, item.currency, item.unitSize) : null;
   const metaParts = !hasMultiVariants ? [item.variantLabel, unitLabel].filter(Boolean) : [];
 
@@ -69,33 +67,41 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
     .filter(Boolean)
     .join(' · ');
 
-  // Strictly at most ONE quiet actionable hint per card (per website.md restraint)
+  // Strictly at most ONE quiet actionable pill/hint per card (per website.md restraint)
+  const isOutOfStock = item.availability === 'out_of_stock';
   const bestSaving = getBestVerifiedSaving(item);
   const priceChange = getPriceChangeMinor(item);
   let hint: { tone: 'success' | 'accent'; text: string } | null = null;
-  if (lineMinor <= 0) {
-    hint = { tone: 'accent', text: t(t('Price missing · Add it →')) };
-  } else if (priceChange !== null && priceChange < 0) {
-    hint = {
-      tone: 'success',
-      text: t('{amount} cheaper than when you added it', { amount: formatMoney(convertMinor(-priceChange, item.currency, displayCurrency), displayCurrency) }),
-    };
-  } else if (bestSaving && bestSaving.savingsMinor) {
-    const saved = convertMinor(bestSaving.savingsMinor, bestSaving.currency, displayCurrency);
-    hint = {
-      tone: 'success',
-      text: t('Save {amount} at {store} →', { amount: formatMoney(saved, displayCurrency), store: bestSaving.merchant }),
-    };
-  } else if (hasConflict) {
-    hint = {
-      tone: 'accent',
-      text: t('May not mix with another product →'),
-    };
-  } else if (item.fabric?.note) {
-    hint = {
-      tone: 'accent',
-      text: `${item.fabric.fibers[0]?.pct ?? ''}% ${capitalize(item.fabric.fibers[0]?.name ?? 'Synthetic')} · ${t('View details →')}`,
-    };
+  if (!isOutOfStock) {
+    if (lineMinor <= 0) {
+      hint = { tone: 'accent', text: t('Price missing · Add it →') };
+    } else if (priceChange !== null && priceChange < 0) {
+      hint = {
+        tone: 'success',
+        text: t('{amount} cheaper than when you added it', {
+          amount: formatMoney(convertMinor(-priceChange, item.currency, displayCurrency), displayCurrency),
+        }),
+      };
+    } else if (bestSaving && bestSaving.savingsMinor) {
+      const saved = convertMinor(bestSaving.savingsMinor, bestSaving.currency, displayCurrency);
+      hint = {
+        tone: 'success',
+        text: t('Save {amount} at {store} →', { amount: formatMoney(saved, displayCurrency), store: bestSaving.merchant }),
+      };
+    } else if (hasConflict) {
+      hint = {
+        tone: 'accent',
+        text: t('May not mix with another product →'),
+      };
+    } else if (item.fabric?.note) {
+      const leadFiber = item.fabric.fibers[0];
+      const fiberName = leadFiber?.name ? t(capitalize(leadFiber.name)) : t('Synthetic');
+      const pctPrefix = leadFiber?.pct ? `${leadFiber.pct}% ` : '';
+      hint = {
+        tone: 'accent',
+        text: `${pctPrefix}${fiberName} · ${t('View details →')}`,
+      };
+    }
   }
 
   return (
@@ -150,13 +156,24 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
             >
               {item.title}
             </button>
+            {compact && onQuickSave && (
+              <button
+                type="button"
+                className="ob-item-quick-save"
+                aria-label={item.status === 'saved' ? t('Move to bag') : t('Save for later')}
+                aria-pressed={item.status === 'saved'}
+                data-saved={item.status === 'saved' ? 'true' : undefined}
+                title={item.status === 'saved' ? t('Move to bag') : t('Save for later')}
+                onClick={() => onQuickSave(item)}
+              >
+                <IconBookmark size={13} />
+              </button>
+            )}
           </div>
           {hasMultiVariants ? (
             <div className="ob-variant-list" role="list" aria-label={t('Selected sizes and variants')}>
               <div className="ob-variant-badge-row">
-                <span className="ob-variant-badge">
-                  {t(allSizes ? '{n} size|{n} sizes' : '{n} variant|{n} variants', { n: item.variants!.length })}
-                </span>
+                <span className="ob-variant-badge">{variantSummary}</span>
               </div>
               {item.variants!.map((v) => (
                 <div key={v.label} className="ob-variant-row" role="listitem">
@@ -220,18 +237,30 @@ export const CartItemRow = React.memo<CartItemRowProps>(function CartItemRow({
           </div>
         </div>
 
-        {hint && (
+        {isOutOfStock ? (
           <button
             type="button"
-            className="ob-hint"
-            data-tone={hint.tone}
+            className="ob-avail-pill"
+            data-status="out_of_stock"
+            style={{ width: 'fit-content', cursor: 'pointer' }}
             onClick={() => onOpenInsights(item)}
           >
-            <span className="ob-hint-dot" aria-hidden="true" />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {hint.text}
-            </span>
+            {t('Out of stock')}
           </button>
+        ) : (
+          hint && (
+            <button
+              type="button"
+              className="ob-hint"
+              data-tone={hint.tone}
+              onClick={() => onOpenInsights(item)}
+            >
+              <span className="ob-hint-dot" aria-hidden="true" />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {hint.text}
+              </span>
+            </button>
+          )
         )}
       </div>
     </article>
