@@ -16,6 +16,16 @@ export interface StoreLogoTileProps {
  * Walks real origin candidates (`logoDataUrl` -> `apple-touch-icon.png` -> `favicon.ico`)
  * and renders a clean neutral bag icon only if the store cannot be reached. Never generates fake logos.
  */
+const PLACEHOLDER_HOST_RE = /(?:^|\.)(?:example|local|invalid|test|localhost)$/i;
+
+function isPlaceholderOrigin(origin: string): boolean {
+  try {
+    return PLACEHOLDER_HOST_RE.test(new URL(origin).hostname);
+  } catch {
+    return true;
+  }
+}
+
 export const StoreLogoTile: React.FC<StoreLogoTileProps> = ({
   name,
   origin,
@@ -25,7 +35,7 @@ export const StoreLogoTile: React.FC<StoreLogoTileProps> = ({
   const candidates = useMemo(() => {
     const list: string[] = [];
     if (logoDataUrl) list.push(logoDataUrl);
-    if (origin) {
+    if (origin && !isPlaceholderOrigin(origin)) {
       for (const url of buildDirectStoreIconCandidates(origin)) {
         if (!list.includes(url)) list.push(url);
       }
@@ -40,10 +50,12 @@ export const StoreLogoTile: React.FC<StoreLogoTileProps> = ({
   }, [logoDataUrl, origin]);
 
   const currentSrc = candidates[idx];
+  const isSvgBadge = Boolean(currentSrc?.startsWith('data:image/svg+xml'));
 
   return (
     <div
       className="ob-store-logo"
+      data-svg-badge={isSvgBadge ? 'true' : undefined}
       style={{ width: size, height: size }}
       title={name}
       aria-hidden="true"
@@ -53,7 +65,7 @@ export const StoreLogoTile: React.FC<StoreLogoTileProps> = ({
           src={currentSrc}
           alt=""
           referrerPolicy="no-referrer"
-          style={{ objectFit: 'contain', padding: size >= 32 ? 3 : 1 }}
+          style={{ objectFit: isSvgBadge ? 'cover' : 'contain', padding: isSvgBadge ? 0 : (size >= 32 ? 3 : 1) }}
           onLoad={(e) => {
             if (e.currentTarget.naturalWidth <= 1 || e.currentTarget.naturalHeight <= 1) {
               setIdx((prev) => prev + 1);

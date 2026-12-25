@@ -116,7 +116,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           <div className="ob-checkout-progress">
             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
               <span style={{ fontWeight: 600, color: allDone ? 'var(--ob-success)' : 'var(--ob-ink)' }}>
-                {allDone ? t('All checked out') : `${doneCount} / ${totalCount} ${t('{n} store|{n} stores', { n: totalCount })}`}
+                {allDone ? t('All checked out') : `${doneCount} / ${totalCount} · ${t('{n} store|{n} stores', { n: totalCount })}`}
               </span>
               <span className="ob-tabular" style={{ fontSize: 12, color: 'var(--ob-muted)' }}>
                 {pct}%

@@ -685,7 +685,7 @@
   position: absolute;
   /* Full-size and rounded like the card, so the ribbon follows the corners instead of poking past them */
   inset: -1px;
-  background: linear-gradient(var(--store-accent, var(--ob-ink)) 0 3px, transparent 3px) no-repeat;
+  background: linear-gradient(var(--store-accent, var(--ob-accent)) 0 3px, transparent 3px) no-repeat;
   opacity: 0.85;
   border-radius: inherit;
   pointer-events: none;
@@ -759,6 +759,10 @@
 /* Keep transparent brand logos crisp on a subtle warm-porcelain plate in dark mode */
 .ob-store-logo:has(img) {
   background: var(--ob-logo-surface);
+}
+
+.ob-store-logo[data-svg-badge="true"] {
+  background: transparent;
 }
 
 .ob-store-logo img {
