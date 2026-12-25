@@ -4,7 +4,9 @@
   "version": "0.1.0",
   "minimum_chrome_version": "114",
   "description": "See your clothing, shoe and beauty shopping bags together in one private place. No account, no ads, no tracking.",
+  "incognito": "not_allowed",
   "permissions": [
+    "activeTab",
     "sidePanel",
     "favicon",
     "alarms",

@@ -6,3 +6,4 @@ dist-firefox
 *.local
 coverage
 store-listing/*.zip
+release/

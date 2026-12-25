@@ -24,7 +24,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.base.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "audit:bundle": "node scripts/audit-bundle.mjs"
+    "audit:bundle": "node scripts/audit-bundle.mjs",
+    "audit:bundle:firefox": "AUDIT_FIREFOX=1 node scripts/audit-bundle.mjs",
+    "pack:release": "node scripts/pack-release.mjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.312",

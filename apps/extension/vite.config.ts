@@ -19,7 +19,17 @@ export default defineConfig({
       input: {
         dashboard: path.resolve(__dirname, 'dashboard.html'),
         sidepanel: path.resolve(__dirname, 'sidepanel.html'),
-        index: path.resolve(__dirname, 'index.html'),
+      },
+      output: {
+        manualChunks(id) {
+          if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+            return 'react-vendor';
+          }
+          if (/[\\/]node_modules[\\/](dexie|dexie-react-hooks)[\\/]/.test(id)) {
+            return 'dexie-vendor';
+          }
+          return undefined;
+        },
       },
     },
   },
