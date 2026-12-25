@@ -65,10 +65,17 @@ describe('prices', () => {
     ['S$35.50', 3550, 'SGD'],
     ['US$20', 2000, 'USD'],
     ['₩45,000', 45000, 'KRW'],
-    ['KWD 1.250', 125, 'KWD'],
+    ['KWD 1.250', 1250, 'KWD'],
     ['Rs.1,299/-', 129900, 'INR'],
   ])('reads %s', (raw, priceMinor, currency) => {
     expect(parsePrice(raw)).toMatchObject({ priceMinor, currency });
+  });
+
+  it('preserves the 3rd decimal for 3-decimal currencies (KWD) and converts accurately', () => {
+    expect(parsePrice('KWD 1.255')).toMatchObject({ priceMinor: 1255, currency: 'KWD' });
+    expect(convertMinor(1250, 'KWD', 'USD')).toBe(407);
+    expect(convertMinor(1255, 'KWD', 'USD')).toBe(409);
+    expect(formatUnitPrice(1255, 'KWD', { value: 10, unit: 'ml', packCount: 1 })).toBe('KWD 0.13/ml');
   });
 
   it('does not invent a price from a bare percentage', () => {
