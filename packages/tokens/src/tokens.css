@@ -1,20 +1,47 @@
-/* OneBag Design Tokens — Warm Daylight Editorial (compliant with website.md) */
+/* OneBag Design Tokens — Warm Daylight Editorial & Warm Espresso Dark Theme */
 
 :root {
+  color-scheme: light;
+
   /* 60% Canvas — warm daylight porcelain with subtle boutique radial washes */
   --ob-bg: #faf6f0;
   --ob-bg-subtle: #f1ebe0;
+  --ob-bg-wash:
+    radial-gradient(ellipse 72% 48% at 6% -6%, rgba(229, 170, 140, 0.22) 0%, transparent 62%),
+    radial-gradient(ellipse 68% 46% at 96% 8%, rgba(120, 185, 158, 0.17) 0%, transparent 58%),
+    radial-gradient(ellipse 58% 42% at 88% 96%, rgba(232, 196, 132, 0.14) 0%, transparent 60%);
+  --ob-ribbon-fade: #faf6f0;
 
   /* 30% Surface & Ink */
   --ob-surface: #fffefd;
   --ob-surface-2: #f4eee4;
   --ob-surface-3: #e8e0d2;
+  --ob-surface-elevated: #ffffff;
+  --ob-surface-glass: rgba(250, 246, 240, 0.90);
+  --ob-surface-hover: rgba(241, 236, 226, 0.42);
+  --ob-logo-surface: #ffffff;
+  --ob-scrim: rgba(31, 27, 22, 0.36);
+
   --ob-border: #e5ddd0;
   --ob-border-strong: #cbbfab;
+  --ob-border-hover: #b4a790;
+  --ob-border-subtle: rgba(31, 27, 22, 0.06);
+
   --ob-ink: #1f1b16;
   --ob-ink-soft: #3a342c;
   --ob-muted: #685f54;
   --ob-faint: #746a5e;
+
+  /* Primary CTA & Reversed Surface Ink */
+  --ob-accent-on: #fffdf9;
+  --ob-accent-on-subtle: rgba(255, 253, 249, 0.20);
+  --ob-accent-on-hover: rgba(255, 253, 249, 0.30);
+  --ob-cta-bg: linear-gradient(180deg, #2a241d 0%, #1f1b16 100%);
+  --ob-cta-bg-hover: linear-gradient(180deg, #352d25 0%, #241f19 100%);
+  --ob-cta-ink: #fffdf9;
+  --ob-cta-sheen: rgba(255, 253, 249, 0.14);
+  --ob-brand-mark-bg: #1f1b16;
+  --ob-brand-mark-stroke: #f6f3ec;
 
   /* 10% Accents — Jewel-Earth Boutique Department Palette */
   --ob-accent: #9e6217;
@@ -26,6 +53,10 @@
   --ob-success-hover: #13533d;
   --ob-success-soft: #e9f6f0;
   --ob-success-line: #b5dccb;
+
+  --ob-warning: #9a6408;
+  --ob-warning-soft: #fdf4e0;
+  --ob-warning-line: #e9cfa0;
 
   --ob-danger: #a83232;
   --ob-danger-soft: #fdeeec;
@@ -51,6 +82,18 @@
   --ob-slate: #264f73;
   --ob-indigo: #394877;
 
+  /* Editorial Hero & Skincare Routine Surfaces */
+  --ob-hero-bg-default: linear-gradient(135deg, #fbf0e3 0%, #eef4f0 56%, #fffdf9 100%);
+  --ob-routine-am-bg: linear-gradient(180deg, #fff6e4 0%, #fffdf8 100%);
+  --ob-routine-am-border: #eed6a4;
+  --ob-routine-am-ink: #8c5711;
+  --ob-routine-pma-bg: linear-gradient(180deg, #eef0fb 0%, #fbfcff 100%);
+  --ob-routine-pma-border: #cbd2ef;
+  --ob-routine-pma-ink: #36437a;
+  --ob-routine-pmb-bg: linear-gradient(180deg, #eaf6f1 0%, #fbfefd 100%);
+  --ob-routine-pmb-border: #bddfd1;
+  --ob-routine-pmb-ink: #1a6249;
+
   /* Typography */
   --ob-serif: "Newsreader", Georgia, "Times New Roman", serif;
   --ob-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -65,11 +108,21 @@
   --ob-r-pill: 999px;
 
   /* Elevation */
+  --ob-shadow-sm: 0 1px 2px rgba(31, 27, 22, 0.04);
   --ob-shadow-card: 0 1px 2px rgba(31, 27, 22, 0.04), 0 8px 24px rgba(31, 27, 22, 0.035);
+  --ob-card-shadow-hover: 0 2px 6px rgba(31, 27, 22, 0.05), 0 14px 34px rgba(31, 27, 22, 0.07);
   --ob-shadow-cta: 0 1px 0 rgba(255, 253, 249, 0.14) inset, 0 6px 18px rgba(31, 27, 22, 0.16);
   --ob-shadow-cta-hover: 0 1px 0 rgba(255, 253, 249, 0.2) inset, 0 10px 26px rgba(31, 27, 22, 0.22);
   --ob-shadow-drawer: -12px 0 40px rgba(31, 27, 22, 0.12);
   --ob-shadow-thumb: 0 1px 3px rgba(31, 27, 22, 0.09), 0 0 0 1px rgba(31, 27, 22, 0.04);
+  --ob-shadow-nav: 0 3px 10px rgba(31, 27, 22, 0.16);
+  --ob-shadow-dept: 0 6px 18px rgba(31, 27, 22, 0.14);
+  --ob-shadow-hero: 0 2px 8px rgba(31, 27, 22, 0.03), 0 12px 30px rgba(31, 27, 22, 0.045);
+  --ob-shadow-summary: 0 2px 6px rgba(31, 27, 22, 0.04), 0 14px 36px rgba(31, 27, 22, 0.05);
+  --ob-shadow-menu: 0 12px 32px rgba(31, 27, 22, 0.14);
+  --ob-shadow-modal: 0 24px 64px rgba(31, 27, 22, 0.22);
+  --ob-shadow-toast: 0 12px 32px rgba(31, 27, 22, 0.28);
+  --ob-shadow-favicon: 0 0 0 1px rgba(31, 27, 22, 0.08), 0 2px 6px rgba(31, 27, 22, 0.06);
 
   /* Motion */
   --ob-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -79,22 +132,241 @@
   --ob-dur-slow: 320ms;
 }
 
+/* Warm Espresso / Candlelight Dark Theme (explicit toggle) */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ob-bg: #15120f;
+  --ob-bg-subtle: #1b1713;
+  --ob-bg-wash:
+    radial-gradient(ellipse 72% 48% at 6% -6%, rgba(224, 120, 90, 0.09) 0%, transparent 62%),
+    radial-gradient(ellipse 68% 46% at 96% 8%, rgba(76, 181, 142, 0.075) 0%, transparent 58%),
+    radial-gradient(ellipse 58% 42% at 88% 96%, rgba(219, 161, 79, 0.07) 0%, transparent 60%);
+  --ob-ribbon-fade: #15120f;
+
+  --ob-surface: #1f1b17;
+  --ob-surface-2: #27221d;
+  --ob-surface-3: #302a23;
+  --ob-surface-elevated: #28231e;
+  --ob-surface-glass: rgba(23, 19, 15, 0.90);
+  --ob-surface-hover: rgba(245, 236, 224, 0.055);
+  --ob-logo-surface: #f0e9de;
+  --ob-scrim: rgba(8, 6, 4, 0.68);
+
+  --ob-border: rgba(245, 236, 224, 0.10);
+  --ob-border-strong: rgba(245, 236, 224, 0.18);
+  --ob-border-hover: rgba(245, 236, 224, 0.28);
+  --ob-border-subtle: rgba(245, 236, 224, 0.07);
+
+  --ob-ink: #f3ece2;
+  --ob-ink-soft: #c2b7a8;
+  --ob-muted: #aba091;
+  --ob-faint: #968a7b;
+
+  /* Reversed luxury warm-bone CTA & active surface ink */
+  --ob-accent-on: #171411;
+  --ob-accent-on-subtle: rgba(23, 20, 17, 0.14);
+  --ob-accent-on-hover: rgba(23, 20, 17, 0.22);
+  --ob-cta-bg: linear-gradient(180deg, #f5efe6 0%, #efe7dc 100%);
+  --ob-cta-bg-hover: linear-gradient(180deg, #fcf8f2 0%, #f5eee4 100%);
+  --ob-cta-ink: #171411;
+  --ob-cta-sheen: rgba(23, 20, 17, 0.08);
+  --ob-brand-mark-bg: #efe7dc;
+  --ob-brand-mark-stroke: #171411;
+
+  --ob-accent: #dba14f;
+  --ob-accent-hover: #e8b569;
+  --ob-accent-soft: rgba(219, 161, 79, 0.13);
+  --ob-accent-line: rgba(219, 161, 79, 0.30);
+
+  --ob-success: #54ba8c;
+  --ob-success-hover: #6ccca0;
+  --ob-success-soft: rgba(84, 186, 140, 0.13);
+  --ob-success-line: rgba(84, 186, 140, 0.30);
+
+  --ob-warning: #dfb04c;
+  --ob-warning-soft: rgba(223, 176, 76, 0.13);
+  --ob-warning-line: rgba(223, 176, 76, 0.30);
+
+  --ob-danger: #e86c5a;
+  --ob-danger-soft: rgba(232, 108, 90, 0.13);
+  --ob-danger-line: rgba(232, 108, 90, 0.30);
+
+  --ob-wardrobe: #e0785a;
+  --ob-wardrobe-deep: #f2b4a0;
+  --ob-wardrobe-soft: rgba(224, 120, 90, 0.13);
+  --ob-wardrobe-line: rgba(224, 120, 90, 0.30);
+
+  --ob-beauty: #4cb58e;
+  --ob-beauty-deep: #96dec2;
+  --ob-beauty-soft: rgba(76, 181, 142, 0.13);
+  --ob-beauty-line: rgba(76, 181, 142, 0.30);
+
+  --ob-accessories: #dba14f;
+  --ob-accessories-deep: #f0cfa0;
+  --ob-accessories-soft: rgba(219, 161, 79, 0.13);
+  --ob-accessories-line: rgba(219, 161, 79, 0.30);
+
+  --ob-rose: #e57a9f;
+  --ob-slate: #7baad4;
+  --ob-indigo: #8c9ee0;
+
+  --ob-hero-bg-default: linear-gradient(135deg, rgba(219, 161, 79, 0.12) 0%, rgba(76, 181, 142, 0.08) 56%, #1f1b17 100%);
+  --ob-routine-am-bg: linear-gradient(180deg, rgba(219, 161, 79, 0.12) 0%, rgba(31, 27, 23, 0.96) 100%);
+  --ob-routine-am-border: rgba(219, 161, 79, 0.28);
+  --ob-routine-am-ink: #eab967;
+  --ob-routine-pma-bg: linear-gradient(180deg, rgba(140, 158, 224, 0.12) 0%, rgba(31, 27, 23, 0.96) 100%);
+  --ob-routine-pma-border: rgba(140, 158, 224, 0.28);
+  --ob-routine-pma-ink: #a3b3ec;
+  --ob-routine-pmb-bg: linear-gradient(180deg, rgba(76, 181, 142, 0.12) 0%, rgba(31, 27, 23, 0.96) 100%);
+  --ob-routine-pmb-border: rgba(76, 181, 142, 0.28);
+  --ob-routine-pmb-ink: #6ccca0;
+
+  --ob-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --ob-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 8px 24px rgba(0, 0, 0, 0.24);
+  --ob-card-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.34), 0 16px 36px rgba(0, 0, 0, 0.36);
+  --ob-shadow-cta: 0 1px 0 rgba(255, 255, 255, 0.35) inset, 0 6px 18px rgba(0, 0, 0, 0.36);
+  --ob-shadow-cta-hover: 0 1px 0 rgba(255, 255, 255, 0.45) inset, 0 10px 26px rgba(0, 0, 0, 0.44);
+  --ob-shadow-drawer: -12px 0 44px rgba(0, 0, 0, 0.50);
+  --ob-shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(245, 236, 224, 0.10);
+  --ob-shadow-nav: 0 3px 12px rgba(0, 0, 0, 0.34);
+  --ob-shadow-dept: 0 6px 20px rgba(0, 0, 0, 0.36);
+  --ob-shadow-hero: 0 2px 10px rgba(0, 0, 0, 0.28), 0 12px 32px rgba(0, 0, 0, 0.28);
+  --ob-shadow-summary: 0 2px 8px rgba(0, 0, 0, 0.28), 0 14px 36px rgba(0, 0, 0, 0.30);
+  --ob-shadow-menu: 0 14px 36px rgba(0, 0, 0, 0.50);
+  --ob-shadow-modal: 0 24px 68px rgba(0, 0, 0, 0.60);
+  --ob-shadow-toast: 0 12px 34px rgba(0, 0, 0, 0.54);
+  --ob-shadow-favicon: 0 0 0 1px rgba(245, 236, 224, 0.14), 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+/* Warm Espresso / Candlelight Dark Theme (system preference when not pinned to light) */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --ob-bg: #15120f;
+    --ob-bg-subtle: #1b1713;
+    --ob-bg-wash:
+      radial-gradient(ellipse 72% 48% at 6% -6%, rgba(224, 120, 90, 0.09) 0%, transparent 62%),
+      radial-gradient(ellipse 68% 46% at 96% 8%, rgba(76, 181, 142, 0.075) 0%, transparent 58%),
+      radial-gradient(ellipse 58% 42% at 88% 96%, rgba(219, 161, 79, 0.07) 0%, transparent 60%);
+    --ob-ribbon-fade: #15120f;
+
+    --ob-surface: #1f1b17;
+    --ob-surface-2: #27221d;
+    --ob-surface-3: #302a23;
+    --ob-surface-elevated: #28231e;
+    --ob-surface-glass: rgba(23, 19, 15, 0.90);
+    --ob-surface-hover: rgba(245, 236, 224, 0.055);
+    --ob-logo-surface: #f0e9de;
+    --ob-scrim: rgba(8, 6, 4, 0.68);
+
+    --ob-border: rgba(245, 236, 224, 0.10);
+    --ob-border-strong: rgba(245, 236, 224, 0.18);
+    --ob-border-hover: rgba(245, 236, 224, 0.28);
+    --ob-border-subtle: rgba(245, 236, 224, 0.07);
+
+    --ob-ink: #f3ece2;
+    --ob-ink-soft: #c2b7a8;
+    --ob-muted: #aba091;
+    --ob-faint: #968a7b;
+
+    --ob-accent-on: #171411;
+    --ob-accent-on-subtle: rgba(23, 20, 17, 0.14);
+    --ob-accent-on-hover: rgba(23, 20, 17, 0.22);
+    --ob-cta-bg: linear-gradient(180deg, #f5efe6 0%, #efe7dc 100%);
+    --ob-cta-bg-hover: linear-gradient(180deg, #fcf8f2 0%, #f5eee4 100%);
+    --ob-cta-ink: #171411;
+    --ob-cta-sheen: rgba(23, 20, 17, 0.08);
+    --ob-brand-mark-bg: #efe7dc;
+    --ob-brand-mark-stroke: #171411;
+
+    --ob-accent: #dba14f;
+    --ob-accent-hover: #e8b569;
+    --ob-accent-soft: rgba(219, 161, 79, 0.13);
+    --ob-accent-line: rgba(219, 161, 79, 0.30);
+
+    --ob-success: #54ba8c;
+    --ob-success-hover: #6ccca0;
+    --ob-success-soft: rgba(84, 186, 140, 0.13);
+    --ob-success-line: rgba(84, 186, 140, 0.30);
+
+    --ob-warning: #dfb04c;
+    --ob-warning-soft: rgba(223, 176, 76, 0.13);
+    --ob-warning-line: rgba(223, 176, 76, 0.30);
+
+    --ob-danger: #e86c5a;
+    --ob-danger-soft: rgba(232, 108, 90, 0.13);
+    --ob-danger-line: rgba(232, 108, 90, 0.30);
+
+    --ob-wardrobe: #e0785a;
+    --ob-wardrobe-deep: #f2b4a0;
+    --ob-wardrobe-soft: rgba(224, 120, 90, 0.13);
+    --ob-wardrobe-line: rgba(224, 120, 90, 0.30);
+
+    --ob-beauty: #4cb58e;
+    --ob-beauty-deep: #96dec2;
+    --ob-beauty-soft: rgba(76, 181, 142, 0.13);
+    --ob-beauty-line: rgba(76, 181, 142, 0.30);
+
+    --ob-accessories: #dba14f;
+    --ob-accessories-deep: #f0cfa0;
+    --ob-accessories-soft: rgba(219, 161, 79, 0.13);
+    --ob-accessories-line: rgba(219, 161, 79, 0.30);
+
+    --ob-rose: #e57a9f;
+    --ob-slate: #7baad4;
+    --ob-indigo: #8c9ee0;
+
+    --ob-hero-bg-default: linear-gradient(135deg, rgba(219, 161, 79, 0.12) 0%, rgba(76, 181, 142, 0.08) 56%, #1f1b17 100%);
+    --ob-routine-am-bg: linear-gradient(180deg, rgba(219, 161, 79, 0.12) 0%, rgba(31, 27, 23, 0.96) 100%);
+    --ob-routine-am-border: rgba(219, 161, 79, 0.28);
+    --ob-routine-am-ink: #eab967;
+    --ob-routine-pma-bg: linear-gradient(180deg, rgba(140, 158, 224, 0.12) 0%, rgba(31, 27, 23, 0.96) 100%);
+    --ob-routine-pma-border: rgba(140, 158, 224, 0.28);
+    --ob-routine-pma-ink: #a3b3ec;
+    --ob-routine-pmb-bg: linear-gradient(180deg, rgba(76, 181, 142, 0.12) 0%, rgba(31, 27, 23, 0.96) 100%);
+    --ob-routine-pmb-border: rgba(76, 181, 142, 0.28);
+    --ob-routine-pmb-ink: #6ccca0;
+
+    --ob-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --ob-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 8px 24px rgba(0, 0, 0, 0.24);
+    --ob-card-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.34), 0 16px 36px rgba(0, 0, 0, 0.36);
+    --ob-shadow-cta: 0 1px 0 rgba(255, 255, 255, 0.35) inset, 0 6px 18px rgba(0, 0, 0, 0.36);
+    --ob-shadow-cta-hover: 0 1px 0 rgba(255, 255, 255, 0.45) inset, 0 10px 26px rgba(0, 0, 0, 0.44);
+    --ob-shadow-drawer: -12px 0 44px rgba(0, 0, 0, 0.50);
+    --ob-shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(245, 236, 224, 0.10);
+    --ob-shadow-nav: 0 3px 12px rgba(0, 0, 0, 0.34);
+    --ob-shadow-dept: 0 6px 20px rgba(0, 0, 0, 0.36);
+    --ob-shadow-hero: 0 2px 10px rgba(0, 0, 0, 0.28), 0 12px 32px rgba(0, 0, 0, 0.28);
+    --ob-shadow-summary: 0 2px 8px rgba(0, 0, 0, 0.28), 0 14px 36px rgba(0, 0, 0, 0.30);
+    --ob-shadow-menu: 0 14px 36px rgba(0, 0, 0, 0.50);
+    --ob-shadow-modal: 0 24px 68px rgba(0, 0, 0, 0.60);
+    --ob-shadow-toast: 0 12px 34px rgba(0, 0, 0, 0.54);
+    --ob-shadow-favicon: 0 0 0 1px rgba(245, 236, 224, 0.14), 0 2px 8px rgba(0, 0, 0, 0.32);
+  }
+}
+
 *,
 *::before,
 *::after {
   box-sizing: border-box;
 }
 
-html,
+html {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--ob-bg);
+}
+
 body {
   margin: 0;
   padding: 0;
+  min-height: 100vh;
   background-color: var(--ob-bg);
-  background-image:
-    radial-gradient(ellipse 72% 48% at 6% -6%, rgba(229, 170, 140, 0.22) 0%, transparent 62%),
-    radial-gradient(ellipse 68% 46% at 96% 8%, rgba(120, 185, 158, 0.17) 0%, transparent 58%),
-    radial-gradient(ellipse 58% 42% at 88% 96%, rgba(232, 196, 132, 0.14) 0%, transparent 60%);
-  background-attachment: fixed;
+  background-image: var(--ob-bg-wash);
+  background-repeat: no-repeat;
   color: var(--ob-ink);
   font-family: var(--ob-sans);
   font-size: 14px;
@@ -162,16 +434,16 @@ textarea:focus-visible {
   cursor: not-allowed;
 }
 
-/* Tier 1 — Primary solid espresso CTA with subtle specular highlight & glide arrow */
+/* Tier 1 — Primary solid CTA (espresso in daylight, reversed warm bone in dark mode) */
 .ob-btn-primary {
-  background: linear-gradient(180deg, #2a241d 0%, #1f1b16 100%);
-  color: #fffdf9;
+  background: var(--ob-cta-bg);
+  color: var(--ob-cta-ink);
   padding: 12px 20px;
   box-shadow: var(--ob-shadow-cta);
 }
 
 .ob-btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #352d25 0%, #241f19 100%);
+  background: var(--ob-cta-bg-hover);
   transform: translateY(-1px);
   box-shadow: var(--ob-shadow-cta-hover);
 }
@@ -184,30 +456,18 @@ textarea:focus-visible {
   transform: translateX(3px);
 }
 
-.ob-btn-brass {
-  background: linear-gradient(180deg, #9c6526 0%, #8f5a1f 100%);
-  color: #fffdf9;
-  padding: 11px 18px;
-  box-shadow: 0 1px 0 rgba(255, 253, 249, 0.18) inset, 0 6px 16px rgba(143, 90, 31, 0.22);
-}
-
-.ob-btn-brass:hover:not(:disabled) {
-  background: linear-gradient(180deg, #87541b 0%, #734616 100%);
-  transform: translateY(-1px);
-}
-
 /* Tier 2 — Secondary crisp stone-bordered button */
 .ob-btn-secondary {
   background: var(--ob-surface);
   border-color: var(--ob-border-strong);
   color: var(--ob-ink);
   padding: 9px 14px;
-  box-shadow: 0 1px 2px rgba(31, 27, 22, 0.03);
+  box-shadow: var(--ob-shadow-sm);
 }
 
 .ob-btn-secondary:hover:not(:disabled) {
   background: var(--ob-surface-2);
-  border-color: #b4a790;
+  border-color: var(--ob-border-hover);
   transform: translateY(-1px);
 }
 
@@ -246,16 +506,40 @@ textarea:focus-visible {
   background: var(--ob-surface-2);
 }
 
-.ob-chip[data-active="true"] {
+.ob-chip[data-active="true"],
+.ob-chip[aria-selected="true"],
+.ob-chip[aria-pressed="true"] {
   background: var(--ob-ink);
   border-color: var(--ob-ink);
-  color: #fffdf9;
+  color: var(--ob-accent-on);
 }
 
 .ob-chip-count {
   font-family: var(--ob-sans);
-  font-size: 10.5px;
-  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.ob-chip[data-active="true"] .ob-chip-count,
+.ob-chip[aria-selected="true"] .ob-chip-count,
+.ob-chip[aria-pressed="true"] .ob-chip-count {
+  opacity: 0.92;
+}
+
+/* Keep crisp white text on active category chips that carry saturated inline RGB colors in dark mode */
+:root[data-theme="dark"] .ob-chip[data-active="true"][style*="rgb("],
+:root[data-theme="dark"] .ob-chip[aria-selected="true"][style*="rgb("],
+:root[data-theme="dark"] .ob-chip[aria-pressed="true"][style*="rgb("] {
+  color: #fffdf9;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ob-chip[data-active="true"][style*="rgb("],
+  :root:not([data-theme="light"]) .ob-chip[aria-selected="true"][style*="rgb("],
+  :root:not([data-theme="light"]) .ob-chip[aria-pressed="true"][style*="rgb("] {
+    color: #fffdf9;
+  }
 }
 
 /* Tier 4 — Quiet text utility button */
@@ -356,6 +640,7 @@ textarea:focus-visible {
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
+  scroll-padding-inline: 12px;
   padding-bottom: 2px;
 }
 
@@ -363,6 +648,7 @@ textarea:focus-visible {
   display: none;
 }
 
+/* End on transform: none so animated cards release their stacking context and open menus float cleanly */
 @keyframes ob-fade-up {
   from {
     opacity: 0;
@@ -370,7 +656,7 @@ textarea:focus-visible {
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
@@ -379,7 +665,7 @@ textarea:focus-visible {
     transform: translateX(100%);
   }
   to {
-    transform: translateX(0);
+    transform: none;
   }
 }
 
@@ -398,8 +684,18 @@ textarea:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
+    animation-iteration-count: 1 !important;
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Prevent infinite rotation flicker under reduced motion */
+  .ob-spinner {
+    animation: none !important;
+    opacity: 0.7;
   }
 }
