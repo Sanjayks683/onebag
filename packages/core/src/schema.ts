@@ -78,9 +78,9 @@ export const CATEGORY_COLORS: Record<CategoryId, string> = {
   skincare: '#1b6f52',
   makeup: '#b22e5f',
   haircare: '#7f5236',
-  fragrance: '#a66a1d',
+  fragrance: '#8c5612',
   accessories: '#525a6e',
-  jewelry: '#c08a24',
+  jewelry: '#8f620f',
   home: '#4e6b4f',
   other: '#766a5e',
 };
@@ -134,6 +134,15 @@ export interface FabricInfo {
   note: string | null;
 }
 
+export interface PricePoint {
+  at: number;
+  priceMinor: number;
+}
+
+export type ItemAvailability = 'in_stock' | 'out_of_stock' | 'unknown';
+
+export type ThemePreference = 'auto' | 'light' | 'dark';
+
 export interface AlternateOffer {
   merchant: string;
   title: string;
@@ -144,7 +153,7 @@ export interface AlternateOffer {
   unitSize?: UnitSize | null;
   unitPriceMinor: number | null;
   savingsMinor: number | null;
-  source: 'serpapi' | 'serper' | 'searxng' | 'manual' | 'sample';
+  source: 'serpapi' | 'serper' | 'searxng' | 'manual' | 'sample' | 'observed' | 'in_bag';
   fetchedAt: number;
 }
 
@@ -231,6 +240,14 @@ export interface CartItemRecord {
   priceCheckedAt?: number;
   /** Where the page's source shows this price, for stores without official price data. */
   priceSpots?: string[];
+  /** Historical price observations for sparkline and all-time-low checks. */
+  priceHistory?: PricePoint[];
+  /** Optional shopper-set target price alert threshold in minor units. */
+  targetPriceMinor?: number;
+  /** Last observed stock availability for this item. */
+  availability?: ItemAvailability;
+  /** Timestamp when availability was last checked. */
+  availabilityCheckedAt?: number;
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
@@ -248,9 +265,15 @@ export interface OverlapGroup {
 
 export interface RoutineConflict {
   id: string;
-  severity: 'high' | 'caution' | 'duplicate' | 'compatible';
+  severity: 'high' | 'caution' | 'info' | 'duplicate' | 'compatible';
   title: string;
   detail: string;
+  /** Optional translation template key for localized rendering of parameterized conflicts. */
+  titleKey?: string;
+  /** Optional translation template key for localized detail copy. */
+  detailKey?: string;
+  /** Optional interpolation params paired with `titleKey`/`detailKey`. */
+  conflictParams?: Record<string, string | number>;
   itemIds: string[];
   actives: string[];
 }
@@ -260,6 +283,8 @@ export interface OneBagSettings {
   /** When the shopper agreed to OneBag reading store pages. Until then it does nothing on any page. */
   agreedAt: number | null;
   language: 'auto' | 'en' | 'hi';
+  /** Appearance preference: follow system, light, or dark. */
+  theme?: ThemePreference;
   /** Look at saved products' pages about once a day. Null until the shopper has been asked. */
   priceWatch: boolean | null;
   displayCurrency: CurrencyCode;
@@ -273,6 +298,7 @@ export interface OneBagSettings {
 export const DEFAULT_SETTINGS: OneBagSettings = {
   agreedAt: null,
   language: 'auto',
+  theme: 'auto',
   priceWatch: null,
   displayCurrency: 'INR',
   region: 'in',
@@ -292,12 +318,14 @@ export interface ExtractedProductCandidate {
   priceMinor?: number | null;
   /** The price depends on the size and this one may not be the shopper's size. */
   priceVaries?: boolean;
+  /** True when `priceMinor` arrived in hundredths without a known currency (e.g. Shopify /cart/add.js). */
+  priceInHundredths?: boolean;
   mrpMinor?: number | null;
   currency?: string | null;
   quantity?: number;
-  /** `quantity` is the line's full quantity in the store cart, not the amount just added. */
-/** Everything written in the store's cart row, for matching it when the name isn't exactly the same. */
+  /** Everything written in the store's cart row, for matching it when the name isn't exactly the same. */
   rowText?: string;
+  /** `quantity` is the line's full quantity in the store cart, not the amount just added. */
   quantityIsTotal?: boolean;
   gtin?: string | null;
   sku?: string | null;
@@ -308,6 +336,8 @@ export interface ExtractedProductCandidate {
   description?: string | null;
   specsText?: string | null;
   ingredientsRaw?: string | null;
+  /** Stock availability read from structured data or meta tags. */
+  availability?: ItemAvailability;
   source: CaptureSource;
   confidence: number;
 }
@@ -360,15 +390,20 @@ export function getItemLineTotalMinor(item: Pick<CartItemRecord, 'priceMinor' | 
 }
 
 /** Human-friendly label summarizing multiple sizes/variants on one card (e.g. "2 sizes · M, L"). */
-export function formatVariantSummary(variants: ItemVariantLine[]): string {
+export function formatVariantSummary(
+  variants: ItemVariantLine[],
+  translate?: (key: string, vars?: Record<string, string | number>) => string,
+): string {
   if (variants.length === 0) return '';
   if (variants.length === 1) return variants[0]!.label;
   const allSizes = variants.every((v) =>
     /^(?:size\s+|uk\s+|us\s+|eu\s+)?(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|\d+(?:\.\d+)?)$/i.test(v.label.trim()),
   );
-  const word = allSizes ? 'sizes' : 'variants';
   const shortLabels = variants.map((v) => v.label.replace(/^size\s+/i, '').trim()).join(', ');
-  return `${variants.length} ${word} · ${shortLabels}`;
+  const prefix = translate
+    ? translate(allSizes ? '{n} size|{n} sizes' : '{n} variant|{n} variants', { n: variants.length })
+    : `${variants.length} ${allSizes ? 'sizes' : 'variants'}`;
+  return `${prefix} · ${shortLabels}`;
 }
 
 /** Only allow http/https external URLs — prevents javascript:/data:/vbscript: XSS sinks. */

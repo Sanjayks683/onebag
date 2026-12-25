@@ -1,5 +1,5 @@
 import { monogramPalette } from '@onebag/tokens';
-import { stableHash } from '../schema.ts';
+import { safeHttpUrl, stableHash } from '../schema.ts';
 
 export interface StoreSignature {
   accent: string;
@@ -216,7 +216,7 @@ export function extractInlineHeaderLogoSvg(doc: Document): string | null {
       if (clone.children.length === 0) continue;
       if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
       const markup = clone.outerHTML;
-      const isUnsafe = /<(?:script|foreignObject|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:|data:/i.test(markup);
+      const isUnsafe = /<(?:script|foreignObject|iframe|object|embed|animate|set|handler)\b|\son[a-z]+\s*=|javascript:|data:/i.test(markup);
       const isPureWhite = /fill\s*=\s*["'](?:#fff|#ffffff|white)["']/i.test(markup) && !/fill\s*=\s*["'](?:#[0-8a-d]|black|rgb\(\s*[0-9]{1,2}\s*,)/i.test(markup);
       if (markup.length > 16 && markup.length <= 24 * 1024 && !isUnsafe && !isPureWhite) {
         return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
@@ -226,6 +226,23 @@ export function extractInlineHeaderLogoSvg(doc: Document): string | null {
     }
   }
   return null;
+}
+
+const MAX_DATA_IMAGE_BYTES = 512 * 1024;
+const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|webp|gif|avif)(?:;[a-z0-9.+-]+=[^;,]*)*(?:;base64)?,/i;
+
+/**
+ * Only allow http(s) URLs or compact raster data URLs (png/jpeg/webp/gif/avif <= 512KB).
+ * Rejects unsanitized data:image/svg+xml payloads and oversized data URIs.
+ */
+export function isSafeImageUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/^data:/i.test(trimmed)) {
+    return trimmed.length <= MAX_DATA_IMAGE_BYTES && SAFE_RASTER_DATA_IMAGE_RE.test(trimmed);
+  }
+  return safeHttpUrl(trimmed) !== null;
 }
 
 /**
@@ -247,8 +264,11 @@ export function thumbnailUrl(imageUrl: string, width = 600): string {
 
 export function resolveUrl(href: string, base: string): string | null {
   try {
-    if (href.startsWith('data:image/')) return href;
-    const u = new URL(href, base);
+    const trimmed = href.trim();
+    if (/^data:/i.test(trimmed)) {
+      return isSafeImageUrl(trimmed) ? trimmed : null;
+    }
+    const u = new URL(trimmed, base);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
     return u.toString();
   } catch {

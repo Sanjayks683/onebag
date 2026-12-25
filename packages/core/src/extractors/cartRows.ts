@@ -1,7 +1,7 @@
 import type { ExtractedProductCandidate } from '../schema.ts';
 import { doesVariantLabelMatch } from './adapters.ts';
 import { isCartPagePath, isRemoveControl } from './domHeuristics.ts';
-import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
+import { CURRENCY_TOKEN_RE, CURRENCY_TOKEN_SOURCE, hasCurrencyToken, inferCurrencyFromOrigin, parsePrice } from './price.ts';
 import { resolveUrl } from './logo.ts';
 
 /**
@@ -173,10 +173,16 @@ function productPhoto(row: Element): HTMLImageElement | null {
   );
 }
 
+const PRICE_LEADING_RE = new RegExp(`^(?:${CURRENCY_TOKEN_SOURCE})\\s?\\d`, 'i');
+const AMOUNT_IN_TEXT_RE = new RegExp(
+  `(?:${CURRENCY_TOKEN_SOURCE})\\s?\\d[\\d.,]*|\\d[\\d.,]*\\s?(?:${CURRENCY_TOKEN_SOURCE})`,
+  'gi',
+);
+
 function readTitle(row: Element, plainText = false): string | null {
   const usable = (raw: string | null | undefined) => {
     const text = clean(raw);
-    return text.length >= 3 && text.length <= 200 && !ACTION_TEXT_RE.test(text) && !NOT_A_PRODUCT_RE.test(text) && /\p{L}{2}/u.test(text) && !/^(?:₹|rs\.?|\$|€|£)\s?\d/i.test(text) ? text : null;
+    return text.length >= 3 && text.length <= 200 && !ACTION_TEXT_RE.test(text) && !NOT_A_PRODUCT_RE.test(text) && /\p{L}{2}/u.test(text) && !PRICE_LEADING_RE.test(text) ? text : null;
   };
   const links = productLinks(row);
   const named = Array.from(row.querySelectorAll(TITLE_SEL)).filter((el) => !el.closest('label, select, button'));
@@ -198,7 +204,7 @@ function readTitle(row: Element, plainText = false): string | null {
   const texts = Array.from(row.querySelectorAll('*'))
     .filter((el) => el.childElementCount === 0 && !el.closest('button, label, select, svg, script, style, [role="button"]') && !isRowNoise(el))
     .flatMap((el) => usable(el.textContent) ?? [])
-    .filter((t) => t.length >= 6 && !NOT_A_NAME_RE.test(t) && !SIZE_LABEL_RE.test(t) && !BARE_SIZE_RE.test(t) && !/%|₹|\bRs\b|\boff\b|\d{3,}/i.test(t));
+    .filter((t) => t.length >= 6 && !NOT_A_NAME_RE.test(t) && !SIZE_LABEL_RE.test(t) && !BARE_SIZE_RE.test(t) && !/%|\boff\b|\d{3,}/i.test(t) && !CURRENCY_TOKEN_RE.test(t));
   return texts.length > 0 ? texts.reduce((a, b) => (b.length > a.length ? b : a)) : null;
 }
 
@@ -265,7 +271,7 @@ function readUnitPrice(row: Element, quantity: number | null, fallbackCurrency: 
     if (el.childElementCount > 1 || el.closest('del, s, strike, option, [class*="strike" i], [class*="compare" i], [class*="mrp" i], [class*="original" i]')) continue;
     // "70% ₹524": the discount stands in front of the price
     const text = spacedText(el).replace(/^[-−–(]*\d{1,2}\s?%\s*\)?\s*(?:off)?\s*/i, '');
-    if (text.length > 24 || !/\d/.test(text) || !/₹|\bRs\.?|\$|€|£|¥|\bAED\b|\bINR\b/i.test(text) || NOT_THE_PRICE_RE.test(text) || (spacedText(el.parentElement ?? el).length <= 40 && NOT_THE_PRICE_RE.test(spacedText(el.parentElement ?? el).replace(/\d+\s?%(?:\s*off)?/gi, '')))) continue;
+    if (text.length > 24 || !/\d/.test(text) || !hasCurrencyToken(text) || NOT_THE_PRICE_RE.test(text) || (spacedText(el.parentElement ?? el).length <= 40 && NOT_THE_PRICE_RE.test(spacedText(el.parentElement ?? el).replace(/\d+\s?%(?:\s*off)?/gi, '')))) continue;
     const parsed = parsePrice(text, null, fallbackCurrency);
     if (parsed) prices.push(parsed);
   }
@@ -299,7 +305,7 @@ function settlePrices(rows: CartRow[], unsure: Set<CartRow>, doc: Document): voi
   // Only amounts outside the rows can be the total
   const around = rows.reduce((text, r) => text.replace(r.text, ' '), spacedText(doc.body));
   const amounts = new Set(
-    Array.from(around.matchAll(/(?:₹|\bRs\.?|\bINR|\$|€|£|¥|\bAED)\s?\d[\d.,]*/gi), (m) => parsePrice(m[0], null, rows[0]?.currency ?? 'INR')?.priceMinor),
+    Array.from(around.matchAll(AMOUNT_IN_TEXT_RE), (m) => parsePrice(m[0], null, rows[0]?.currency ?? 'INR')?.priceMinor),
   );
   const known = rows.every((r) => r.priceMinor !== null && r.quantity !== null);
   const sum = (each: (r: CartRow) => number) => rows.reduce((n, r) => n + each(r), 0);

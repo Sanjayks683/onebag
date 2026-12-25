@@ -41,11 +41,49 @@ function aboutCart(words: string[]): boolean {
   return words.some((w) => CART_WORDS.has(w)) && !words.some((w) => OTHER_WORDS.has(w));
 }
 
+const SECOND_LEVEL_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk',
+  'co.in', 'net.in', 'org.in', 'gen.in', 'firm.in', 'ind.in', 'ac.in', 'gov.in',
+  'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au',
+  'co.jp', 'ne.jp', 'or.jp', 'go.jp', 'ac.jp',
+  'co.nz', 'net.nz', 'org.nz', 'govt.nz',
+  'co.za', 'org.za', 'net.za', 'gov.za',
+  'co.kr', 'ne.kr', 'or.kr', 'go.kr',
+  'com.br', 'net.br', 'org.br', 'gov.br',
+  'com.sg', 'net.sg', 'org.sg',
+  'com.hk', 'org.hk', 'net.hk',
+  'com.my', 'net.my', 'org.my',
+  'com.mx', 'org.mx', 'gob.mx',
+  'com.tr', 'net.tr', 'org.tr',
+  'com.ar', 'net.ar', 'org.ar',
+  'com.tw', 'net.tw', 'org.tw',
+  'com.cn', 'net.cn', 'org.cn',
+  'co.id', 'or.id', 'go.id', 'ac.id',
+  'co.th', 'in.th', 'or.th', 'go.th',
+  'com.ph', 'net.ph', 'org.ph',
+  'com.vn', 'net.vn', 'org.vn',
+  'com.sa', 'net.sa', 'org.sa',
+  'com.ae', 'co.ae', 'net.ae',
+  'com.eg', 'net.eg', 'org.eg',
+  'com.ng', 'net.ng', 'org.ng',
+  'co.il', 'org.il', 'net.il',
+  'com.co', 'net.co', 'org.co',
+  'com.pe', 'net.pe', 'org.pe',
+  'com.ua', 'net.ua', 'org.ua',
+  'com.pl', 'net.pl', 'org.pl',
+]);
+
+const GENERIC_SLDS = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'ne', 'or', 'go']);
+
 /** "shop.example.co.in" and "api.example.co.in" belong together; an analytics service does not. */
 function siteOf(hostname: string): string {
-  const parts = hostname.toLowerCase().split('.');
-  if (parts.length <= 2 || /^[\d.]+$/.test(hostname)) return hostname.toLowerCase();
-  const keep = parts[parts.length - 1]!.length === 2 && parts[parts.length - 2]!.length <= 3 ? 3 : 2;
+  const host = hostname.toLowerCase();
+  const parts = host.split('.');
+  if (parts.length <= 2 || /^[\d.]+$/.test(host)) return host;
+  const lastTwo = parts.slice(-2).join('.');
+  const tld = parts[parts.length - 1]!;
+  const sld = parts[parts.length - 2]!;
+  const keep = SECOND_LEVEL_SUFFIXES.has(lastTwo) || (tld.length === 2 && GENERIC_SLDS.has(sld)) ? 3 : 2;
   return parts.slice(-keep).join('.');
 }
 
@@ -68,8 +106,14 @@ export function graphqlOperation(body: string): string | null {
  * field, WooCommerce's cart blocks as the paths of a batch.
  */
 export function formOperation(body: string): string | null {
-  const paths = /"requests"\s*:/.test(body) ? Array.from(body.matchAll(/"path"\s*:\s*"([^"]{1,200})"/g), (m) => m[1]!.split('/').pop()) : [];
-  if (paths.length > 0) return `mutation cart ${paths.slice(0, 5).join(' ')}`;
+  const fullPaths = /"requests"\s*:/.test(body)
+    ? Array.from(body.matchAll(/"path"\s*:\s*"([^"]{1,200})"/g), (m) => m[1]!)
+    : [];
+  const cartPaths = fullPaths.filter((p) => /cart|bag|basket|checkout/i.test(p));
+  if (cartPaths.length > 0) {
+    const names = cartPaths.map((p) => p.split('/').pop()).filter(Boolean);
+    if (names.length > 0) return `mutation cart ${names.slice(0, 5).join(' ')}`;
+  }
   const field = body.match(/(?:^|&)cartFormInput=([^&]{1,4000})/)?.[1];
   if (!field) return null;
   try {

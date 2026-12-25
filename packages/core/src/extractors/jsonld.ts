@@ -1,4 +1,4 @@
-import { decodeHtmlEntities, type ExtractedProductCandidate } from '../schema.ts';
+import { decodeHtmlEntities, type ExtractedProductCandidate, type ItemAvailability } from '../schema.ts';
 import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
 import { resolveUrl } from './logo.ts';
 
@@ -90,7 +90,14 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
     }
   }
 
-  // If ProductGroup has variants, use the one named in the URL or selected on the page
+  const fallbackCurrency = inferCurrencyFromOrigin(origin);
+  const parsedOfferMinor = (o: Record<string, unknown> | null | undefined): number | null => {
+    if (!o || o.price === undefined) return null;
+    const curr = typeof o.priceCurrency === 'string' ? o.priceCurrency : null;
+    return parsePrice(o.price as string | number, curr, fallbackCurrency)?.priceMinor ?? null;
+  };
+
+  // If ProductGroup has variants, let an explicit selectedVariantHint beat a stale ?variant= URL param
   let activeNode = productNode;
   let variantIsKnown = true;
   let priceVaries = false;
@@ -98,26 +105,28 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
     const variants = productNode.hasVariant.filter((v): v is Record<string, unknown> => Boolean(v) && typeof v === 'object');
     const urlVariant = readVariantParam(pageUrl);
     const matched =
-      (urlVariant && variants.find((v) => variantHasId(v, urlVariant))) ||
-      (selectedVariantHint?.trim() ? variants.find((v) => variantMatchesHint(v, selectedVariantHint)) : undefined);
+      (selectedVariantHint?.trim() ? variants.find((v) => variantMatchesHint(v, selectedVariantHint)) : undefined) ||
+      (urlVariant ? variants.find((v) => variantHasId(v, urlVariant)) : undefined);
     const inStock = variants.find((v) => String(pickOffer(v.offers)?.availability ?? '').toLowerCase().includes('instock'));
     const chosen = matched || inStock || variants[0];
     if (chosen) activeNode = { ...productNode, ...chosen };
     // Falling back to some in-stock size is fine for the price, but it is not the size the shopper picked
     variantIsKnown = Boolean(matched) || variants.length === 1;
-    const prices = new Set(variants.map((v) => String(pickOffer(v.offers)?.price ?? '')).filter(Boolean));
+    const prices = new Set(variants.map((v) => parsedOfferMinor(pickOffer(v.offers))).filter((p): p is number => p !== null));
     priceVaries = !variantIsKnown && prices.size > 1;
   }
 
-  const offer = pickOffer(activeNode.offers);
-  if (Array.isArray(activeNode.offers)) {
-    priceVaries ||= new Set(activeNode.offers.map((o) => String((o as Record<string, unknown> | null)?.price ?? '')).filter(Boolean)).size > 1;
+  const offerPick = pickOfferWithHint(activeNode.offers, selectedVariantHint);
+  const offer = offerPick.offer;
+  if (Array.isArray(activeNode.offers) && !offerPick.matchedHint) {
+    const offerPrices = new Set(
+      activeNode.offers
+        .map((o) => parsedOfferMinor(o && typeof o === 'object' ? (o as Record<string, unknown>) : null))
+        .filter((p): p is number => p !== null),
+    );
+    priceVaries ||= offerPrices.size > 1;
   }
-  if (offer?.price === undefined && offer?.lowPrice !== undefined && offer.highPrice !== undefined) {
-    priceVaries ||= Number(offer.lowPrice) !== Number(offer.highPrice);
-  }
-  const fallbackCurrency = inferCurrencyFromOrigin(origin);
-  const priceSpecs = (Array.isArray(offer?.priceSpecification) ? offer.priceSpecification : [offer?.priceSpecification]).filter(
+  const priceSpecs = (Array.isArray(offer?.priceSpecification) ? offer?.priceSpecification : [offer?.priceSpecification]).filter(
     (p): p is Record<string, unknown> => Boolean(p) && typeof p === 'object',
   );
   const isListPrice = (p: Record<string, unknown>) => /list|msrp|srp|strikethrough|regular/i.test(String(p.priceType ?? ''));
@@ -125,6 +134,15 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
   const listPrice = priceSpecs.find((p) => isListPrice(p) && p.price !== undefined);
   const specCurrency = [salePrice, listPrice].map((p) => p?.priceCurrency).find((c): c is string => typeof c === 'string');
   const offerCurrency = typeof offer?.priceCurrency === 'string' ? offer.priceCurrency : (specCurrency ?? null);
+
+  if (offer?.price === undefined && offer?.lowPrice !== undefined && offer.highPrice !== undefined) {
+    const low = parsePrice(offer.lowPrice as string | number, offerCurrency, fallbackCurrency);
+    const high = parsePrice(offer.highPrice as string | number, offerCurrency, fallbackCurrency);
+    if (low && high) {
+      priceVaries ||= low.priceMinor !== high.priceMinor;
+    }
+  }
+
   const parsedPrice = parsePrice(
     (offer?.price ?? offer?.lowPrice ?? salePrice?.price) as string | number | null | undefined,
     offerCurrency,
@@ -161,6 +179,7 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
   const chosen = (v: unknown) => (typeof v === 'string' && v.trim() && !/[,;|]/.test(v) ? v.trim() : null);
   const size = chosen(activeNode.size);
   const variantParts = [chosen(activeNode.color), size && `Size ${size}`].filter(Boolean);
+  const availability = parseAvailability(offer?.availability);
 
   return {
     orgName,
@@ -184,10 +203,19 @@ export function extractFromJsonLd(doc: Document, pageUrl: string, selectedVarian
       schemaCategory: typeof activeNode.category === 'string' ? activeNode.category : null,
       breadcrumbs,
       description: typeof activeNode.description === 'string' ? decodeHtmlEntities(activeNode.description) : null,
+      ...(availability ? { availability } : {}),
       source: 'json-ld',
       confidence: parsedPrice ? 0.9 : 0.72,
     },
   };
+}
+
+function parseAvailability(raw: unknown): ItemAvailability | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (/(?:out[-_\s]?of[-_\s]?stock|sold[-_\s]?out|discontinued|unavailable|^oos$)/i.test(lower)) return 'out_of_stock';
+  if (/(?:in[-_\s]?stock|instock|available|pre[-_\s]?order|limited[-_\s]?availability|online[-_\s]?only)/i.test(lower)) return 'in_stock';
+  return 'unknown';
 }
 
 function collectEntities(node: unknown, out: Record<string, unknown>[]): void {
@@ -226,6 +254,7 @@ function variantMatchesHint(v: Record<string, unknown>, hint: string): boolean {
   const clean = (x: unknown) => String(x ?? '').toLowerCase().replace(/^(?:size|colou?r|shade)\s*:?\s*/, '').replace(/\s+/g, ' ').trim();
   const options = [clean(v.size), clean(v.color)].filter(Boolean);
   const wanted = hint.split(/[/·,|]/).map(clean).filter(Boolean);
+  if (wanted.length === 0) return false;
   if (options.length > 0) return wanted.every((w) => options.includes(w));
   const name = ` ${clean(v.name).replace(/[^\p{L}\p{N}.]+/gu, ' ')} `;
   return wanted.every((w) => name.includes(` ${w.replace(/[^\p{L}\p{N}.]+/gu, ' ').trim()} `));
@@ -239,17 +268,24 @@ function readTypes(entity: Record<string, unknown>): string[] {
 }
 
 function pickOffer(offers: unknown): Record<string, unknown> | null {
-  if (!offers) return null;
+  return pickOfferWithHint(offers).offer;
+}
+
+function pickOfferWithHint(
+  offers: unknown,
+  selectedVariantHint?: string | null,
+): { offer: Record<string, unknown> | null; matchedHint: boolean } {
+  if (!offers) return { offer: null, matchedHint: false };
   if (Array.isArray(offers)) {
-    const inStock = offers.find(
-      (o) =>
-        o &&
-        typeof o === 'object' &&
-        String((o as Record<string, unknown>).availability ?? '').toLowerCase().includes('instock'),
-    );
-    return ((inStock ?? offers[0]) as Record<string, unknown>) ?? null;
+    const valid = offers.filter((o): o is Record<string, unknown> => Boolean(o) && typeof o === 'object');
+    if (selectedVariantHint?.trim()) {
+      const matched = valid.find((o) => variantMatchesHint(o, selectedVariantHint));
+      if (matched) return { offer: matched, matchedHint: true };
+    }
+    const inStock = valid.find((o) => String(o.availability ?? '').toLowerCase().includes('instock'));
+    return { offer: inStock ?? valid[0] ?? null, matchedHint: false };
   }
-  return typeof offers === 'object' ? (offers as Record<string, unknown>) : null;
+  return { offer: typeof offers === 'object' ? (offers as Record<string, unknown>) : null, matchedHint: false };
 }
 
 function readImage(image: unknown, origin: string): string | null {
@@ -266,8 +302,8 @@ function readImage(image: unknown, origin: string): string | null {
   }
   if (image && typeof image === 'object') {
     const rec = image as Record<string, unknown>;
-    if (typeof rec.url === 'string') return resolveUrl(rec.url, origin);
-    if (typeof rec.contentUrl === 'string') return resolveUrl(rec.contentUrl, origin);
+    if (typeof rec.url === 'string') return readImage(rec.url, origin);
+    if (typeof rec.contentUrl === 'string') return readImage(rec.contentUrl, origin);
   }
   return null;
 }
@@ -289,10 +325,69 @@ export function safeOrigin(url: string): string {
   }
 }
 
+function readHtmlMeta(html: string, names: string[]): string | null {
+  const wanted = new Set(names.map((n) => n.toLowerCase()));
+  for (const tagMatch of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = tagMatch[0];
+    const keyMatch = tag.match(/\b(?:property|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    const key = (keyMatch?.[1] ?? keyMatch?.[2] ?? keyMatch?.[3] ?? '').trim().toLowerCase();
+    if (!key || !wanted.has(key)) continue;
+    const contentMatch = tag.match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const val = (contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? '').trim();
+    if (val) return decodeHtmlEntities(val);
+  }
+  return null;
+}
+
 /** Product data from a page's source text, for looking at a page without opening it. */
 export function extractFromHtml(html: string, pageUrl: string, variantHint?: string | null): ExtractedProductCandidate | null {
   const scripts = Array.from(html.matchAll(/<script\b[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi), (m) => ({ textContent: m[1] }));
-  if (scripts.length === 0) return null;
-  // The reader only ever asks a page for these scripts
-  return extractFromJsonLd({ querySelectorAll: () => scripts } as unknown as Document, pageUrl, variantHint).candidate;
+  const ldCandidate =
+    scripts.length > 0
+      ? extractFromJsonLd({ querySelectorAll: () => scripts } as unknown as Document, pageUrl, variantHint).candidate
+      : null;
+
+  const metaAvailability = parseAvailability(readHtmlMeta(html, ['product:availability', 'og:availability']));
+  if (ldCandidate?.priceMinor) {
+    return !ldCandidate.availability && metaAvailability ? { ...ldCandidate, availability: metaAvailability } : ldCandidate;
+  }
+
+  // Fallback to OpenGraph / product meta tags when JSON-LD is missing or lacks price
+  const origin = safeOrigin(pageUrl);
+  const fallbackCurrency = inferCurrencyFromOrigin(origin);
+  const priceAmount = readHtmlMeta(html, ['product:price:amount', 'og:price:amount']);
+  const priceCurrency = readHtmlMeta(html, ['product:price:currency', 'og:price:currency']);
+  const parsedPrice = priceAmount ? parsePrice(priceAmount, priceCurrency, fallbackCurrency) : null;
+  const ogTitle = readHtmlMeta(html, ['og:title', 'twitter:title']);
+  const ogType = readHtmlMeta(html, ['og:type'])?.toLowerCase() ?? '';
+  const ogImage = readHtmlMeta(html, ['og:image:secure_url', 'og:image']);
+  const ogBrand = readHtmlMeta(html, ['product:brand', 'og:brand']);
+
+  if (ldCandidate) {
+    return {
+      ...ldCandidate,
+      priceMinor: parsedPrice?.priceMinor ?? ldCandidate.priceMinor,
+      currency: parsedPrice?.currency ?? priceCurrency ?? ldCandidate.currency,
+      title: ldCandidate.title ?? ogTitle,
+      availability: ldCandidate.availability ?? metaAvailability,
+    };
+  }
+
+  if (!parsedPrice && !(ogType.includes('product') && ogTitle)) {
+    return null;
+  }
+
+  return {
+    origin,
+    productUrl: pageUrl,
+    title: ogTitle,
+    brand: ogBrand,
+    imageUrl: ogImage ? readImage(ogImage, origin) : null,
+    priceMinor: parsedPrice?.priceMinor ?? null,
+    currency: parsedPrice?.currency ?? priceCurrency ?? fallbackCurrency,
+    quantity: 1,
+    ...(metaAvailability ? { availability: metaAvailability } : {}),
+    source: 'opengraph',
+    confidence: parsedPrice ? 0.78 : 0.55,
+  };
 }

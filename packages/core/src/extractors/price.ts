@@ -4,7 +4,7 @@ export interface ParsedPrice {
   raw: string;
 }
 
-// Ordered: prefixed dollars ("C$", "A$") must be tried before the bare "$".
+// Ordered: prefixed dollars ("C$", "A$", "R$") must be tried before the bare "$".
 const CURRENCY_TOKENS: Array<{ source: string; code: string }> = [
   { source: '₹|\\bINR\\b|\\bRs\\.?|\\bRupees?\\b', code: 'INR' },
   { source: '£|\\bGBP\\b', code: 'GBP' },
@@ -25,33 +25,98 @@ const CURRENCY_TOKENS: Array<{ source: string; code: string }> = [
   { source: '\\bSAR\\b', code: 'SAR' },
   { source: '\\bQAR\\b', code: 'QAR' },
   { source: '\\bKWD\\b', code: 'KWD' },
+  { source: '\\bBHD\\b', code: 'BHD' },
+  { source: '\\bOMR\\b', code: 'OMR' },
+  { source: '\\bJOD\\b', code: 'JOD' },
+  { source: '\\bTND\\b', code: 'TND' },
+  { source: '\\bIDR\\b', code: 'IDR' },
+  { source: '₫|\\bVND\\b', code: 'VND' },
+  { source: '(?<![A-Z])R\\$|\\bBRL\\b', code: 'BRL' },
+  { source: '₺', code: 'TRY' },
+  { source: '\\bCLP\\b', code: 'CLP' },
   { source: '\\$|\\bUSD\\b', code: 'USD' },
 ];
+/** Case-sensitive / digit-adjacent tokens that collide with ordinary English words ("try", "cop"). */
+const CONTEXT_CURRENCY_MATCHERS: Array<{ re: RegExp; code: string }> = [
+  { re: /\bTRY\s*(?=\d)|(?<=\d)\s*TRY\b/, code: 'TRY' },
+  { re: /\bARS\s*(?=\d)|(?<=\d)\s*ARS\b/, code: 'ARS' },
+  { re: /\bCOP\s*(?=\d)|(?<=\d)\s*COP\b/, code: 'COP' },
+  { re: /\bRp\.?\s*(?=\d)/i, code: 'IDR' },
+];
 const CURRENCY_MATCHERS = CURRENCY_TOKENS.map(({ source, code }) => ({ re: new RegExp(source, 'i'), code }));
-const ANY_CURRENCY = CURRENCY_TOKENS.map((t) => `(?:${t.source})`).join('|');
-const CURRENCY_BEFORE_RE = new RegExp(`(?:${ANY_CURRENCY})[\\s:]*$`, 'i');
+export const CURRENCY_TOKEN_SOURCE = CURRENCY_TOKENS.map((t) => `(?:${t.source})`).join('|');
+export const CURRENCY_TOKEN_RE = new RegExp(CURRENCY_TOKEN_SOURCE, 'i');
+const CURRENCY_BEFORE_RE = new RegExp(`(?:${CURRENCY_TOKEN_SOURCE}|\\b(?:TRY|ARS|COP)\\b|\\bRp\\.?)[\\s:]*$`, 'i');
 /** "-₹500" is a discount or a slip of the keyboard, never what something costs. */
-const NEGATIVE_RE = new RegExp(`^[-−]\\s*(?:${ANY_CURRENCY})?\\s*\\d`, 'i');
-const CURRENCY_AFTER_RE = new RegExp(`^\\s*(?:${ANY_CURRENCY})`, 'i');
+const NEGATIVE_RE = new RegExp(`^[-−]\\s*(?:${CURRENCY_TOKEN_SOURCE})?\\s*\\d`, 'i');
+const CURRENCY_AFTER_RE = new RegExp(`^\\s*(?:${CURRENCY_TOKEN_SOURCE}|\\b(?:TRY|ARS|COP)\\b)`, 'i');
 
-export const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'KRW', 'VND', 'CLP', 'ISK', 'PYG', 'UGX', 'XAF', 'XOF', 'XPF', 'RWF']);
-const THREE_DECIMAL_CURRENCIES = new Set(['KWD', 'BHD', 'OMR', 'JOD', 'TND']);
+export const ZERO_DECIMAL_CURRENCIES = new Set([
+  'JPY', 'KRW', 'VND', 'IDR', 'CLP', 'ISK', 'PYG', 'UGX', 'XAF', 'XOF', 'XPF', 'RWF',
+]);
+export const THREE_DECIMAL_CURRENCIES = new Set(['KWD', 'BHD', 'OMR', 'JOD', 'TND']);
+/** Currencies where "." with 3 trailing digits is a thousands grouping separator (e.g. "1.299 €", "Rp 150.000"). */
+const DOT_THOUSANDS_CURRENCIES = new Set([
+  'EUR', 'IDR', 'VND', 'BRL', 'TRY', 'ARS', 'CLP', 'COP', 'DKK', 'NOK', 'SEK', 'PLN',
+]);
 /** Currencies whose price strings never use a plain space as the thousands separator. */
 const NO_SPACE_GROUPING = new Set(['INR', 'USD', 'GBP', 'JPY', 'AED', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD']);
 
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  INR: '₹',
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  JPY: '¥',
+  KRW: '₩',
+  CHF: 'CHF',
+  AUD: 'A$',
+  CAD: 'C$',
+  NZD: 'NZ$',
+  SGD: 'S$',
+  HKD: 'HK$',
+  AED: 'AED',
+  SAR: 'SAR',
+  QAR: 'QAR',
+  KWD: 'KWD',
+  BHD: 'BHD',
+  OMR: 'OMR',
+  JOD: 'JOD',
+  TND: 'TND',
+  PLN: 'PLN',
+  SEK: 'SEK',
+  NOK: 'NOK',
+  DKK: 'DKK',
+  BRL: 'R$',
+  TRY: '₺',
+  VND: '₫',
+  IDR: 'Rp',
+};
+
+export function currencySymbol(currency: string): string {
+  const code = (currency || 'INR').toUpperCase();
+  return CURRENCY_SYMBOLS[code] ?? code;
+}
+
 export function hasCurrencyToken(text: string): boolean {
-  return CURRENCY_MATCHERS.some((t) => t.re.test(text));
+  return CURRENCY_TOKEN_RE.test(text) || CONTEXT_CURRENCY_MATCHERS.some((t) => t.re.test(text));
 }
 
 export function detectCurrency(text: string, fallback = 'INR'): string {
   for (const token of CURRENCY_MATCHERS) {
     if (token.re.test(text)) return token.code;
   }
+  for (const token of CONTEXT_CURRENCY_MATCHERS) {
+    if (token.re.test(text)) return token.code;
+  }
   return fallback.toUpperCase();
 }
 
 export function minorMultiplier(currency: string): number {
-  return ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase()) ? 1 : 100;
+  const code = currency.toUpperCase();
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) return 1;
+  if (THREE_DECIMAL_CURRENCIES.has(code)) return 1000;
+  return 100;
 }
 
 /**
@@ -59,7 +124,9 @@ export function minorMultiplier(currency: string): number {
  * (¥1,000 arrives as 100000), so those have to be scaled back down.
  */
 export function shopifyAmountToMinor(amount: number, currency: string | null | undefined): number {
-  return currency && ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase()) ? Math.round(amount / 100) : Math.round(amount);
+  if (!currency) return Math.round(amount);
+  const mult = minorMultiplier(currency);
+  return mult === 100 ? Math.round(amount) : Math.round((amount / 100) * mult);
 }
 
 /** Pick the number that sits next to a currency sign; otherwise the first number that isn't a percentage. */
@@ -82,12 +149,19 @@ function normalizeSingleSeparator(token: string, sep: '.' | ',', currency: strin
   const tail = parts[parts.length - 1] ?? '';
   if (parts.length > 2) return parts.join('');
   const looksGrouped = tail.length === 3 && head.length <= 3 && Number(head) >= 1;
-  if (looksGrouped && !(sep === '.' && THREE_DECIMAL_CURRENCIES.has(currency))) return parts.join('');
+  if (sep === '.') {
+    const dotThousands =
+      DOT_THOUSANDS_CURRENCIES.has(currency) ||
+      (tail !== '000' && ZERO_DECIMAL_CURRENCIES.has(currency));
+    if (looksGrouped && dotThousands) return parts.join('');
+    return `${head}.${tail}`;
+  }
+  if (looksGrouped) return parts.join('');
   return `${head}.${tail}`;
 }
 
 /**
- * Parse locale-aware price strings into integer minor units (paise/cents/yen).
+ * Parse locale-aware price strings into integer minor units (paise/cents/yen/fils).
  * Handles: "₹1,299", "Rs. 1,299.50", "$1,299.00", "1.299,00 €", "1 299,00 €", "CHF 1'299.00", "¥4500", "20% off ₹999".
  */
 export function parsePrice(
@@ -152,25 +226,28 @@ export function parsePrice(
 export function formatMoney(priceMinor: number, currency: string, opts?: { compact?: boolean }): string {
   const code = (currency || 'INR').toUpperCase();
   const mult = minorMultiplier(code);
+  const decimals = mult === 1000 ? 3 : mult === 100 ? 2 : 0;
   const safeMinor = Number.isFinite(priceMinor) ? priceMinor : 0;
   const amount = safeMinor / mult;
   const locale = code === 'INR' ? 'en-IN' : code === 'EUR' ? 'de-DE' : 'en-US';
-  const showDecimals = !opts?.compact && mult > 1 && Math.round(Math.abs(safeMinor)) % mult !== 0;
+  const showDecimals = !opts?.compact && decimals > 0 && Math.round(Math.abs(safeMinor)) % mult !== 0;
+  const digits = showDecimals ? decimals : 0;
   try {
     return new Intl.NumberFormat(locale, {
       style: 'currency',
       currency: code,
-      minimumFractionDigits: showDecimals ? 2 : 0,
-      maximumFractionDigits: showDecimals ? 2 : 0,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(amount);
   } catch {
-    return `${code} ${amount.toFixed(showDecimals ? 2 : 0)}`;
+    return `${code} ${amount.toFixed(digits)}`;
   }
 }
 
 const TLD_CURRENCY: Record<string, string> = {
   in: 'INR', uk: 'GBP', us: 'USD', ae: 'AED', jp: 'JPY', ca: 'CAD', au: 'AUD', nz: 'NZD', sg: 'SGD', hk: 'HKD',
   ch: 'CHF', se: 'SEK', no: 'NOK', dk: 'DKK', pl: 'PLN', kr: 'KRW', sa: 'SAR', qa: 'QAR', kw: 'KWD',
+  bh: 'BHD', om: 'OMR', jo: 'JOD', tn: 'TND', id: 'IDR', vn: 'VND', br: 'BRL', tr: 'TRY', ar: 'ARS', cl: 'CLP', co: 'COP',
   eu: 'EUR', de: 'EUR', fr: 'EUR', es: 'EUR', it: 'EUR', nl: 'EUR', be: 'EUR', at: 'EUR', ie: 'EUR', pt: 'EUR',
   fi: 'EUR', gr: 'EUR', lu: 'EUR', sk: 'EUR', si: 'EUR', ee: 'EUR', lv: 'EUR', lt: 'EUR', hr: 'EUR',
 };

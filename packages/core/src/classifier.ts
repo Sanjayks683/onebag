@@ -104,43 +104,49 @@ const CATEGORY_RULES: Array<{ category: CategoryId; re: RegExp }> = [
   },
   {
     category: 'makeup',
-    re: /\b(lipstick|lip\s+(?:butter|oil|gloss|balm|liner|tint|cheek|scrub|mask|plumper|stain|crayon|kit)|foundation|concealer|mascara|blush|bronzer|highlighter|primer|eyeshadow|eye\s*shadow|kajal|eyeliner|brow\s*gel|setting\s*(?:spray|powder)|compact\s*powder|cushion\s*foundation|nail\s*(?:polish|paint|lacquer|enamel|colou?r)|rouge|makeup|cosmetics)\b/i,
+    // Keep bare "blush" out of this early pass so color-named garments ("Blush Pink Dress") match clothes first
+    re: /\b(lipstick|lip\s+(?:butter|oil|gloss|balm|liner|tint|cheek|scrub|mask|plumper|stain|crayon|kit)|foundation|concealer|mascara|(?:liquid|cream|powder|cheek|soft\s*pinch|baked|stick|mineral|tinted|velvet|matte|dewy|glow)\s+blush|blusher|bronzer|highlighter|primer|eyeshadow|eye\s*shadow|kajal|eyeliner|brow\s*gel|setting\s*(?:spray|powder)|compact\s*powder|cushion\s*foundation|nail\s*(?:polish|paint|lacquer|enamel|colou?r)|rouge|makeup|cosmetics)\b/i,
+  },
+  {
+    category: 'haircare',
+    re: /\b(shampoo|conditioner|hair\s+(?:[a-z-]+\s+){0,2}(?:mask|oil|serum|spray|gel|mist|butter|cream|wax|brush|dryer|colou?r|tonic|cleanser|treatment)|hair\s*(?:mask|oil|serum|spray|gel|mist|butter|cream|wax|brush|dryer|colou?r)|leave-in|scalp|bond\s*repair|dry\s*shampoo|haircare)\b/i,
   },
   {
     category: 'skincare',
     re: /\b(serum|cleanser|face\s*wash|moisturi[sz]er|sunscreen|spf\s*\d+|retinol|retinal|niacinamide|hyaluronic|salicylic|glycolic|lactic|mandelic|azelaic|kojic|arbutin|tranexamic|panthenol|benzoyl|centella|cica|snail\s*mucin|toner|essence|eye\s*cream|face\s*cream|day\s*cream|night\s*cream|gel\s*cream|barrier\s*cream|repair\s*cream|sleeping\s*mask|clay\s*mask|sheet\s*mask|face\s*mask|face\s*mist|blackhead|whitehead|blemish|acne|pore|melting\s*water|exfoliant|peptide|ceramide|micellar|balm\s+cleanser|(?:body|hand|foot)\s*(?:lotion|butter|cream|wash|scrub|oil|milk|balm)|lotion|shower\s*gel|deodorant|skin\s*care|skincare)\b/i,
   },
   {
-    category: 'haircare',
-    re: /\b(shampoo|conditioner|hair\s*(?:mask|oil|serum|spray|gel|mist|butter|cream|wax|brush|dryer|colou?r|growth\s+serum)|leave-in|scalp|bond\s*repair|dry\s*shampoo|haircare)\b/i,
+    category: 'home',
+    re: /\b(candles?|diffuser|incense|room\s*spray|throw\s*blanket|blanket|quilt|pillow(?:case)?|cushion\s*cover|bed\s*sheets?|flat\s*sheet|towels?|curtains?|rugs?|tumblers?|water\s*bottle|flask|mugs?|planters?|lamps?|cushions?|coasters?|bedspread|duvet|linen\s*set|ceramic\s*mug|vase|home\s*decor)\b/i,
   },
   {
     category: 'fragrance',
     re: /\b(eau\s+de\s+parfum|eau\s+de\s+toilette|\bedp\b|\bedt\b|perfume|cologne|body\s*mist|fragrance|attar|oud|scent)\b/i,
   },
   {
-    category: 'jewelry',
-    re: /\b(earrings?|jhumkas?|necklace|pendant|bracelet|bangle|ring(?!\s*(?:light|binder))|anklet|choker|chain(?!\s*(?:strap|bag|handle))|studs?|hoops?|jewelry|jewellery)\b/i,
-  },
-  {
     category: 'accessories',
-    re: /\b(sunglasses|watch|belt|handbag|crossbody|tote\s*bag|shoulder\s*bag|sport\s*bag|backpack|wallet|card\s*holder|scarf|stole|gloves?|ties?|bow\s*tie|pocket\s*square|cufflinks?|umbrella|key\s*(?:chain|ring)|phone\s*case|eyewear|eyeglasses|goggles|cap(?![\s-]*sleeves?)|beanie|hat|hair\s*claw|scrunchie|duffel|luggage|suitcase|bag)\b/i,
+    re: /\b(sunglasses|watch|belt|handbag|crossbody|tote(?:\s*bag)?|shoulder\s*bag|sport\s*bag|backpack|wallet|card\s*holder|scarf|stole|gloves?|ties?|bow\s*tie|pocket\s*square|cufflinks?|umbrella|key\s*(?:chain|ring)|keyring|keychain|phone\s*case|eyewear|eyeglasses|goggles|cap(?![\s-]*sleeves?)|beanie|hat|hair\s*claw|scrunchie|duffel|luggage|suitcase|bag)\b/i,
   },
   {
-    category: 'home',
-    re: /\b(candles?|diffuser|incense|throw\s*blanket|blanket|quilt|pillow(?:case)?|cushion\s*cover|bed\s*sheets?|flat\s*sheet|towels?|curtains?|rugs?|tumblers?|water\s*bottle|flask|mugs?|planters?|lamps?|cushions?|coasters?|bedspread|duvet|linen\s*set|ceramic\s*mug|vase|home\s*decor)\b/i,
+    category: 'jewelry',
+    re: /\b(earrings?|jhumkas?|necklace|pendant|bracelet|bangle|ring(?!\s*[- ]?(?:light|binder|spun))|anklet|choker|chain(?!\s*(?:strap|bag|handle))|studs?|hoops?|jewelry|jewellery)\b/i,
   },
   {
     category: 'clothes',
     re: /\b(hoodie|sweatshirt|t-shirt|tshirt|tee|shirt|overshirt|shacket|polo|sweater|cardigan|knit|pullover|top|blouse|camisole|tank|jacket|coat|trench|blazer|bomber|puffer|windbreaker|windcheater|vest|jeans|denim|trousers?|pants?|chinos?|joggers?|track\s*pants?|tracksuit|cargo|shorts?|skirt|skort|dress|jumpsuit|romper|bodysuit|co-?ord|kurta|kurti|saree|lehenga|anarkali|salwar|palazzos?|sharara|socks?|bras?|bralettes?|briefs?|boxers?|panty|panties|underwear|lingerie|swimsuit|swimwear|bikini|pyjamas?|pajamas?|nightwear|night(?:gown|dress)|loungewear|robe|suits?|waistcoat|gilet|jersey|thermals?|tights|stockings|jeggings?|tunic|kimono|ghagra|dhoti|nehru\s*jacket|sherwani|bandhgala|dupatta|kaftan|shrug|poncho|henley|flannel|activewear|leggings|sports\s*bra|clothing|apparel)\b/i,
   },
+  {
+    // Bare "blush" fallback when no garment/shoe/accessory/home noun claimed it as a color
+    category: 'makeup',
+    re: /\bblush\b/i,
+  },
 ];
 
 const COLOR_RE =
-  /\b(washed\s+black|matte\s+black|off[- ]?white|ivory|cream|beige|ecru|taupe|camel|brown|chocolate|espresso|black|white|charcoal|grey|gray|navy|cobalt|blue|indigo|denim|sage|olive|forest|green|burgundy|wine|oxblood|maroon|red|crimson|rust|terracotta|pink|rose|mauve|coral|blush|lavender|lilac|purple|yellow|mustard|gold|silver|nude|berry)\b/i;
+  /\b(washed\s+black|matte\s+black|off[- ]?white|ivory|cream|beige|ecru|taupe|camel|brown|chocolate|espresso|black|onyx|white|charcoal|grey|gray|navy|cobalt|blue|indigo|denim|sage|olive|forest|green|burgundy|wine|oxblood|maroon|red|crimson|rust|terracotta|pink|rose|mauve|coral|blush|lavender|lilac|purple|yellow|mustard|gold|silver|nude|berry)\b/i;
 
 const ITEM_TYPE_RE =
-  /\b(hoodie|sweatshirt|t-shirt|tee|shirt|sweater|cardigan|jacket|coat|trench|blazer|jeans|trousers|pants|shorts|skirt|dress|kurta|sneakers|boots|loafers|heels|sandals|serum|cleanser|moisturizer|sunscreen|toner|lipstick|lip oil|lip gloss|blush|foundation|concealer|mascara|perfume|tote bag|sunglasses|earrings|necklace|watch)\b/i;
+  /\b(hoodie|sweatshirt|t-shirt|tee|shirt|sweater|cardigan|jacket|coat|trench|blazer|jeans|trousers|pants|chinos?|joggers?|leggings|shorts|skirt|dress|saree|kurta|kurti|sneakers|boots|loafers|heels|sandals|serum|cleanser|face\s*wash|moisturi[sz]er|sunscreen|toner|lipstick|lip\s+oil|lip\s+gloss|blush|foundation|concealer|mascara|perfume|tote\s+bag|tote|backpack|wallet|handbag|sunglasses|earrings|necklace|watch)\b/i;
 
 const SUBCATEGORY_PATTERNS: Array<{ sub: string; re: RegExp; step?: ItemAttributes['routineStep'] }> = [
   { sub: 'Cleanser', re: /\b(cleanser|face\s*wash|micellar|cleansing\s*balm)\b/i, step: 'cleanser' },
@@ -191,22 +197,26 @@ export function categorizeProduct(input: {
     matchCategory(fallbackContext) ??
     (hostMatch && !/gift[-_ ]?card|sock|lace|cleaner|bag|cap|tee|hoodie|shirt/i.test(input.title) ? 'footwear' : 'other');
 
+  const isRoutineCategory = category === 'skincare' || category === 'makeup';
   let subCategory: string | null = null;
   let routineStep: ItemAttributes['routineStep'];
   for (const p of SUBCATEGORY_PATTERNS) {
+    if (p.step && !isRoutineCategory) continue;
     if (p.re.test(input.title) || p.re.test(hay)) {
       subCategory = p.sub;
-      routineStep = p.step;
+      routineStep = isRoutineCategory ? p.step : undefined;
       break;
     }
   }
 
   const colorMatch = `${input.variantLabel ?? ''} ${input.title}`.match(COLOR_RE);
   const typeMatch = input.title.match(ITEM_TYPE_RE);
+  const rawItemType = typeMatch?.[1]?.toLowerCase().replace(/\s+/g, ' ');
+  const itemType = rawItemType === 'moisturiser' ? 'moisturizer' : rawItemType;
 
   const attributes: ItemAttributes = {
     color: colorMatch?.[1]?.toLowerCase(),
-    itemType: typeMatch?.[1]?.toLowerCase().replace(/\s+/g, ' '),
+    itemType,
     routineStep,
   };
 

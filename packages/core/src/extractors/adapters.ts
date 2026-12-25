@@ -1,5 +1,5 @@
 import { decodeHtmlEntities, type ExtractedProductCandidate, type PlatformKind } from '../schema.ts';
-import { inferCurrencyFromOrigin, minorMultiplier, parsePrice, shopifyAmountToMinor } from './price.ts';
+import { inferCurrencyFromOrigin, minorMultiplier, parsePrice, shopifyAmountToMinor, ZERO_DECIMAL_CURRENCIES } from './price.ts';
 import { resolveUrl } from './logo.ts';
 import { findCartInJson, isRefusal } from './cartJson.ts';
 import { isAddRequest } from './cartUrls.ts';
@@ -43,6 +43,26 @@ export function detectPlatformFromUrl(url: string): PlatformKind | null {
   return null;
 }
 
+const SHOPIFY_CART_KEYS = ['token', 'original_total_price', 'total_price', 'items_subtotal_price', 'requires_shipping'];
+const SHOPIFY_LINE_KEYS = [
+  'variant_id',
+  'product_title',
+  'final_price',
+  'final_line_price',
+  'featured_image',
+  'handle',
+  'requires_shipping',
+];
+
+function isShopifyCartPayload(data: Record<string, unknown>): boolean {
+  if (SHOPIFY_CART_KEYS.some((k) => k in data)) return true;
+  const rows = objects(data.items);
+  if (rows.length > 0) {
+    return rows.some((r) => SHOPIFY_LINE_KEYS.some((k) => k in r));
+  }
+  return typeof data.currency === 'string' && typeof data.item_count === 'number';
+}
+
 /** One Shopify line item (from /cart.js, /cart/change.js or /cart/add.js). */
 function parseShopifyLine(
   r: Record<string, unknown>,
@@ -63,6 +83,7 @@ function parseShopifyLine(
     // Products without choices are called "Default Title", or repeat their own name
     variantLabel: typeof r.variant_title === 'string' && r.variant_title !== 'Default Title' && r.variant_title !== title ? r.variant_title : null,
     priceMinor: cents !== null && cents > 0 ? shopifyAmountToMinor(cents, ctx.currency) : null,
+    priceInHundredths: cents !== null && cents > 0 && ctx.currency === null ? true : undefined,
     currency: ctx.currency,
     quantity: qty,
     // Shopify answers an add with the line's new total, not with the amount just added
@@ -132,10 +153,11 @@ export function parseCartSyncEvent(event: NetworkCartEvent): CartSyncAction {
 
   // 1. Shopify full-cart endpoints: /cart.js, /cart/change.js, /cart/update.js, /cart/clear.js
   if (/\/cart(?:\/(change|update|clear))?(\.js|\.json)?(\?|$)/i.test(url) && !/\/cart\/add/i.test(url)) {
-    if (/\/cart\/clear/i.test(url)) {
+    const isShopifyExt = /\/cart(?:\/(change|update|clear))?\.(?:js|json)(?:\?|$)/i.test(url);
+    if (/\/cart\/clear/i.test(url) && (isShopifyExt || (data && isShopifyCartPayload(data)))) {
       return { kind: 'snapshot', platform: 'shopify', items: [], totalCount: 0 };
     }
-    if (data && Array.isArray(data.items) && typeof data.item_count === 'number') {
+    if (data && Array.isArray(data.items) && typeof data.item_count === 'number' && isShopifyCartPayload(data)) {
       const currency = currencyCode(data.currency) ?? currencyCode(event.activeCurrency);
       const items = objects(data.items)
         .map((r) => parseShopifyLine(r, { origin, pageUrl, currency, confidence: 0.98 }))
@@ -247,7 +269,7 @@ export function parseNetworkCartEvent(event: NetworkCartEvent): ExtractedProduct
   if (/\/cart\/add(\.js|\.json)?/i.test(url)) {
     const currency = currencyCode(data.currency) ?? currencyCode(event.activeCurrency);
     const parsed = (Array.isArray(data.items) ? objects(data.items) : [data])
-      .filter((r) => ['variant_id', 'product_title', 'final_price', 'featured_image', 'handle'].some((k) => k in r))
+      .filter((r) => SHOPIFY_LINE_KEYS.some((k) => k in r))
       // Currency stays null if neither source has it, so JSON-LD wins in mergeCandidates
       .map((r) => parseShopifyLine(r, { origin, pageUrl, currency, confidence: 0.96 }))
       .filter((x): x is ExtractedProductCandidate => x !== null)
@@ -328,16 +350,16 @@ function variantTokens(label: string | null | undefined): string[] {
 }
 
 /**
- * Strict variant-label equality helper: prevents short labels like "S" or "M" from
+ * Strict symmetric variant-label equality helper: prevents short labels like "S" or "M" from
  * accidentally substring-matching "XS", "XL", or "Medium", and prevents "Rose" matching "Rosewater".
- * Option order and separators don't matter: "Black · Size M" equals "M / Black".
+ * Option order and separators don't matter: "Black · Size M" equals "M / Black", and "M" matches "Black / M" in either direction.
  */
 export function doesVariantLabelMatch(storedLabel: string | null | undefined, targetLabel: string | null | undefined): boolean {
   const a = variantTokens(storedLabel);
   const b = variantTokens(targetLabel);
   if (a.length === 0 || b.length === 0) return false;
-  // Every stored option has to appear in the target, which may carry extra context ("Black / M" for "M")
-  return a.length <= b.length && a.every((t) => b.includes(t));
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  return shorter.every((t) => longer.includes(t));
 }
 
 /** True when two labels have at least one option in common ("M" and "M / Slim"), so they may be the same variant. */
@@ -399,9 +421,37 @@ export function mergeCandidates(candidates: ExtractedProductCandidate[]): Extrac
     return base[key];
   };
 
-  const finalPrice = pick('priceMinor');
+  const priceSource = sorted.find((c) => c.priceMinor !== undefined && c.priceMinor !== null && c.priceMinor > 0);
+  let finalPrice = pick('priceMinor');
+  const finalCurrency = pick('currency');
+
+  // Rescale currency-less Shopify hundredths (e.g. ¥1,000 sent as 100000) once JSON-LD/DOM supplies JPY/KRW
+  if (
+    finalPrice &&
+    finalCurrency &&
+    ZERO_DECIMAL_CURRENCIES.has(finalCurrency.toUpperCase()) &&
+    priceSource &&
+    !priceSource.currency
+  ) {
+    if (priceSource.priceInHundredths) {
+      finalPrice = Math.round(finalPrice / 100);
+    } else if (priceSource.source === 'network') {
+      const scaled = Math.round(finalPrice / 100);
+      const corroborates = sorted.some(
+        (c) =>
+          c !== priceSource &&
+          c.currency?.toUpperCase() === finalCurrency.toUpperCase() &&
+          typeof c.priceMinor === 'number' &&
+          c.priceMinor > 0 &&
+          Math.abs(scaled - c.priceMinor) <= Math.max(1, c.priceMinor * 0.05),
+      );
+      if (corroborates) finalPrice = scaled;
+    }
+  }
+
   const rawMrp = pick('mrpMinor');
   const safeMrp = rawMrp && finalPrice && rawMrp > finalPrice ? rawMrp : null;
+  const priceVaries = priceSource ? priceSource.priceVaries : pick('priceVaries');
 
   return {
     origin: base.origin,
@@ -411,17 +461,21 @@ export function mergeCandidates(candidates: ExtractedProductCandidate[]): Extrac
     imageUrl: pick('imageUrl'),
     variantLabel: pick('variantLabel'),
     priceMinor: finalPrice,
+    priceVaries,
     mrpMinor: safeMrp,
-    currency: pick('currency'),
+    currency: finalCurrency,
     quantity: pick('quantity') ?? 1,
+    rowText: pick('rowText'),
     quantityIsTotal: base.quantityIsTotal,
     gtin: pick('gtin'),
     sku: pick('sku'),
+    category: pick('category'),
     schemaCategory: pick('schemaCategory'),
     breadcrumbs: pick('breadcrumbs') ?? [],
     description: pick('description'),
     specsText: pick('specsText'),
     ingredientsRaw: pick('ingredientsRaw'),
+    availability: pick('availability'),
     source: base.source,
     confidence: Math.max(...sorted.map((c) => c.confidence)),
   };

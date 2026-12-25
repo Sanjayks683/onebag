@@ -1,5 +1,5 @@
 import type { ExtractedProductCandidate } from '../schema.ts';
-import { inferCurrencyFromOrigin, parsePrice } from './price.ts';
+import { CURRENCY_TOKEN_SOURCE, hasCurrencyToken, inferCurrencyFromOrigin, parsePrice } from './price.ts';
 import { resolveUrl } from './logo.ts';
 import { safeOrigin } from './jsonld.ts';
 import { wordsOf } from './cartUrls.ts';
@@ -32,7 +32,14 @@ const MAYBE_ADD_RE = /^\s*(?:\+\s*)?(?:add|quick\s+(?:add|buy|shop)|buy\s*(?:it\
 const NEGATIVE_VERBS_RE =
   /\b(wishlist|wish\s*list|save\s+for\s+later|favou?rite|compare|notify\s+me|address|promo|coupon|voucher|review|filter|gift\s+card\s+balance|sign\s*in|subscribe|newsletter|email)\b/i;
 
-const PRICE_TOKEN_RE = /(?:₹|Rs\.?|\$|€|£|AED|¥)\s*\d[\d.,\s]*/i;
+const PRICE_TOKEN_RE = new RegExp(
+  `(?:${CURRENCY_TOKEN_SOURCE})\\s*\\d[\\d.,\\s]*|\\d[\\d.,\\s]*(?:${CURRENCY_TOKEN_SOURCE})`,
+  'i',
+);
+const NEAREST_PRICE_RE = new RegExp(
+  `^(?:(?:from|buy (?:at|for|now at)|now|price|only)\\s*:?\\s+)?(?:${CURRENCY_TOKEN_SOURCE})\\s?\\d[\\d.,\\s]*$|^\\d[\\d.,\\s]*\\s?(?:${CURRENCY_TOKEN_SOURCE}|kr)$`,
+  'i',
+);
 
 const SPECS_HEADING_RE = /(fabric|material|composition|care|ingredients?|inci|full\s+ingredients)/i;
 
@@ -208,9 +215,10 @@ function isScreenReaderOnly(el: Element): boolean {
 
 export function extractSelectedVariant(root: Element | Document): string | null {
   const parts: string[] = [];
-  for (const select of Array.from(root.querySelectorAll('select')).slice(0, 12)) {
+  const selects = Array.from(root.querySelectorAll('select')).filter((s) => !s.closest('header, nav, footer'));
+  for (const select of selects.slice(0, 12)) {
     const names = `${select.name} ${select.id} ${typeof select.className === 'string' ? select.className : ''} ${select.getAttribute('aria-label') ?? ''}`;
-    if (!/size|colou?r|shade|variant|variation|attribute/i.test(names) || select.closest('header, nav, footer')) continue;
+    if (!/size|colou?r|shade|variant|variation|attribute/i.test(names)) continue;
     const text = (select.selectedOptions[0]?.textContent ?? '').trim().replace(/\s+/g, ' ');
     if (select.value && text && text.length <= 28 && !/^(?:-|choose|select|pick|please)/i.test(text) && !parts.includes(text)) parts.push(text);
   }
@@ -223,17 +231,13 @@ export function extractSelectedVariant(root: Element | Document): string | null 
     '[aria-selected="true"]',
     '[data-selected="true"]',
   ];
+  const VARIANT_EXCLUDE_SEL =
+    'header, nav, footer, [role="tablist"], [role="menu"], [class*="carousel" i], [class*="slider" i], [class*="dots" i], [class*="pagination" i], [class*="recommend" i], [class*="upsell" i], [class*="accordion" i], [class*="vjs-" i], [class*="video-js" i], [class*="video-player" i], [class*="player" i], [class*="caption" i], [class*="subtitle" i], [class*="media-control" i]';
   for (const sel of parts.length >= 2 ? [] : activeSelectors) {
-    const nodes = Array.from(root.querySelectorAll(sel));
+    const nodes = Array.from(root.querySelectorAll(sel)).filter(
+      (node) => !isScreenReaderOnly(node) && !node.closest(VARIANT_EXCLUDE_SEL),
+    );
     for (const node of nodes.slice(0, 12)) {
-      if (isScreenReaderOnly(node)) continue;
-      if (
-        node.closest(
-          'header, nav, footer, [role="tablist"], [role="menu"], [class*="carousel" i], [class*="slider" i], [class*="dots" i], [class*="pagination" i], [class*="recommend" i], [class*="upsell" i], [class*="accordion" i], [class*="vjs-" i], [class*="video-js" i], [class*="video-player" i], [class*="player" i], [class*="caption" i], [class*="subtitle" i], [class*="media-control" i]',
-        )
-      ) {
-        continue;
-      }
       const rawTxt = (node.getAttribute('aria-label') || node.textContent || '').trim().replace(/\s+/g, ' ');
       const cleaned = rawTxt
         .replace(/^(?:select|choose|pick)\s+/i, '')
@@ -361,9 +365,10 @@ export function extractFromDom(
 
   // Image — pick highest-res real product photo (supports srcset, picture>source, data-zoom-image, lazy attrs)
   const imgCandidates: Array<{ url: string; score: number }> = [];
-  const pictureSources = Array.from(scope.querySelectorAll('picture source[srcset]'));
+  const pictureSources = Array.from(scope.querySelectorAll('picture source[srcset]')).filter(
+    (source) => !source.closest('header, nav, footer'),
+  );
   for (const source of pictureSources.slice(0, 12)) {
-    if (source.closest('header, nav, footer')) continue;
     const best = pickLargestFromSrcset(source.getAttribute('srcset'));
     const normalized = best ? normalizeTemplateImageUrl(best.url) : null;
     const resolved = normalized ? resolveUrl(normalized, origin) : null;
@@ -372,9 +377,8 @@ export function extractFromDom(
     }
   }
 
-  const imgs = Array.from(scope.querySelectorAll('img'));
+  const imgs = Array.from(scope.querySelectorAll('img')).filter((img) => !img.closest('header, nav, footer'));
   for (const img of imgs.slice(0, 30)) {
-    if (img.closest('header, nav, footer')) continue;
     const srcsetBest = pickLargestFromSrcset(img.getAttribute('srcset') || img.getAttribute('data-srcset'));
     const rawCandidate =
       img.getAttribute('data-zoom-image') ||
@@ -461,8 +465,10 @@ export function readPageCurrency(doc: Document): string | null {
 
 /** Brand name shown with the product, skipping section headings such as "From the Brand". */
 function extractBrand(scope: Document | Element): string | null {
-  for (const el of Array.from(scope.querySelectorAll('[itemprop="brand"], #bylineInfo, [class*="brand" i]')).slice(0, 12)) {
-    if (el.closest('header, nav, footer')) continue;
+  const nodes = Array.from(scope.querySelectorAll('[itemprop="brand"], #bylineInfo, [class*="brand" i]')).filter(
+    (el) => !el.closest('header, nav, footer'),
+  );
+  for (const el of nodes.slice(0, 12)) {
     const text = (el.getAttribute('content') || el.textContent || '')
       .replace(/\s+/g, ' ')
       .trim()
@@ -714,7 +720,8 @@ export function saysCartIsEmpty(text: string): boolean {
 export function isRemoveFromCartButton(el: Element | null, pathname: string): boolean {
   if (!el) return false;
   const tag = el.tagName.toLowerCase();
-  if (!['button', 'a', 'input', 'span'].includes(tag)) return false;
+  const role = el.getAttribute('role')?.toLowerCase();
+  if (!['button', 'a', 'input', 'span'].includes(tag) && role !== 'button') return false;
   const inCartContext = isCartPagePath(pathname) || Boolean(el.closest(CART_CONTAINER_SEL));
   if (!inCartContext) return false;
   return isRemoveControl(el) || (isSingleControl(el) && CLEAR_CART_RE.test(`${el.textContent ?? ''} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('value') ?? ''}`));

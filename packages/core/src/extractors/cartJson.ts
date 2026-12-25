@@ -1,5 +1,5 @@
-import type { ExtractedProductCandidate } from '../schema.ts';
-import { parsePrice } from './price.ts';
+import { decodeHtmlEntities, type ExtractedProductCandidate } from '../schema.ts';
+import { hasCurrencyToken, parsePrice } from './price.ts';
 import { resolveUrl } from './logo.ts';
 
 /**
@@ -35,8 +35,11 @@ const MAX_DEPTH = 9;
 /** Lists come plain, wrapped as {edges:[{node}]} or {nodes:[]}, or keyed by id. */
 function asList(value: unknown, key: string): Obj[] | null {
   if (Array.isArray(value)) {
+    if (value.length === 0) return [];
     const objects = value.filter(isObj);
-    return objects.length === value.length ? objects.map((o) => (isObj(o.node) ? o.node : o)) : null;
+    if (objects.length === 0) return null;
+    if (!value.every((v) => isObj(v) || v === null || v === undefined)) return null;
+    return objects.map((o) => (isObj(o.node) ? o.node : o));
   }
   if (!isObj(value)) return null;
   if (Array.isArray(value.edges)) return asList(value.edges, key);
@@ -98,7 +101,8 @@ function readPrice(parts: Obj[], ctx: CartContext): { priceMinor: number; curren
       if (typeof v !== 'string' && typeof v !== 'number') continue;
       const parsed = parsePrice(v, currency ?? ctx.pageCurrency, ctx.fallbackCurrency);
       // A guessed currency stays open, so what the product page says can fill it in
-      if (parsed) return { priceMinor: parsed.priceMinor, currency: currency || ctx.pageCurrency || typeof v === 'string' ? parsed.currency : null };
+      const hasExplicitCurrency = Boolean(currency || ctx.pageCurrency || (typeof v === 'string' && hasCurrencyToken(v)));
+      if (parsed) return { priceMinor: parsed.priceMinor, currency: hasExplicitCurrency ? parsed.currency : null };
     }
   }
   return null;
@@ -158,7 +162,7 @@ function readTitle(parts: Obj[]): string | null {
   for (const part of product ? [product, ...parts] : parts) {
     // Some stores put the name itself under "product"
     const title = readText(part, TITLE_KEYS) ?? (typeof part.product === 'string' ? part.product.trim() : null);
-    if (title && title.length >= 2 && !/^\d+$/.test(title)) return title;
+    if (title && title.length >= 2 && !/^\d+$/.test(title)) return decodeHtmlEntities(title);
   }
   return null;
 }
@@ -180,12 +184,13 @@ function readLine(line: Obj, ctx: CartContext): ExtractedProductCandidate | null
     url = (slug && `/${slug.replace(/^\//, '')}`) ?? (handle ? `/products/${handle}` : null);
   }
   const image = readImage(parts);
+  const rawBrand = parts.map((p) => (isObj(p.brand) ? readText(p.brand, ['name']) : readText(p, ['brand', 'brandName', 'brand_name', 'vendor']))).find(Boolean) ?? null;
   return {
     origin: ctx.origin,
     // Empty when the store didn't say: better no link than a link to the wrong product
     productUrl: (url && resolveUrl(url, ctx.origin)) || '',
     title,
-    brand: parts.map((p) => (isObj(p.brand) ? readText(p.brand, ['name']) : readText(p, ['brand', 'brandName', 'brand_name', 'vendor']))).find(Boolean) ?? null,
+    brand: rawBrand ? decodeHtmlEntities(rawBrand) : null,
     imageUrl: image ? resolveUrl(image, ctx.origin) : null,
     variantLabel: readVariant(line, parts),
     priceMinor: price?.priceMinor ?? null,
@@ -199,7 +204,7 @@ function readLine(line: Obj, ctx: CartContext): ExtractedProductCandidate | null
 }
 
 /** Some stores quote each line for all its units together. The amounts next to the list, such as the total, tell which. */
-function settleLinePrices(lines: ExtractedProductCandidate[], json: unknown, list: unknown): void {
+function settleLinePrices(lines: ExtractedProductCandidate[], json: unknown, list: unknown, fallbackCurrency: string): void {
   if (!lines.some((l) => (l.quantity ?? 1) > 1) || lines.some((l) => !l.priceMinor)) return;
   const amounts = new Set<number>();
   const queue: unknown[] = [json];
@@ -208,7 +213,7 @@ function settleLinePrices(lines: ExtractedProductCandidate[], json: unknown, lis
     if (v === list) continue;
     if (v && typeof v === 'object') queue.push(...Object.values(v));
     else if (typeof v === 'number' || (typeof v === 'string' && v.length <= 24 && /\d/.test(v))) {
-      const parsed = parsePrice(v, lines[0]!.currency, 'INR');
+      const parsed = parsePrice(v, lines[0]!.currency, fallbackCurrency);
       if (parsed) amounts.add(parsed.priceMinor);
     }
   }
@@ -230,12 +235,15 @@ export function findCartInJson(json: unknown, ctx: CartContext): JsonCart | null
 
     const list = asList(value, key);
     if (list) {
-      const lines = list.map((o) => readLine(o, ctx));
+      const parsed = list.map((o) => readLine(o, ctx));
+      const valid = parsed.filter((l): l is ExtractedProductCandidate => l !== null);
       const listy = /item|line|product|entr|cart|bag|basket|content/i.test(key);
-      if (list.length === 0 ? listy : lines.every((l) => l !== null)) {
+      // Skip non-product rows (shipping fee, gift wrap, dividers) instead of aborting the whole cart
+      const usable = list.length === 0 ? listy : valid.length >= 1 && (listy || valid.length >= Math.ceil(list.length / 2));
+      if (usable) {
         // The biggest list wins; an empty one only counts when nothing else looks like a cart
-        const score = list.length * 10 + (listy ? 5 : 0) - depth;
-        if (!best || score > best.score) best = { lines: lines as ExtractedProductCandidate[], owners, score, list: value };
+        const score = valid.length * 10 + (listy ? 5 : 0) - depth;
+        if (!best || score > best.score) best = { lines: valid, owners, score, list: value };
         continue;
       }
     }
@@ -250,7 +258,7 @@ export function findCartInJson(json: unknown, ctx: CartContext): JsonCart | null
   if (!best) return null;
 
   const lines = best.lines.filter((l) => l.quantity !== 0);
-  settleLinePrices(lines, json, best.list);
+  settleLinePrices(lines, json, best.list, ctx.fallbackCurrency);
   const units = lines.reduce((s, l) => s + (l.quantity ?? 1), 0);
   // The total stands next to the list, or in a little summary of its own: {cart_count: {total_count: 2}}
   const summaries = best.owners.flatMap((o) => Object.entries(o).flatMap(([k, v]) => (isObj(v) && /count|summary|total/i.test(k) && !NOT_CART_KEY_RE.test(k) ? [v] : [])));
