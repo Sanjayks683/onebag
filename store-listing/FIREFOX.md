@@ -2,7 +2,7 @@
 
 This is for [addons.mozilla.org](https://addons.mozilla.org/developers/), Mozilla's store for Firefox add-ons. One upload serves both phones and computers. The Chrome steps are in [LISTING.md](LISTING.md).
 
-Mozilla is [moving to a new Developer Hub](https://blog.mozilla.org/addons/2026/11/20/unveiling-the-all-new-firefox-add-on-developer-hub/) this month, so some buttons may have other names or places than described here. Rules checked on 24 December 2026.
+Mozilla is [moving to a new Developer Hub](https://blog.mozilla.org/addons/2026/11/20/unveiling-the-all-new-firefox-add-on-developer-hub/) this month, so some buttons may have other names or places than described here. Rules checked on 26 December 2026.
 
 ## To settle before uploading
 
@@ -20,26 +20,30 @@ Mozilla's submission guide mentions no fee, unlike Chrome's.
 
 ## 2. Make the two files
 
-**The add-on.** Use Node 22 and the exact version of the code that you will hand in as source:
+Commit the release first so the source archive matches the exact code you are building. Use Node 22:
 
 ```bash
 npm ci
 npm run build:firefox
+npm run audit:bundle:firefox
+npm run pack:release
 ```
 
-Open `apps/extension/dist-firefox`, select everything **inside** it, and compress that to `onebag-firefox-0.1.0.zip`. `manifest.json` must be at the top of the zip, not in a folder.
+`npm run pack:release` verifies version parity across manifests and writes deterministic archives plus `release/SHA256SUMS.txt`:
 
-**The source code.** Mozilla requires it because the build tool shortens and combines the code. First push that same version. Then, on [the GitHub page](https://github.com/Sanjayks683/onebag), choose **Code → Download ZIP** and rename the file to `onebag-source-0.1.0.zip`. It holds everything a reviewer needs, including `package-lock.json`, the build scripts and the README with the build steps. Don't add `node_modules` or the built folders.
+- **The add-on:** `release/onebag-firefox-v0.2.0.zip` — packaged straight from `apps/extension/dist-firefox` with `manifest.json` at the top of the zip.
+- **The source code:** `release/onebag-source-v0.2.0.zip` — exported from committed `HEAD` via `git archive` (no `node_modules` or built folders). Mozilla requires source code because Vite and esbuild shorten and combine the code.
+- **Chrome archive:** `release/onebag-chrome-v0.2.0.zip` — created alongside it for Chrome Web Store uploads.
 
 A reviewer builds it again and compares: ["There must be no differences."](https://extensionworkshop.com/documentation/publish/source-code-submission/) Every new version needs its source again. Only a small group of Mozilla reviewers can see this file, though OneBag's code is public anyway.
 
 ## 3. Upload
 
-1. In the [Developer Hub](https://addons.mozilla.org/developers/), choose **Submit a New Add-on**.
+1. In the [Developer Hub](https://addons.mozilla.org/developers/), choose **Submit a New Add-on** (or upload a new version on the existing add-on).
 2. Choose **On this site** (see [Listed or unlisted](#listed-or-unlisted)).
-3. Select `onebag-firefox-0.1.0.zip`. Errors have to be fixed first. Warnings don't stop you, but read them.
+3. Select `release/onebag-firefox-v0.2.0.zip`. Errors have to be fixed first. Warnings don't stop you, but read them.
 4. Under compatible platforms, tick **Firefox** and **Firefox for Android**. OneBag's file already names Android, so it may be filled in for you. The oldest version is 142 for both.
-5. When asked whether you need to provide source code, answer **Yes** and add `onebag-source-0.1.0.zip`.
+5. When asked whether you need to provide source code, answer **Yes** and add `release/onebag-source-v0.2.0.zip`.
 
 ## 4. Describe the add-on
 
@@ -76,26 +80,29 @@ Shop in Firefox as you normally do. When you add something to a store's bag, it 
 **What you can do**
 
 - See everything you're thinking of buying, across stores, with the full total
-- Hear when something gets cheaper, if you turn that on
-- Set a reminder before the last day to return something you bought
-- See which size you usually take at a store
-- Save items for later, add notes, and set a monthly budget
-- Notice when two items are much alike, or skincare products are better not used together
-- Share your list with a friend
+- Switch between Bag, Saved, and Insights right in the popup, and choose light or Warm Espresso dark mode (Auto, Light, Dark)
+- Track local price history, set a target price, check a price on demand, or hear when an item gets cheaper or comes back in stock
+- Compare similar items side by side ("Which one stays?") and step through stores with a guided checkout checklist, saved promo codes, and free-shipping progress bars
+- Spot better prices locally across stores in your bag or as you browse
+- Set a reminder before the last day to return something you bought, and see which size you usually take at a store
+- Save items for later, add notes, set a monthly budget, and notice skincare products better not used together
+- Share your list with a friend, paste a friend's shared list, or export compact backups, passphrase-encrypted backups, and CSV spreadsheets
+- Turn on optional daily exchange rates for multi-currency bags (off by default)
 - Look back at what you bought and what you paid
-- Use it in English or Hindi
+- Use it in English, Hindi, Spanish, or French
 
 **What stays with you, and what is sent**
 
-There is no account, and there are no ads. Your bag is saved in this browser, on this device, and is never sent to the makers of OneBag. To do its work, OneBag does contact others:
+There is no account, and there are no ads. Your bag is saved in this browser, on this device, and is never sent to the makers of OneBag. Private browsing windows are left alone. To do its work (only if you allow it in Firefox's data prompt), OneBag may contact others:
 
 - The store you are on: OneBag may ask it what is in your bag, and it loads product photos and logos from the store or its image service.
-- Stores you saved something from, only if you turn price checks on: OneBag opens those product pages about once a day, without your sign-in or cookies.
+- Stores you saved something from, only if you turn price checks on or press "Check price now": OneBag opens those product pages about once a day (or on demand), without your sign-in or cookies.
+- Public exchange-rate feeds, only if you turn on "Update exchange rates daily" in Settings: fetches public USD rates about once a day without cookies or any personal or bag data.
 - Open Beauty Facts, a public database, only if you press "Find ingredients": it receives the product's barcode.
 
 **Good to know**
 
-- Your phone and your computer each keep their own bag. They don't sync. To move a bag, use Export Backup on one and Import Backup on the other, in Settings.
+- Your phone and your computer each keep their own bag. They don't sync. To move a bag, use Export Backup (plain, compact, or passphrase-encrypted) on one and Import Backup on the other, in Settings.
 - OneBag only sees shopping you do in this browser, not in a store's own app.
 - Price checks and reminders only come while Firefox is running.
 - OneBag works with many online stores, but not every one. If a store isn't picked up, add the product yourself, or press "This store isn't working?" to report it.
@@ -115,7 +122,7 @@ You could shop at any store, so OneBag has to be able to notice "Add to bag" on 
 
 ```text
 WHAT IT DOES
-OneBag keeps one list of the products a shopper has put in the bags of different online stores. No account or test login is needed.
+OneBag keeps one list of the products a shopper has put in the bags of different online stores. No account or test login is needed. Private windows are excluded (incognito: "not_allowed").
 
 TO TEST
 1. Install. A welcome page opens. OneBag reads nothing until "Agree and start" is pressed.
@@ -123,27 +130,29 @@ TO TEST
 3. Android: Firefox menu > Extensions > OneBag. Computer: the toolbar button. The product is in the list.
 Without shopping: Settings > See Example Bag.
 
-WHY ALL WEBSITES
-Shoppers can use any online store and there is no fixed list of them. Content scripts look for store pages and notice products being added to, changed in or removed from the store's bag. Pages that don't look like a store are left alone. The background script loads product photos and logos from stores' image hosts and, if turned on, saved product pages.
+WHY ALL WEBSITES AND activeTab
+Shoppers can use any online store and there is no fixed list of them. Content scripts look for store pages and notice products being added to, changed in or removed from the store's bag. Pages that don't look like a store are left alone. activeTab is used when the shopper opens OneBag to manually add the current tab's product, check for missed items on an open store bag page, or draft a store compatibility report. The background script loads product photos and logos from stores' image hosts, checks saved product pages when enabled or requested, and fetches public USD exchange rates only when opted in.
 
 WHAT LEAVES THE DEVICE
-There is no OneBag server and no analytics. Nothing is sent to the developer.
+There is no OneBag server and no analytics. Nothing is sent to the developer. All background network requests below are gated on Firefox's built-in data consent (mayShare() in apps/extension/src/sharing.ts).
 - Current store: OneBag may request the shopper's current bag from the site they are on (same origin, as the store's own pages do). See apps/extension/src/content/store-cart.ts.
 - Photos and logos: loaded from the store or its image host, without cookies. See apps/extension/src/background.ts.
-- Price checks: off by default. If turned on, saved product pages are requested about once a day, without cookies. See apps/extension/src/priceWatch.ts.
+- Price checks: daily checks are off by default; "Check price now" runs on demand. Both request saved product pages without cookies to check price and stock availability. See apps/extension/src/priceWatch.ts.
+- Live exchange rates: off by default. If enabled ("Update exchange rates daily" or "Refresh rates"), fetches public USD rates from open.er-api.com (fallback api.frankfurter.dev) without cookies or user data. See packages/core/src/insights/fxRates.ts and apps/extension/src/priceWatch.ts.
 - Open Beauty Facts: a product's barcode, only when "Find ingredients" is pressed. See packages/core/src/beauty/skincare.ts.
 - Compare links open a search with the product's name in a new tab, only when pressed.
 
 BUILD
 The code is bundled and minified by Vite and esbuild, both open source. Nothing is obfuscated and no remote code is loaded.
-Built on Windows 11 with Node 22. Node is at https://nodejs.org. All packages come from npm, at the versions in package-lock.json.
+Built on Linux / Windows with Node 22 (replace with the exact OS you built on). Node is at https://nodejs.org. All packages come from npm, at the versions in package-lock.json.
 In the top folder of the source package:
   npm ci
   npm run build:firefox
-Result: apps/extension/dist-firefox
+  npm run audit:bundle:firefox
+Result: apps/extension/dist-firefox (packaged deterministically via npm run pack:release).
 ```
 
-Change "Windows 11" or "Node 22" if you built it some other way. The notes must match what you really used. Mozilla's own test computer has another Node version, so don't leave this out.
+Replace "Linux / Windows" or "Node 22" with the exact OS and Node version you really built on. Mozilla's own test computer may have another Node version, so don't leave this out.
 
 ## Listed or unlisted
 
@@ -168,16 +177,17 @@ Every new Firefox add-on must say in its file what data it sends, and Firefox sh
 
 | What OneBag does | Fits Mozilla's group |
 |---|---|
-| Price checks: product addresses, asked for in the background | `browsingActivity` |
+| Price checks (daily or on-demand): product addresses, asked for in the background | `browsingActivity` |
 | Barcode to Open Beauty Facts | `websiteContent` |
 | Asking the store for the current bag, with the shopper's cookies | `websiteContent`, likely `browsingActivity` |
-| Loading photos and logos | Not settled by the sources. Read strictly, `websiteContent` |
+| Loading photos and logos in the background | Not settled by the sources. Read strictly, `websiteContent` |
+| Optional live exchange rates (`open.er-api.com` / `api.frankfurter.dev`, no user data) | Off by default and still gated behind consent |
 
 The groups are our reading. Mozilla's answer was about a different add-on.
 
 Mozilla lets some data go without asking when one clear press sends it. That can't cover price checks, photos or the bag request, which happen in the background. "Find ingredients" doesn't name Open Beauty Facts next to the button, so it doesn't clearly qualify either.
 
-**What OneBag does.** Its file lists "none" as required and both groups as optional. Firefox asks its own question when "Agree and start" is pressed, and again for price checks or "Find ingredients" if the answer was no. After a no, OneBag doesn't ask stores for the bag but reads it from the page, and price checks and ingredient lookups stay off.
+**What OneBag does.** Its file lists "none" as required and both groups as optional. Firefox asks its own question when "Agree and start" is pressed, and again for price checks, live exchange rates, or "Find ingredients" if the answer was no. After a no, OneBag doesn't ask stores for the bag, fetch photos or logos in the background, run price checks, fetch exchange rates, or look up ingredients; it still reads the page in front of you.
 
 - Mozilla's [guide](https://extensionworkshop.com/documentation/develop/firefox-builtin-data-consent/) shows exactly this mix of "none" and optional groups.
 

@@ -5,9 +5,19 @@ The order follows the developer dashboard. Images are in [images](images). For F
 ## Before you start
 
 1. Consider a new email address just for this. The account's address can't be changed later, and the contact address you verify is shown on the store page.
-2. Open the [developer dashboard](https://chrome.google.com/webstore/devconsole), accept the agreement and pay the one-time registration fee.
-3. On the **Account** page, fill in the publisher name (shown as "Offered by") and verify the contact email.
-4. Go to **Items**, add a new item and upload `onebag-0.1.0.zip`. Then fill in the tabs below.
+2. Build and package deterministic Chrome, Firefox, and source zips (plus `release/SHA256SUMS.txt`) from a clean committed tree with Node 22:
+
+   ```bash
+   npm ci
+   npm run build:firefox
+   npm run audit:bundle:firefox
+   npm run pack:release
+   ```
+
+   This writes `release/onebag-chrome-v0.2.0.zip`, `release/onebag-firefox-v0.2.0.zip`, `release/onebag-source-v0.2.0.zip`, and `release/SHA256SUMS.txt`.
+3. Open the [developer dashboard](https://chrome.google.com/webstore/devconsole), accept the agreement and pay the one-time registration fee.
+4. On the **Account** page, fill in the publisher name (shown as "Offered by") and verify the contact email.
+5. Go to **Items**, add a new item (or upload a new package on an existing item) and upload `release/onebag-chrome-v0.2.0.zip`. Then fill in the tabs below.
 
 ## Store listing tab
 
@@ -25,19 +35,20 @@ Shop as you normally do. When you add something to a store's bag, it appears in 
 
 WHAT YOU CAN DO
 • See everything you're thinking of buying, across stores, with the full total
-• Open OneBag in the side panel while you shop, or as a full page
-• Hear when something gets cheaper, if you turn that on
-• Set a reminder before the last day to return something you bought
-• See which size you usually take at a store
-• Save items for later, add notes, and set a monthly budget
-• Notice when two items are much alike, or skincare products are better not used together
-• Share your list with a friend
-• Look back at what you bought and what you paid
-• Undo a change with one click
-• Use it in English or Hindi
+• Open OneBag in the side panel (Bag, Saved, Insights) while you shop, or as a full page with keyboard shortcuts
+• Switch between light and Warm Espresso dark mode (Auto, Light, Dark)
+• Track local price history, set a target price, check a price on demand, or hear when an item gets cheaper or comes back in stock
+• Compare similar items side by side ("Which one stays?") and step through stores with a guided checkout checklist, saved promo codes, and free-shipping progress bars
+• Spot better prices locally across stores in your bag or as you browse
+• Set a reminder before the last day to return something you bought, and see which size you usually take at a store
+• Save items for later, add notes, set a monthly budget, and notice skincare products better not used together
+• Share your list with a friend, paste a friend's shared list, or export compact backups, passphrase-encrypted backups, and CSV spreadsheets
+• Turn on optional daily exchange rates for multi-currency bags (off by default)
+• Look back at what you bought and what you paid, and undo changes with one click
+• Use it in English, Hindi, Spanish, or French
 
 PRIVATE BY DESIGN
-There is no account, and there are no ads. Your bag is saved in your own browser and is never sent to the makers of OneBag.
+There is no account, and there are no ads. Your bag is saved in your own browser and is never sent to the makers of OneBag. Incognito windows are left alone.
 
 GOOD TO KNOW
 • OneBag works with many online stores, but not every one. If a store isn't picked up, add the product yourself from the side panel, or press "This store isn't working?" to report it.
@@ -70,6 +81,12 @@ OneBag keeps one combined list of the products a shopper has put in the bags of 
 
 **Why each permission is needed**
 
+activeTab
+
+```text
+Reads the address and title of the tab the shopper is currently looking at when they open OneBag to add the current product manually, check for missed items on a store's bag page, or create a store compatibility report.
+```
+
 sidePanel
 
 ```text
@@ -85,19 +102,19 @@ Shows a store's icon next to its items when the store's own logo can't be loaded
 alarms
 
 ```text
-Wakes OneBag up now and then for two things the user turns on: checking whether a saved product got cheaper, and a reminder before the last day to return a purchase.
+Wakes OneBag up now and then for things the user turns on: checking whether a saved product got cheaper, hit a target price, or came back in stock; reminding before the last day to return a purchase; and refreshing public USD exchange rates once a day if live rates are enabled.
 ```
 
 notifications
 
 ```text
-Shows those two messages: a saved product got cheaper, or a purchase can only be returned for a few more days.
+Shows those opt-in alerts: a saved product got cheaper, reached a target price, or came back in stock, or a purchase can only be returned for a few more days.
 ```
 
 Host permission (all websites)
 
 ```text
-Shoppers can use any online store, and there is no fixed list of them. OneBag needs to run on store pages to notice when a product is added to, changed in or removed from the store's bag, and to read that product's name, size, price and photo. It also loads product photos and store logos so they can be shown in the list, and, if the user turns price checks on, the pages of products they saved. Nothing is read until the user agrees on the welcome page that opens after installing. Pages that don't look like a store are left alone. Everything is saved in the user's browser and nothing is sent to the developer.
+Shoppers can use any online store, and there is no fixed list of them. OneBag needs to run on store pages to notice when a product is added to, changed in or removed from the store's bag, and to read that product's name, size, price, availability and photo. It also loads product photos and store logos so they can be shown in the list, checks saved product pages without cookies when the user turns on daily price checks or presses "Check price now", and fetches public USD exchange rates without cookies only if the user turns on daily exchange rates in Settings. Nothing is read until the user agrees on the welcome page that opens after installing. Pages that don't look like a store are left alone, and incognito windows are never accessed (incognito: "not_allowed"). Everything is saved in the user's browser and nothing is sent to the developer.
 ```
 
 **Remote code:** No, I am not using remote code.
