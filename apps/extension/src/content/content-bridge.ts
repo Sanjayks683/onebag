@@ -10,6 +10,7 @@ import {
   detectPlatformFromUrl,
   domainToDisplayName,
   extractCartRowHints,
+  extractFreeShippingHint,
   extractFromDom,
   extractFromJsonLd,
   extractFromOpenGraph,
@@ -22,7 +23,9 @@ import {
   findCartAreas,
   findCartUrl,
   formatMoney,
+  getStoreQuirk,
   hasOpenChoice,
+  inferCurrencyFromOrigin,
   isAddRequest,
   isCartPagePath,
   isExplicitEmptyCartPage,
@@ -44,8 +47,8 @@ import {
   saysAdded,
   saysCartIsEmpty,
   scoreLifestyleStore,
-  setLanguage,
-  t,
+  setContentLanguage,
+  tContent,
   type CartItemRecord,
   type CartRow,
   type CartSyncAction,
@@ -280,7 +283,14 @@ function describeStore(
     logoUrls,
     platform: detectedPlatform,
     cartUrl: findCartUrl(document, window.location.origin, detectedPlatform),
-    ...(opts?.includeReturnDays ? { returnDays: readReturnDays((document.body?.innerText ?? '').slice(0, 60_000)) } : {}),
+    ...(opts?.includeReturnDays
+      ? {
+          returnDays:
+            readReturnDays((document.body?.innerText ?? '').slice(0, 60_000)) ??
+            getStoreQuirk(window.location.origin)?.returnDays ??
+            null,
+        }
+      : {}),
   };
 }
 
@@ -334,7 +344,7 @@ function showUndoToast(
   previousQty?: number,
   undo?: { mode?: string; variantLabel?: string; previousQty?: number },
 ): void {
-  showToast(t('Added · {title}', { title }), '#C9975A', { type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty, undo });
+  showToast(tContent('Added · {title}', { title }), '#C9975A', { type: 'ONEBAG_UNDO_ITEM', itemId, merged, previousQty, undo });
 }
 
 /**
@@ -429,6 +439,7 @@ function sendCart(
 ): void {
   // Judged before its bag had loaded: what is in it says best what the store sells
   if (options.addMissing && !siteActive && cart.items.length > 0) runClassification(cart.items.map((i) => i.title).join(' '));
+  if (cart.items.length > 0) scanFreeShippingHint(cart.items);
   const addMissing = options.addMissing && (siteActive || options.evenDismissed === true);
   chrome.runtime.sendMessage(
     {
@@ -460,6 +471,94 @@ function addRows(rows: CartRow[], evenDismissed: boolean): void {
 
 /** The store's bag as last heard from the store itself, for offering to bring it over. */
 let heardCart: ExtractedProductCandidate[] | null = null;
+/** Throttles `ONEBAG_STORE_SHIPPING_HINT` to at most once per page visit per origin. */
+let sentShippingHintOrigin = '';
+
+function bagSubtotalMinor(
+  items: ReadonlyArray<{ priceMinor?: number | null; quantity?: number | null; currency?: string | null }> | null | undefined,
+  currency: string,
+): number | null {
+  if (!items || items.length === 0) return null;
+  const target = currency.toUpperCase();
+  let sum = 0;
+  for (const item of items) {
+    if (!item.priceMinor || !Number.isFinite(item.priceMinor) || item.priceMinor <= 0) return null;
+    if (item.quantity === null) return null;
+    const qty = item.quantity === undefined ? 1 : Math.round(item.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) return null;
+    const itemCur = item.currency?.trim().toUpperCase();
+    if (itemCur && itemCur !== target) return null;
+    sum += Math.round(item.priceMinor) * qty;
+  }
+  return sum > 0 ? sum : null;
+}
+
+function readCartAreaText(): string {
+  const pathname = window.location.pathname;
+  const areas = findCartAreas(document, pathname, true);
+  if (areas.length === 0) return '';
+  const chunks: string[] = [];
+  let totalLen = 0;
+  for (const area of areas) {
+    const text = ((area as HTMLElement).innerText ?? area.textContent ?? '').trim();
+    if (!text) continue;
+    const slice = text.slice(0, Math.max(0, 8000 - totalLen));
+    if (slice) {
+      chunks.push(slice);
+      totalLen += slice.length;
+    }
+    if (totalLen >= 8000) break;
+  }
+  if (isCartPagePath(pathname) && totalLen < 8000 && areas[0] !== document.body && document.body) {
+    const banner = document.querySelector('header, [role="banner"], [class*="announcement" i], [class*="shipping" i]');
+    const bannerText = ((banner as HTMLElement | null)?.innerText ?? banner?.textContent ?? '').trim();
+    if (bannerText) chunks.push(bannerText.slice(0, 8000 - totalLen));
+  }
+  return chunks.join(' ').trim();
+}
+
+/** Detect free-shipping thresholds from visible cart page or slide-out cart drawer copy (throttled once per visit per origin). */
+function scanFreeShippingHint(
+  knownItems?: ReadonlyArray<{ priceMinor?: number | null; quantity?: number | null; currency?: string | null }> | null,
+): void {
+  if (!started || (!siteActive && !isCartPagePath(window.location.pathname))) return;
+  const origin = window.location.origin;
+  if (!origin || origin === 'null' || sentShippingHintOrigin === origin) return;
+  const cartText = readCartAreaText();
+  if (!cartText) return;
+
+  const items = knownItems && knownItems.length > 0 ? knownItems : heardCart;
+  const fallbackCurrency =
+    items?.find((i) => i.currency)?.currency ||
+    platformHints.currency ||
+    readPageCurrency(document) ||
+    inferCurrencyFromOrigin(origin);
+  const hint = extractFreeShippingHint(cartText, fallbackCurrency);
+  if (!hint) return;
+
+  let thresholdMinor =
+    typeof hint.thresholdMinor === 'number' && Number.isFinite(hint.thresholdMinor) && hint.thresholdMinor > 0
+      ? Math.round(hint.thresholdMinor)
+      : null;
+  if (!thresholdMinor && typeof hint.remainingMinor === 'number' && Number.isFinite(hint.remainingMinor) && hint.remainingMinor > 0) {
+    const subtotal = bagSubtotalMinor(items, hint.currency);
+    if (subtotal && subtotal > 0) {
+      const implied = Math.round(subtotal + hint.remainingMinor);
+      if (Number.isSafeInteger(implied) && implied > 0) {
+        thresholdMinor = implied;
+      }
+    }
+  }
+  if (!thresholdMinor) return;
+
+  sentShippingHintOrigin = origin;
+  chrome.runtime.sendMessage(
+    { type: 'ONEBAG_STORE_SHIPPING_HINT', origin, thresholdMinor, currency: hint.currency },
+    () => {
+      void chrome.runtime.lastError;
+    },
+  );
+}
 
 /** What is in this store's bag right now, from the best source there is. Null when it can't be read from this page. */
 async function readWholeBag(): Promise<ExtractedProductCandidate[] | null> {
@@ -469,7 +568,9 @@ async function readWholeBag(): Promise<ExtractedProductCandidate[] | null> {
   }
   const rows = cartRowsToLines(readCartRows(document, window.location.href), window.location.origin);
   // An open bag is never older than what the store said before
-  return heardCart && (heardCart.length >= rows.length || canAskStore(detectedPlatform)) ? heardCart : rows.length > 0 ? rows : heardCart;
+  const bag = heardCart && (heardCart.length >= rows.length || canAskStore(detectedPlatform)) ? heardCart : rows.length > 0 ? rows : heardCart;
+  scanFreeShippingHint(bag);
+  return bag;
 }
 
 const OFFERED_KEY = 'onebag-offered';
@@ -485,8 +586,8 @@ async function offerWholeBag(): Promise<void> {
     const n = res?.missing ?? 0;
     // One that was just added is on its way in already
     if (n === 0 || waitingAdds.length > 0) return;
-    showToast(t("{n} item in your bag here isn't in OneBag yet|{n} items in your bag here aren't in OneBag yet", { n }), '#C9975A', undefined, {
-      label: t('Add all'),
+    showToast(tContent("{n} item in your bag here isn't in OneBag yet|{n} items in your bag here aren't in OneBag yet", { n }), '#C9975A', undefined, {
+      label: tContent('Add all'),
       run: () => sendCart({ items, partial: true }, { read: true, allowRemovals: false, addMissing: true, evenDismissed: true }),
     });
   } catch {
@@ -706,6 +807,7 @@ function lookAtRows(): void {
     if (rows.length === 0) return;
     bagRows = rows;
     bagRowsPath = pathname;
+    if (steady) scanFreeShippingHint(heardCart ?? rows);
     if (steady && !isCartPagePath(pathname)) sendRowPrices(rows);
     // Once per visit to the cart page: pick up quantities, and anything OneBag missed
     if (steady && isCartPagePath(pathname) && sentRowsFor !== window.location.href && !cameFromHistory()) {
@@ -827,6 +929,7 @@ let openedCartFor = '';
 function openCartPage(): void {
   if (!isCartPagePath(window.location.pathname) || openedCartFor === window.location.href) return;
   openedCartFor = window.location.href;
+  scanFreeShippingHint(heardCart);
   if (canAskStore(detectedPlatform)) {
     askSoon([0, 3000], { removing: false, details: previousPageAdd?.candidate });
     return;
@@ -887,7 +990,7 @@ function checkSeenPrice(): void {
     },
     (res: { ok?: boolean; drop?: { title: string; dropMinor: number; currency: string } | null } | undefined) => {
       if (chrome.runtime.lastError || !started || !res?.drop) return;
-      showToast(t('{amount} cheaper than when you added it', { amount: formatMoney(res.drop.dropMinor, res.drop.currency) }), '#4FB58E');
+      showToast(tContent('{amount} cheaper than when you added it', { amount: formatMoney(res.drop.dropMinor, res.drop.currency) }), '#4FB58E');
     },
   );
 }
@@ -908,7 +1011,7 @@ function hintUsualSize(): void {
       } catch {
         return;
       }
-      showToast(t('You usually take {size} here', { size: res.size }), '#C9975A');
+      showToast(tContent('You usually take {size} here', { size: res.size }), '#C9975A');
     },
   );
 }
@@ -1076,6 +1179,7 @@ function opensBag(target: Element): boolean {
 function readOpenedBag(): void {
   if (!started) return;
   const rows = readCartRows(document, window.location.href);
+  scanFreeShippingHint(heardCart ?? rows);
   if (rows.length === 0) return;
   if (canAskStore(detectedPlatform)) askSoon([0], { removing: false });
   else sendRows(rows);
@@ -1216,7 +1320,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
   if (msg?.type === 'ONEBAG_SET_LANG') {
-    setLanguage(msg.language as LanguageSetting | undefined);
+    setContentLanguage(msg.language as LanguageSetting | undefined);
     sendResponse({ ok: true });
     return false;
   }
@@ -1313,6 +1417,7 @@ function stop(): void {
   siteActive = false;
   waitingAdds = [];
   heardCart = null;
+  sentShippingHintOrigin = '';
   window.clearInterval(lookTimer);
   lookTimer = undefined;
   window.clearInterval(routeFallbackTimer);
@@ -1374,7 +1479,7 @@ function start(): void {
 }
 
 chrome.runtime.sendMessage({ type: 'ONEBAG_MAY_START' }, (res: { allowed?: boolean; language?: LanguageSetting; askStore?: boolean } | undefined) => {
-  if (!chrome.runtime.lastError) setLanguage(res?.language);
+  if (!chrome.runtime.lastError) setContentLanguage(res?.language);
   if (!chrome.runtime.lastError && res?.allowed) {
     allowAskingStore(res.askStore !== false);
     start();

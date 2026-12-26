@@ -1,6 +1,7 @@
 import {
   doesVariantLabelMatch,
   extractFromHtml,
+  fetchOpenFxRates,
   findPriceSpots,
   formatMoney,
   isListingLikeUrl,
@@ -11,7 +12,7 @@ import {
   type CartItemRecord,
   type ItemAvailability,
 } from '@onebag/core';
-import { db, getSettings, notePriceSeen, notifySync, takeReturnReminders } from './db.ts';
+import { db, getSettings, notePriceSeen, notifySync, saveSettings, takeReturnReminders } from './db.ts';
 import { mayShare } from './sharing.ts';
 
 const HOUR = 60 * 60 * 1000;
@@ -356,6 +357,51 @@ export async function checkPrices(now = Date.now()): Promise<Drop[]> {
   return (await Promise.all(picked.map(checkOne))).filter((d): d is Drop => d !== null);
 }
 
+const FX_REFRESH_INTERVAL = 24 * HOUR;
+
+/**
+ * Refresh cached USD-based exchange rates from zero-key public feeds when opt-in live FX is enabled
+ * (or when explicitly forced by the shopper).
+ */
+export async function refreshLiveFxRates(
+  force = false,
+): Promise<{ ok: boolean; updatedAt?: number; source?: string; error?: string }> {
+  const settings = await getSettings();
+  if (!settings.agreedAt || !(await mayShare())) {
+    return { ok: false, error: 'consent' };
+  }
+  if (!force) {
+    if (!settings.liveFxRates) {
+      return {
+        ok: true,
+        ...(settings.fxCache ? { updatedAt: settings.fxCache.updatedAt, source: settings.fxCache.source } : {}),
+      };
+    }
+    if (
+      settings.fxCache?.rates &&
+      typeof settings.fxCache.updatedAt === 'number' &&
+      Date.now() - settings.fxCache.updatedAt < FX_REFRESH_INTERVAL
+    ) {
+      return {
+        ok: true,
+        updatedAt: settings.fxCache.updatedAt,
+        source: settings.fxCache.source,
+      };
+    }
+  }
+
+  const fxCache = await fetchOpenFxRates();
+  if (!fxCache) {
+    return { ok: false, error: 'network' };
+  }
+  await saveSettings({ fxCache });
+  return {
+    ok: true,
+    updatedAt: fxCache.updatedAt,
+    source: fxCache.source,
+  };
+}
+
 function notify(id: string, title: string, message: string): void {
   chrome.notifications?.create(`onebag-${id}`, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/128.png'), title, message });
 }
@@ -367,6 +413,9 @@ async function round(): Promise<void> {
   const due = await takeReturnReminders();
   for (const item of due) {
     notify(`return-${item.id}`, t('Last days to return this'), item.title);
+  }
+  if (settings.liveFxRates && (await mayShare())) {
+    await refreshLiveFxRates(false).catch(() => {});
   }
   const alerts = await checkPrices();
   for (const alert of alerts) {

@@ -43,12 +43,13 @@ const RCE_PATTERNS = [
 
 // Byte budgets for emitted MV3 scripts.
 // Note: main-interceptor.js runs all_frames:true at document_start so its budget is kept <= 20 KB.
-// content-bridge.js currently bundles packages/core/src/i18n/hi.ts (~32 KB UTF-8) alongside extractors (~102 KB);
-// once content-script toast keys are split out of the dashboard dictionary, this can be tightened to 120 KB.
+// content-bridge.js uses the lightweight CONTENT_STRINGS dictionary (i18n/content.ts) so the full
+// dashboard dictionaries (hi/es/fr) are tree-shaken out, keeping it comfortably under 135 KB.
+// background.js bundles Dexie + full EN/HI/ES/FR notification dictionaries (~93 KB).
 const SCRIPT_BUDGETS = {
   'main-interceptor.js': 20 * 1024,
-  'content-bridge.js': 180 * 1024,
-  'background.js': 280 * 1024,
+  'content-bridge.js': 135 * 1024,
+  'background.js': 320 * 1024,
 };
 
 const MAX_UI_CHUNK_BYTES = 500 * 1024;

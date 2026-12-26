@@ -31,6 +31,7 @@ import {
   safeHttpUrl,
   sanitizeImportedItem,
   sanitizeImportedStore,
+  setRuntimeFxRates,
   sharesProductNumber,
   splitVariantTitleSuffix,
   t,
@@ -79,16 +80,24 @@ export function notifySync(): void {
   syncChannel?.postMessage({ type: 'DB_UPDATED', at: Date.now() });
 }
 
+function syncRuntimeFxRates(settings: OneBagSettings): void {
+  setRuntimeFxRates(settings.liveFxRates && settings.fxCache?.rates ? settings.fxCache.rates : null);
+}
+
 export async function getSettings(): Promise<OneBagSettings> {
   const row = await db.settings.get('singleton');
+  let resolved: OneBagSettings;
   if (row) {
     // Leave behind settings this version no longer has, such as keys for outside services
     const known = Object.entries(row.value).filter(([key]) => key in DEFAULT_SETTINGS);
     const merged = { ...DEFAULT_SETTINGS, theme: 'auto' as ThemePreference, ...Object.fromEntries(known) };
     if (!merged.theme) merged.theme = 'auto';
-    return merged;
+    resolved = merged;
+  } else {
+    resolved = { ...DEFAULT_SETTINGS, theme: 'auto', deviceId: makeId().slice(0, 12) };
   }
-  return { ...DEFAULT_SETTINGS, theme: 'auto', deviceId: makeId().slice(0, 12) };
+  syncRuntimeFxRates(resolved);
+  return resolved;
 }
 
 export async function saveSettings(patch: Partial<OneBagSettings>): Promise<OneBagSettings> {
@@ -99,6 +108,7 @@ export async function saveSettings(patch: Partial<OneBagSettings>): Promise<OneB
     await db.settings.put({ key: 'singleton', value: merged });
     return merged;
   });
+  syncRuntimeFxRates(next);
   notifySync();
   return next;
 }
@@ -763,6 +773,82 @@ export async function setTargetPrice(itemId: string, targetPriceMinor: number | 
       ? Math.round(targetPriceMinor)
       : undefined;
   await db.items.update(itemId, { targetPriceMinor: normalized, updatedAt: Date.now() });
+  notifySync();
+}
+
+/** Update or create store metadata (promo code, store note, free-shipping threshold & currency). */
+export async function setStoreMeta(
+  origin: string,
+  patch: {
+    promoCode?: string | null;
+    storeNote?: string | null;
+    freeShippingThresholdMinor?: number | null;
+    freeShippingCurrency?: string | null;
+  },
+): Promise<void> {
+  if (typeof origin !== 'string' || !origin.trim()) return;
+  const safeOriginUrl = safeHttpUrl(origin);
+  const normalizedOrigin = safeOriginUrl ? new URL(safeOriginUrl).origin : origin.trim();
+  if (!normalizedOrigin) return;
+
+  await db.transaction('rw', db.stores, async () => {
+    const existing = await db.stores.get(normalizedOrigin);
+    const now = Date.now();
+    const base: StoreRecord = existing ?? {
+      origin: normalizedOrigin,
+      displayName: domainToDisplayName(normalizedOrigin),
+      logoDataUrl: null,
+      monogramColor: pickMonogramColor(normalizedOrigin),
+      platform: 'custom',
+      syncMode: 'capture-only',
+      cartUrl: normalizedOrigin === PLACEHOLDER_ORIGIN ? null : safeHttpUrl(`${normalizedOrigin}/cart`),
+      updatedAt: now,
+    };
+
+    const next: StoreRecord = { ...base, updatedAt: now };
+
+    if (patch.promoCode !== undefined) {
+      if (typeof patch.promoCode === 'string') {
+        const clean = patch.promoCode.replace(/[\r\n]+/g, ' ').trim().slice(0, 48);
+        next.promoCode = clean || null;
+      } else {
+        next.promoCode = null;
+      }
+    }
+
+    if (patch.storeNote !== undefined) {
+      if (typeof patch.storeNote === 'string') {
+        const clean = patch.storeNote.trim().slice(0, 200);
+        next.storeNote = clean || null;
+      } else {
+        next.storeNote = null;
+      }
+    }
+
+    if (patch.freeShippingThresholdMinor !== undefined) {
+      if (
+        typeof patch.freeShippingThresholdMinor === 'number' &&
+        Number.isFinite(patch.freeShippingThresholdMinor) &&
+        patch.freeShippingThresholdMinor > 0
+      ) {
+        const rounded = Math.round(patch.freeShippingThresholdMinor);
+        next.freeShippingThresholdMinor = Number.isSafeInteger(rounded) && rounded > 0 ? rounded : null;
+      } else {
+        next.freeShippingThresholdMinor = null;
+      }
+    }
+
+    if (patch.freeShippingCurrency !== undefined) {
+      if (typeof patch.freeShippingCurrency === 'string') {
+        const code = patch.freeShippingCurrency.trim().toUpperCase();
+        next.freeShippingCurrency = /^[A-Z]{3}$/.test(code) ? code : null;
+      } else {
+        next.freeShippingCurrency = null;
+      }
+    }
+
+    await db.stores.put(next);
+  });
   notifySync();
 }
 
@@ -1769,7 +1855,14 @@ async function removeSamples(): Promise<void> {
   await db.items.bulkDelete(samples.map((i) => i.id));
   for (const origin of new Set(samples.map((i) => i.origin))) {
     const store = await db.stores.get(origin);
-    const used = store?.ignored || store?.allowlisted || store?.dismissed?.length || (await db.items.where('origin').equals(origin).count()) > 0;
+    const used =
+      store?.ignored ||
+      store?.allowlisted ||
+      store?.dismissed?.length ||
+      store?.promoCode ||
+      store?.storeNote ||
+      store?.freeShippingThresholdMinor ||
+      (await db.items.where('origin').equals(origin).count()) > 0;
     if (!used) await db.stores.delete(origin);
   }
 }
@@ -1785,6 +1878,7 @@ export async function deleteAllData(): Promise<void> {
     await db.stores.clear();
     await db.settings.clear();
   });
+  setRuntimeFxRates(null);
   latestCarts.clear();
   notifySync();
   await updateExtensionBadge();
@@ -1928,6 +2022,10 @@ export async function importBackupJson(raw: string, passphrase?: string): Promis
           allowlisted: existing.allowlisted ?? incoming.allowlisted,
           lastOrderKey: existing.lastOrderKey ?? incoming.lastOrderKey ?? null,
           dismissed: mergedDismissed.length > 0 ? mergedDismissed : undefined,
+          promoCode: existing.promoCode ?? incoming.promoCode,
+          storeNote: existing.storeNote ?? incoming.storeNote,
+          freeShippingThresholdMinor: existing.freeShippingThresholdMinor ?? incoming.freeShippingThresholdMinor,
+          freeShippingCurrency: existing.freeShippingCurrency ?? incoming.freeShippingCurrency,
           updatedAt: Math.max(existing.updatedAt, incoming.updatedAt),
         });
       }
@@ -1938,7 +2036,7 @@ export async function importBackupJson(raw: string, passphrase?: string): Promis
   if (parsed.settings && typeof parsed.settings === 'object') {
     const allowedCurrencies = new Set<OneBagSettings['displayCurrency']>(['INR', 'USD', 'EUR', 'GBP', 'AED', 'JPY']);
     const allowedRegions = new Set<OneBagSettings['region']>(['in', 'us', 'gb', 'eu']);
-    const allowedLanguages = new Set<OneBagSettings['language']>(['auto', 'en', 'hi']);
+    const allowedLanguages = new Set<OneBagSettings['language']>(['auto', 'en', 'hi', 'es', 'fr']);
     const allowedThemes = new Set<ThemePreference>(['auto', 'light', 'dark']);
     const s = parsed.settings;
     await saveSettings({
@@ -1947,6 +2045,7 @@ export async function importBackupJson(raw: string, passphrase?: string): Promis
       ...(s.language && allowedLanguages.has(s.language) ? { language: s.language } : {}),
       ...(s.theme && allowedThemes.has(s.theme) ? { theme: s.theme } : {}),
       ...(s.priceWatch === null || typeof s.priceWatch === 'boolean' ? { priceWatch: s.priceWatch } : {}),
+      ...(typeof s.liveFxRates === 'boolean' ? { liveFxRates: s.liveFxRates } : {}),
       ...(s.monthlyBudgetMinor === null || (typeof s.monthlyBudgetMinor === 'number' && Number.isFinite(s.monthlyBudgetMinor) && s.monthlyBudgetMinor > 0)
         ? { monthlyBudgetMinor: s.monthlyBudgetMinor === null ? null : Math.round(s.monthlyBudgetMinor) }
         : {}),

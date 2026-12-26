@@ -13,6 +13,7 @@ import {
   removeFromStoreCart,
   restoreItemRecords,
   saveSettings,
+  setStoreMeta,
   undoCapturedItem,
   updateExtensionBadge,
   updateStoreCartItemQty,
@@ -21,7 +22,7 @@ import {
   type CaptureUndoInfo,
   type SyncChangeResult,
 } from './db.ts';
-import { checkSingleItemPrice, startLookingAfter } from './priceWatch.ts';
+import { checkSingleItemPrice, refreshLiveFxRates, startLookingAfter } from './priceWatch.ts';
 import { mayShare } from './sharing.ts';
 import {
   buildDirectStoreIconCandidates,
@@ -30,6 +31,7 @@ import {
   isSafeImageUrl,
   matchObservedProductToBag,
   parseUnitSize,
+  safeHttpUrl,
   setLanguage,
   thumbnailUrl,
   type CartItemRecord,
@@ -380,6 +382,28 @@ const handlers: Record<string, Handler> = {
   ONEBAG_CHECK_PRICE_NOW: async (msg) => {
     const res = await checkSingleItemPrice(String(msg.itemId ?? ''));
     return res;
+  },
+
+  ONEBAG_REFRESH_FX_RATES: async () => refreshLiveFxRates(true),
+
+  ONEBAG_STORE_SHIPPING_HINT: async (msg) => {
+    const safeOriginUrl = safeHttpUrl(typeof msg.origin === 'string' ? msg.origin : '');
+    const origin = safeOriginUrl ? new URL(safeOriginUrl).origin : '';
+    const rawThreshold = typeof msg.thresholdMinor === 'number' && Number.isFinite(msg.thresholdMinor) ? Math.round(msg.thresholdMinor) : 0;
+    const thresholdMinor = Number.isSafeInteger(rawThreshold) && rawThreshold > 0 ? rawThreshold : null;
+    const rawCurrency = typeof msg.currency === 'string' ? msg.currency.trim().toUpperCase() : '';
+    const currency = /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : null;
+    if (!origin || !thresholdMinor) return { updated: false };
+    const existing = await db.stores.get(origin);
+    if (existing?.ignored) return { updated: false };
+    if (existing?.freeShippingThresholdMinor && existing.freeShippingThresholdMinor > 0) {
+      return { updated: false };
+    }
+    await setStoreMeta(origin, {
+      freeShippingThresholdMinor: thresholdMinor,
+      ...(currency ? { freeShippingCurrency: currency } : {}),
+    });
+    return { updated: true };
   },
 
   ONEBAG_RESTORE_ITEMS: async (msg) => {

@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   DEFAULT_SETTINGS,
   DEPARTMENT_META,
   DEPARTMENT_ORDER,
   analyzeSkincareBag,
+  buildCsvExport,
   buildOfferSwitchPatch,
   buildShareText,
   convertMinor,
@@ -13,6 +14,7 @@ import {
   detectRecentPurchaseOverlaps,
   domainToDisplayName,
   fetchOpenBeautyFactsInci,
+  fetchOpenFxRates,
   findCrossStoreMatches,
   formatMoney,
   getBestVerifiedSaving,
@@ -23,6 +25,7 @@ import {
   pickMonogramColor,
   safeHttpUrl,
   setLanguage,
+  setRuntimeFxRates,
   t,
   type AlternateOffer,
   type CartItemRecord,
@@ -67,7 +70,9 @@ import {
   type BackupExportOptions,
   type BackupImportResult,
   type CheckoutStoreGroup,
+  type FxRefreshResult,
   type ManualItemInput,
+  type StoreMetaPatch,
 } from '@onebag/ui';
 import {
   bulkAddItems,
@@ -86,6 +91,7 @@ import {
   saveSettings,
   setItemsStatus,
   setReturnBy,
+  setStoreMeta,
   setTargetPrice,
   softDeleteItems,
   undoCapturedItem,
@@ -114,10 +120,32 @@ const HASH_TO_TAB: Record<string, DashTab> = {
 
 const DASH_TABS: DashTab[] = ['bag', 'saved', 'history', 'insights', 'settings'];
 const REMOVED_VISIBLE_MS = 30 * 24 * 60 * 60 * 1000;
+const FX_REFRESH_STALE_MS = 24 * 60 * 60 * 1000;
 
 const shorten = (text: string, max = 30): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const countLabel = (n: number): string => t('{n} item|{n} items', { n });
 type SortMode = 'store' | 'price-desc' | 'price-asc' | 'recent';
+
+function formatRelativeAge(ts: number): string {
+  const diffMs = Math.max(0, Date.now() - ts);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `${Math.max(1, mins)}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d`;
+}
+
+function downloadTextFile(content: string, filename: string, mime: string): void {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  // A slow phone may still be saving it
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
 
 interface UndoToastState {
   message: string;
@@ -252,6 +280,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   const [localSettings, setLocalSettings] = useState<OneBagSettings>(DEFAULT_SETTINGS);
   // Before any text is put together. The language is also the key of each screen, so all of it is drawn anew
   const lang = setLanguage(localSettings.language);
+  const liveFxRates = Boolean(localSettings.liveFxRates);
+  const fxUpdatedAt = localSettings.fxCache?.updatedAt ?? null;
+  const activeFxRates = liveFxRates && localSettings.fxCache?.rates ? localSettings.fxCache.rates : null;
+  // Keep runtime FX table in sync before any subtotal or currency memo runs during this render
+  useMemo(() => {
+    setRuntimeFxRates(activeFxRates);
+  }, [activeFxRates, liveFxRates, fxUpdatedAt]);
   const theme = localSettings.theme ?? 'auto';
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [addNotice, setAddNotice] = useState<string | null>(null);
@@ -307,7 +342,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   // Zero-key 100% local cross-store price matching merged with each item's stored alternateOffers
   const inBagCrossMatches = useMemo(
     () => findCrossStoreMatches(activeNonPurchasedItems),
-    [activeNonPurchasedItems],
+    [activeNonPurchasedItems, liveFxRates, fxUpdatedAt],
   );
 
   const allItems = useMemo(() => {
@@ -341,7 +376,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       );
       return { ...item, alternateOffers: mergedOffers };
     });
-  }, [rawAllItems, inBagCrossMatches]);
+  }, [rawAllItems, inBagCrossMatches, liveFxRates, fxUpdatedAt]);
 
   const inBagItems = useMemo(() => allItems.filter((i) => i.status === 'in_bag'), [allItems]);
   const savedItems = useMemo(() => allItems.filter((i) => i.status === 'saved'), [allItems]);
@@ -410,11 +445,11 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
   }, [beautyConflicts]);
   const wardrobeOverlaps = useMemo(
     () => detectOverlaps(inBagByDept.wardrobe, displayCurrency),
-    [inBagByDept.wardrobe, displayCurrency],
+    [inBagByDept.wardrobe, displayCurrency, liveFxRates, fxUpdatedAt],
   );
   const accessoriesOverlaps = useMemo(
     () => detectOverlaps(inBagByDept.accessories, displayCurrency),
-    [inBagByDept.accessories, displayCurrency],
+    [inBagByDept.accessories, displayCurrency, liveFxRates, fxUpdatedAt],
   );
   const allOverlaps = useMemo(
     () => [...wardrobeOverlaps, ...accessoriesOverlaps],
@@ -466,7 +501,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       return true;
     });
     return sortItems(list);
-  }, [deptItems, categoryFilter, search, sortMode, displayCurrency]);
+  }, [deptItems, categoryFilter, search, sortMode, displayCurrency, liveFxRates, fxUpdatedAt]);
 
   const filteredGroupedByStore = useMemo(() => groupItemsByStore(filteredItems), [filteredItems]);
 
@@ -476,7 +511,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
         0,
       ),
-    [inBagItems, displayCurrency],
+    [inBagItems, displayCurrency, liveFxRates, fxUpdatedAt],
   );
   const bagTotalUnits = useMemo(() => inBagItems.reduce((s, i) => s + i.quantity, 0), [inBagItems]);
 
@@ -486,7 +521,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
         0,
       ),
-    [savedItems, displayCurrency],
+    [savedItems, displayCurrency, liveFxRates, fxUpdatedAt],
   );
   const savedTotalUnits = useMemo(() => savedItems.reduce((s, i) => s + i.quantity, 0), [savedItems]);
   const savedDroppedCount = useMemo(
@@ -527,7 +562,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
       if (d.getFullYear() !== year || d.getMonth() !== month) return sum;
       return sum + convertMinor(getItemLineTotalMinor(item), item.currency, displayCurrency);
     }, 0);
-  }, [boughtItems, displayCurrency]);
+  }, [boughtItems, displayCurrency, liveFxRates, fxUpdatedAt]);
 
   const deptTotalMinor = useMemo(
     () =>
@@ -535,7 +570,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         (s, i) => s + convertMinor(getItemLineTotalMinor(i), i.currency, displayCurrency),
         0,
       ),
-    [deptItems, displayCurrency],
+    [deptItems, displayCurrency, liveFxRates, fxUpdatedAt],
   );
   const deptTotalUnits = useMemo(() => deptItems.reduce((s, i) => s + i.quantity, 0), [deptItems]);
   const deptStoreOrigins = useMemo(() => Array.from(new Set(deptItems.map((i) => i.origin))), [deptItems]);
@@ -546,13 +581,18 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         if (!best?.savingsMinor) return s;
         return s + convertMinor(best.savingsMinor * i.quantity, best.currency, displayCurrency);
       }, 0),
-    [deptItems, displayCurrency],
+    [deptItems, displayCurrency, liveFxRates, fxUpdatedAt],
   );
 
   const usesOfflineFx = useMemo(() => {
     const currencies = new Set(deptItems.map((i) => i.currency.toUpperCase()));
     return currencies.size > 1 || (currencies.size === 1 && !currencies.has(displayCurrency.toUpperCase()));
   }, [deptItems, displayCurrency]);
+
+  const fxNote =
+    liveFxRates && fxUpdatedAt
+      ? t('Rates updated {time} ago', { time: formatRelativeAge(fxUpdatedAt) })
+      : t('Converted using offline estimates');
 
   const inspectedItem = useMemo(
     () => allItems.find((i) => i.id === inspectItemId) ?? null,
@@ -589,7 +629,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
         );
         return { origin, store, items, subtotalMinor, currency: displayCurrency };
       }),
-    [inBagItems, storesMap, displayCurrency],
+    [inBagItems, storesMap, displayCurrency, liveFxRates, fxUpdatedAt],
   );
 
   const selectDepartment = (next: DepartmentId | 'all') => {
@@ -789,6 +829,10 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     });
   };
 
+  const handleUpdateStoreMeta = useCallback(async (origin: string, patch: StoreMetaPatch) => {
+    await setStoreMeta(origin, patch);
+  }, []);
+
   /** Phones and tablets get the system share sheet; on a computer the list goes to the clipboard, ready to paste. */
   const handleShare = async () => {
     const itemsToShare = filteredItems.length > 0 ? filteredItems : deptItems;
@@ -815,11 +859,34 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     notifySync();
   };
 
+  const runFxRatesRefresh = async (skipPrompt: boolean): Promise<FxRefreshResult> => {
+    if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
+      if (!skipPrompt && !(await askToShare())) {
+        return { ok: false, error: 'consent' };
+      }
+      const res = await sendRuntimeMessage<FxRefreshResult>({ type: 'ONEBAG_REFRESH_FX_RATES' });
+      setLocalSettings(await getSettings());
+      return res && typeof res.ok === 'boolean' ? res : { ok: false, error: 'network' };
+    }
+    const fxCache = await fetchOpenFxRates();
+    if (!fxCache) {
+      return { ok: false, error: 'network' };
+    }
+    setLocalSettings(await saveSettings({ fxCache }));
+    return { ok: true, updatedAt: fxCache.updatedAt, source: fxCache.source };
+  };
+
+  const handleRefreshFxRates = (): Promise<FxRefreshResult> => runFxRatesRefresh(false);
+
   const handleUpdateSettings = async (patch: Partial<OneBagSettings>) => {
     const prevLanguage = localSettings.language;
     if (patch.priceWatch && !(await askToShare())) {
       setToast({ message: t('Price checks stay off, because Firefox was told not to allow them.') });
       patch = { ...patch, priceWatch: false };
+    }
+    if (patch.liveFxRates && !(await askToShare())) {
+      setToast({ message: t('Firefox was told not to allow this.') });
+      patch = { ...patch, liveFxRates: false };
     }
     let effectivePatch = patch;
     if (
@@ -839,6 +906,13 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
     }
     const next = await saveSettings(effectivePatch);
     setLocalSettings(next);
+    const existingCache = next.fxCache ?? localSettings.fxCache;
+    if (
+      effectivePatch.liveFxRates === true &&
+      (!existingCache || Date.now() - existingCache.updatedAt > FX_REFRESH_STALE_MS)
+    ) {
+      void runFxRatesRefresh(true);
+    }
     if (patch.language !== undefined && patch.language !== prevLanguage) {
       void sendRuntimeMessage({ type: 'ONEBAG_BROADCAST_LANG', language: next.language });
     }
@@ -1122,17 +1196,30 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
 
   const handleExportJson = async (opts?: BackupExportOptions) => {
     const json = await exportBackupJson(opts);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
     const date = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = opts?.passphrase
-      ? `onebag-backup-${date}.onebag.json`
-      : `onebag-backup-${date}.json`;
-    a.click();
-    // A slow phone may still be saving it
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    downloadTextFile(
+      json,
+      opts?.passphrase ? `onebag-backup-${date}.onebag.json` : `onebag-backup-${date}.json`,
+      'application/json',
+    );
+  };
+
+  const handleExportCsv = () => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const csv = buildCsvExport(allItems, storesByOrigin, {
+      scope: 'all',
+      displayCurrency: localSettings.displayCurrency,
+    });
+    downloadTextFile(csv, `onebag-${dateStamp}.csv`, 'text/csv;charset=utf-8');
+  };
+
+  const handleExportBoughtCsv = () => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const csv = buildCsvExport(boughtItems, storesByOrigin, {
+      scope: 'purchased',
+      displayCurrency: localSettings.displayCurrency,
+    });
+    downloadTextFile(csv, `onebag-bought-${dateStamp}.csv`, 'text/csv;charset=utf-8');
   };
 
   const handleImportJson = async (raw: string, passphrase?: string): Promise<BackupImportResult> => {
@@ -1408,6 +1495,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
             onMarkStoreBought={storeActions[deptId].bought}
             onClearStore={storeActions[deptId].clear}
             onIgnoreStore={on.ignoreStore}
+            onUpdateStoreMeta={handleUpdateStoreMeta}
           />
         ))}
       </SlideList>
@@ -1611,6 +1699,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
               onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}
+              onRefreshFxRates={handleRefreshFxRates}
+              onExportCsv={handleExportCsv}
               onExportJson={(opts) => handleExportJson(opts)}
               onImportJson={handleImportJson}
               onLoadSample={() => void loadSampleBag()}
@@ -1899,7 +1989,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                   {formatMoney(deptTotalMinor, displayCurrency)}
                 </span>
               </div>
-              {usesOfflineFx && <p className="ob-fx-note">{t('Converted using offline estimates')}</p>}
+              {usesOfflineFx && <p className="ob-fx-note">{fxNote}</p>}
             </div>
             <button type="button" className="ob-btn ob-btn-primary" style={{ width: '100%' }} onClick={() => openFullDashboard()}>
               {t('Open Full Dashboard')}
@@ -2193,7 +2283,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
                         {formatMoney(deptTotalMinor, displayCurrency)}
                       </span>
                     </div>
-                    {usesOfflineFx && <p className="ob-fx-note">{t('Converted using offline estimates')}</p>}
+                    {usesOfflineFx && <p className="ob-fx-note">{fxNote}</p>}
                   </div>
 
                   {deptSavingsMinor > 0 && (
@@ -2385,6 +2475,7 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               onRestore={(item) => void handleRestoreFromHistory(item)}
               onSetReturnBy={(id, returnBy) => void setReturnBy(id, returnBy)}
               onPermanentDelete={(item) => void handlePermanentDeleteFromHistory(item)}
+              onExportBoughtCsv={handleExportBoughtCsv}
             />
           </div>
         )}
@@ -2424,6 +2515,8 @@ export const OneBagApp: React.FC<OneBagAppProps> = ({ mode }) => {
               hasSampleItems={hasSampleItems}
               onUpdateSettings={(p) => void handleUpdateSettings(p)}
               onToggleIgnoreStore={(o) => void handleIgnoreStore(o)}
+              onRefreshFxRates={handleRefreshFxRates}
+              onExportCsv={handleExportCsv}
               onExportJson={(opts) => handleExportJson(opts)}
               onImportJson={handleImportJson}
               onLoadSample={() => void loadSampleBag()}

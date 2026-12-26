@@ -1,4 +1,4 @@
-import { t } from '@onebag/core';
+import { tContent } from '@onebag/core';
 
 const TOAST_MS = 5000;
 
@@ -66,7 +66,7 @@ export function showToast(text: string, dotColor: string, undoMessage?: Record<s
   label.className = 'label';
   label.textContent = text;
   const undoBtn = document.createElement('button');
-  undoBtn.textContent = action?.label ?? t(undoMessage ? 'Undo' : 'OK');
+  undoBtn.textContent = action?.label ?? tContent(undoMessage ? 'Undo' : 'OK');
   undoBtn.addEventListener('click', () => {
     if (action) action.run();
     else if (undoMessage) void chrome.runtime.sendMessage(undoMessage).catch(() => {});
