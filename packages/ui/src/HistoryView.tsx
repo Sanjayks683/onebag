@@ -22,6 +22,7 @@ export interface HistoryViewProps {
   onRestore: (item: CartItemRecord) => void;
   onSetReturnBy: (id: string, returnBy: number | null) => void;
   onPermanentDelete?: (item: CartItemRecord) => void;
+  onExportBoughtCsv?: () => Promise<void> | void;
 }
 
 function monthKeyOf(ts: number): string {
@@ -45,6 +46,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onRestore,
   onSetReturnBy,
   onPermanentDelete,
+  onExportBoughtCsv,
 }) => {
   const [query, setQuery] = useState('');
   const [monthFilter, setMonthFilter] = useState<string>('all');
@@ -190,8 +192,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           <section>
             <div className="ob-section-head">
               <h2 className="ob-serif">{t('Bought')}</h2>
-              {filteredBought.length > 0 && spent > 0 && (
-                <span className="ob-tabular">{formatMoney(spent, displayCurrency)}</span>
+              {((filteredBought.length > 0 && spent > 0) || (bought.length > 0 && onExportBoughtCsv)) && (
+                <div className="ob-section-head-end">
+                  {filteredBought.length > 0 && spent > 0 && (
+                    <span className="ob-tabular">{formatMoney(spent, displayCurrency)}</span>
+                  )}
+                  {bought.length > 0 && onExportBoughtCsv && (
+                    <button
+                      type="button"
+                      className="ob-btn ob-btn-secondary ob-btn-small"
+                      aria-label={t('Export bought history (CSV)')}
+                      onClick={() => void onExportBoughtCsv()}
+                    >
+                      {t('Export CSV')}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
             {filteredBought.length > 0 ? (

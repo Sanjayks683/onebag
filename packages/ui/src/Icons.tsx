@@ -134,3 +134,24 @@ export const IconShare: React.FC<IconProps> = ({ size = 14, className }) => (
     <path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
   </svg>
 );
+
+export const IconCopy: React.FC<IconProps> = ({ size = 12, className }) => (
+  <svg {...base(size, className)}>
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </svg>
+);
+
+export const IconTag: React.FC<IconProps> = ({ size = 13, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z" />
+    <path d="M7 7h.01" />
+  </svg>
+);
+
+export const IconDownload: React.FC<IconProps> = ({ size = 13, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M12 3v12M8 11l4 4 4-4" />
+    <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+  </svg>
+);

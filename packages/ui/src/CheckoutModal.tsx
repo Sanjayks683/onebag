@@ -12,6 +12,7 @@ import {
 } from '@onebag/core';
 import { IconArrowUpRight, IconCheck, IconChecklist, IconClose } from './Icons.tsx';
 import { StoreLogoTile } from './StoreLogoTile.tsx';
+import { FreeShippingBar, PromoCodePill, computeFreeShippingStatus } from './StoreExtras.tsx';
 import { useDialog } from './useDialog.ts';
 
 export interface CheckoutStoreGroup {
@@ -187,6 +188,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               const useReturnReminder = returnDays !== null ? (returnPrefs[group.origin] ?? true) : false;
               const previewItems = group.items.slice(0, 4);
               const extraCount = Math.max(0, group.items.length - previewItems.length);
+              const promoCode = group.store.promoCode?.trim() || '';
+              const shippingStatus = computeFreeShippingStatus(
+                group.store,
+                group.items,
+                group.currency || displayCurrency,
+                group.subtotalMinor,
+              );
 
               return (
                 <section
@@ -251,6 +259,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         )}
                       </div>
 
+                      {shippingStatus && <FreeShippingBar status={shippingStatus} />}
+
                       {returnDays !== null && (
                         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ob-muted)', cursor: 'pointer' }}>
                           <input
@@ -267,33 +277,36 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         </label>
                       )}
 
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
-                        {cartUrl && (
+                      <div className="ob-checkout-actions">
+                        {promoCode && <PromoCodePill code={promoCode} />}
+                        <div className="ob-checkout-actions-end">
+                          {cartUrl && (
+                            <button
+                              type="button"
+                              className="ob-btn ob-btn-secondary ob-btn-small"
+                              onClick={() => onOpenStoreBag(group.origin, cartUrl)}
+                            >
+                              {t('Open Bag')}
+                              <IconArrowUpRight size={12} className="ob-arrow-diag" />
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="ob-btn ob-btn-secondary ob-btn-small"
-                            onClick={() => onOpenStoreBag(group.origin, cartUrl)}
+                            className="ob-btn ob-btn-primary ob-btn-small"
+                            onClick={() => {
+                              const chosenDays = returnDays !== null && useReturnReminder ? returnDays : undefined;
+                              setDoneOrigins((prev) => {
+                                const next = new Set(prev);
+                                next.add(group.origin);
+                                return next;
+                              });
+                              onMarkStoreBought(group.origin, chosenDays);
+                            }}
                           >
-                            {t('Open Bag')}
-                            <IconArrowUpRight size={12} className="ob-arrow-diag" />
+                            <IconCheck size={12.5} />
+                            {t('Mark store bought')}
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="ob-btn ob-btn-primary ob-btn-small"
-                          onClick={() => {
-                            const chosenDays = returnDays !== null && useReturnReminder ? returnDays : undefined;
-                            setDoneOrigins((prev) => {
-                              const next = new Set(prev);
-                              next.add(group.origin);
-                              return next;
-                            });
-                            onMarkStoreBought(group.origin, chosenDays);
-                          }}
-                        >
-                          <IconCheck size={12.5} />
-                          {t('Mark store bought')}
-                        </button>
+                        </div>
                       </div>
                     </>
                   )}

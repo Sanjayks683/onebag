@@ -1,15 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  SUPPORTED_LANGUAGES,
   isEncryptedBackup,
+  isUsingLiveFxRates,
   minorMultiplier,
   parsePrice,
   t,
   type CurrencyCode,
+  type LanguageSetting,
   type OneBagSettings,
   type StoreRecord,
   type ThemePreference,
 } from '@onebag/core';
-import { IconLock } from './Icons.tsx';
+import { IconLock, IconRefresh } from './Icons.tsx';
 import { SegmentedControl } from './SegmentedControl.tsx';
 import { StoreLogoTile } from './StoreLogoTile.tsx';
 
@@ -26,12 +29,31 @@ export interface BackupImportResult {
   needsPassphrase?: boolean;
 }
 
+export interface FxRefreshResult {
+  ok: boolean;
+  updatedAt?: number;
+  source?: string;
+  error?: string;
+}
+
+function formatRelativeAge(ts: number): string {
+  const diffMs = Math.max(0, Date.now() - ts);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `${Math.max(1, mins)}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d`;
+}
+
 export interface SettingsViewProps {
   settings: OneBagSettings;
   stores?: StoreRecord[];
   hasSampleItems: boolean;
   onUpdateSettings: (patch: Partial<OneBagSettings>) => void;
   onToggleIgnoreStore?: (origin: string) => void;
+  onRefreshFxRates?: () => Promise<FxRefreshResult | void> | void;
+  onExportCsv?: () => Promise<void> | void;
   onExportJson?: (opts?: BackupExportOptions) => Promise<void> | void;
   onExportBackup?: (opts?: BackupExportOptions) => Promise<void> | void;
   onImportJson?: (raw: string, passphrase?: string) => Promise<BackupImportResult>;
@@ -48,6 +70,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   hasSampleItems,
   onUpdateSettings,
   onToggleIgnoreStore,
+  onRefreshFxRates,
+  onExportCsv,
   onExportJson,
   onExportBackup,
   onImportJson,
@@ -64,6 +88,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [budgetMsg, setBudgetMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [dataStatus, setDataStatus] = useState<{ text: string; isError?: boolean } | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  // Opt-in live FX rates refresh state
+  const [refreshingFx, setRefreshingFx] = useState(false);
+  const [fxError, setFxError] = useState<string | null>(null);
+  const [fxFreshOverride, setFxFreshOverride] = useState<{ updatedAt: number; source?: string } | null>(null);
 
   // Compact & encrypted backup controls
   const [compactBackup, setCompactBackup] = useState(false);
@@ -85,6 +114,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       settings.monthlyBudgetMinor ? String(Math.round(settings.monthlyBudgetMinor / mult)) : '',
     );
   }, [settings.monthlyBudgetMinor, settings.displayCurrency, mult]);
+
+  useEffect(() => {
+    setFxFreshOverride(null);
+  }, [settings.fxCache?.updatedAt, settings.liveFxRates]);
+
+  const handleRefreshFx = async () => {
+    if (!onRefreshFxRates || refreshingFx) return;
+    setRefreshingFx(true);
+    setFxError(null);
+    try {
+      const res = await onRefreshFxRates();
+      if (res && res.ok === false) {
+        setFxError(t('Could not refresh rates'));
+      } else if (res && typeof res.updatedAt === 'number' && res.updatedAt > 0) {
+        setFxFreshOverride({ updatedAt: res.updatedAt, source: res.source });
+      }
+    } catch {
+      setFxError(t('Could not refresh rates'));
+    } finally {
+      setRefreshingFx(false);
+    }
+  };
+
+  const liveFxEnabled = settings.liveFxRates ?? false;
+  const showFxRow = liveFxEnabled || Boolean(settings.fxCache);
+  const fxUpdatedAt = fxFreshOverride?.updatedAt ?? settings.fxCache?.updatedAt ?? null;
+  const fxSource = fxFreshOverride?.source ?? settings.fxCache?.source;
+  const fxUsingLive = Boolean(fxUpdatedAt) && (liveFxEnabled || isUsingLiveFxRates());
 
   const saveBudget = () => {
     if (!budgetDraft.trim()) {
@@ -237,18 +294,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </select>
           </div>
           <div className="ob-field">
-            <label className="ob-label" htmlFor="set-language">{t('Language · भाषा')}</label>
+            <label className="ob-label" htmlFor="set-language">{t('Language')}</label>
             <select
               id="set-language"
               className="ob-select"
               value={settings.language}
-              onChange={(e) => onUpdateSettings({ language: e.target.value as OneBagSettings['language'] })}
+              onChange={(e) => onUpdateSettings({ language: e.target.value as LanguageSetting })}
             >
-              <option value="auto">{t('Same as browser')}</option>
-              <option value="en">{t('English')}</option>
-              <option value="hi">हिन्दी</option>
+              <option value="auto">{t('Auto')}</option>
+              {SUPPORTED_LANGUAGES.map((lang) => (
+                <option key={lang.code} value={lang.code}>
+                  {lang.nativeLabel === lang.label ? lang.nativeLabel : `${lang.nativeLabel} (${lang.label})`}
+                </option>
+              ))}
             </select>
           </div>
+        </div>
+
+        <div className="ob-fx-block">
+          <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={liveFxEnabled}
+              onChange={(e) => {
+                setFxError(null);
+                onUpdateSettings({ liveFxRates: e.target.checked });
+              }}
+            />
+            <span>{t('Update exchange rates daily')}</span>
+          </label>
+          {showFxRow && (
+            <div className="ob-fx-row">
+              <span className="ob-fx-status" title={fxUsingLive && fxSource ? fxSource : undefined}>
+                {fxUsingLive && fxUpdatedAt
+                  ? t('Rates updated {time} ago', { time: formatRelativeAge(fxUpdatedAt) })
+                  : t('Converted using offline estimates')}
+              </span>
+              {onRefreshFxRates && (
+                <button
+                  type="button"
+                  className="ob-btn ob-btn-secondary ob-btn-small"
+                  disabled={refreshingFx}
+                  onClick={() => void handleRefreshFx()}
+                >
+                  <IconRefresh size={12} />
+                  {refreshingFx ? t('Refreshing…') : t('Refresh rates')}
+                </button>
+              )}
+            </div>
+          )}
+          {fxError && (
+            <span role="alert" className="ob-fx-error">
+              {fxError}
+            </span>
+          )}
         </div>
 
         <div className="ob-field">
@@ -382,6 +481,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onClick={() => void handleExport()}
             >
               {t('Export Backup')}
+            </button>
+          )}
+          {onExportCsv && (
+            <button
+              type="button"
+              className="ob-btn ob-btn-secondary"
+              onClick={() => {
+                setDataStatus(null);
+                void onExportCsv();
+              }}
+            >
+              {t('Export CSV')}
             </button>
           )}
           {importHandler && (

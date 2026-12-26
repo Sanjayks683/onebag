@@ -1592,10 +1592,18 @@ textarea.ob-input {
 
 .ob-section-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 10px;
+}
+
+.ob-section-head-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .ob-section-head h2 {
@@ -2085,6 +2093,219 @@ textarea.ob-input {
   border: 1px solid var(--ob-border);
 }
 
+/* Stage 2: Opt-In Live FX Row */
+.ob-fx-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ob-fx-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: var(--ob-r-sm);
+  background: var(--ob-bg);
+  border: 1px solid var(--ob-border);
+  font-size: 12px;
+  color: var(--ob-muted);
+}
+
+.ob-fx-status {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.ob-fx-error {
+  font-size: 12px;
+  color: var(--ob-danger);
+}
+
+/* Stage 2: Store Sub-Strip, Promo Code Pill, Inline Promo Editor & Free-Shipping Bar */
+.ob-store-substrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 9px 16px;
+  background: var(--ob-bg);
+  border-bottom: 1px solid var(--ob-border);
+}
+
+.ob-store-substrip[data-compact="true"] {
+  padding: 8px 14px;
+}
+
+.ob-promo-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ob-muted);
+}
+
+.ob-promo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 9px;
+  border-radius: var(--ob-r-sm);
+  border: 1px dashed var(--ob-accent-line);
+  background: var(--ob-accent-soft);
+  color: var(--ob-accent);
+  font-family: var(--ob-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1.25;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+  transition:
+    background-color var(--ob-dur-fast) var(--ob-ease),
+    border-color var(--ob-dur-fast) var(--ob-ease),
+    color var(--ob-dur-fast) var(--ob-ease),
+    transform var(--ob-dur-fast) var(--ob-ease);
+}
+
+.ob-promo-pill:hover {
+  border-style: solid;
+  border-color: var(--ob-accent);
+  background: var(--ob-surface-2);
+  color: var(--ob-ink);
+  transform: translateY(-1px);
+}
+
+.ob-promo-pill:active {
+  transform: scale(0.98);
+}
+
+.ob-promo-pill[data-copied="true"] {
+  border-style: solid;
+  border-color: var(--ob-success-line);
+  background: var(--ob-success-soft);
+  color: var(--ob-success);
+  font-family: var(--ob-sans);
+  letter-spacing: -0.01em;
+}
+
+.ob-promo-pill-code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-promo-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--ob-bg);
+  border-bottom: 1px solid var(--ob-border);
+  animation: ob-fade-up var(--ob-dur-fast) var(--ob-ease) both;
+}
+
+.ob-promo-editor[data-compact="true"] {
+  padding: 11px 14px;
+}
+
+.ob-promo-editor-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ob-promo-editor[data-compact="true"] .ob-promo-editor-fields {
+  grid-template-columns: 1fr;
+}
+
+.ob-promo-editor .ob-input {
+  padding: 7px 10px;
+  font-size: 12.5px;
+}
+
+.ob-promo-editor .ob-promo-input {
+  font-family: var(--ob-mono);
+  letter-spacing: 0.02em;
+}
+
+.ob-promo-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ob-promo-editor-error {
+  font-size: 12px;
+  color: var(--ob-danger);
+}
+
+.ob-shipping-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 170px;
+  min-width: 0;
+}
+
+.ob-shipping-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ob-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ob-shipping-bar[data-unlocked="true"] .ob-shipping-caption {
+  color: var(--ob-success);
+  font-weight: 600;
+}
+
+.ob-shipping-track {
+  width: 100%;
+  height: 3px;
+  border-radius: var(--ob-r-pill);
+  background: var(--ob-surface-3);
+  overflow: hidden;
+}
+
+.ob-shipping-fill {
+  height: 100%;
+  border-radius: var(--ob-r-pill);
+  background: var(--ob-accent);
+  transition: width 360ms var(--ob-ease), background-color var(--ob-dur) var(--ob-ease);
+}
+
+.ob-shipping-bar[data-unlocked="true"] .ob-shipping-fill {
+  background: var(--ob-success);
+}
+
+/* Checkout store card actions row with promo chip */
+.ob-checkout-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ob-checkout-actions-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
 /* ==========================================================================
    Responsive Dashboard & Sidepanel Layout
    ========================================================================== */
@@ -2161,7 +2382,8 @@ textarea.ob-input {
   mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
 }
 
-.ob-sidepanel-shell .ob-shortcut-list {
+.ob-sidepanel-shell .ob-shortcut-list,
+.ob-sidepanel-shell .ob-promo-editor-fields {
   grid-template-columns: 1fr;
 }
 
@@ -2460,10 +2682,18 @@ textarea.ob-input {
   .ob-checkout-modal {
     padding: 16px;
   }
+  .ob-store-substrip,
+  .ob-promo-editor {
+    padding: 9px 12px;
+  }
+  .ob-fx-row {
+    padding: 8px 10px;
+  }
 }
 
 @media (max-width: 520px) {
-  .ob-shortcut-list {
+  .ob-shortcut-list,
+  .ob-promo-editor-fields {
     grid-template-columns: 1fr;
   }
 }
@@ -2612,6 +2842,13 @@ textarea.ob-input {
     content: "";
     position: absolute;
     inset: -5px 0;
+  }
+  .ob-promo-pill {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+  .ob-promo-pill:hover:not(:active) {
+    transform: none;
   }
   .ob-drawer summary {
     padding: 11px 0;

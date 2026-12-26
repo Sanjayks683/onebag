@@ -24,3 +24,4 @@ export * from './PriceSparkline.tsx';
 export * from './CompareModal.tsx';
 export * from './CheckoutModal.tsx';
 export * from './ShortcutHelpModal.tsx';
+export * from './StoreExtras.tsx';
