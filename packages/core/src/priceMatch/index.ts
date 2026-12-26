@@ -4,8 +4,8 @@ import {
   buildItemFingerprint,
   buildProductGroupKey,
   convertMinor,
-  DEFAULT_FX_RATES_PER_USD,
 } from '../insights/index.ts';
+import { getActiveFxRates } from '../insights/fxRates.ts';
 import { computeUnitPriceMinor, formatUnitSize, parseUnitSize, sizesMatch, totalUnits } from '../extractors/unitSize.ts';
 
 export interface SmartCompareLink {
@@ -221,8 +221,9 @@ export function verifyOfferMatch(
   const offerCurrency = raw.currency.toUpperCase();
   const itemCurrency = item.currency.toUpperCase();
   const sameCurrency = offerCurrency === itemCurrency;
+  const activeRates = getActiveFxRates();
   const comparableCurrency =
-    sameCurrency || (offerCurrency in DEFAULT_FX_RATES_PER_USD && itemCurrency in DEFAULT_FX_RATES_PER_USD);
+    sameCurrency || (offerCurrency in activeRates && itemCurrency in activeRates);
 
   const offerInItemCurrency = sameCurrency
     ? safePriceMinor

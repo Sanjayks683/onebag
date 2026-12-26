@@ -269,6 +269,19 @@ export function sanitizeImportedStore(raw: unknown): StoreRecord | null {
   if (!isObject(raw)) return null;
   const origin = originOf(raw.origin);
   if (!origin) return null;
+  const rawPromo = text(raw.promoCode);
+  const promoCode = rawPromo && rawPromo.length <= 48 && !/[\r\n]/.test(rawPromo) ? rawPromo : undefined;
+  const rawStoreNote = text(raw.storeNote);
+  const storeNote = rawStoreNote && rawStoreNote.length <= 200 ? rawStoreNote : undefined;
+  const freeShippingThresholdMinor =
+    typeof raw.freeShippingThresholdMinor === 'number' &&
+    Number.isSafeInteger(raw.freeShippingThresholdMinor) &&
+    raw.freeShippingThresholdMinor > 0
+      ? raw.freeShippingThresholdMinor
+      : undefined;
+  const rawFreeShipCur = text(raw.freeShippingCurrency)?.toUpperCase();
+  const freeShippingCurrency = rawFreeShipCur && /^[A-Z]{3}$/.test(rawFreeShipCur) ? rawFreeShipCur : undefined;
+
   return {
     origin,
     displayName: text(raw.displayName) ?? domainToDisplayName(origin),
@@ -283,6 +296,10 @@ export function sanitizeImportedStore(raw: unknown): StoreRecord | null {
     returnDays: money(raw.returnDays) || undefined,
     priceRestUntil: optTime(raw.priceRestUntil),
     dismissed: Array.isArray(raw.dismissed) ? raw.dismissed.filter((d): d is string => typeof d === 'string' && d.length < 400).slice(-200) : undefined,
+    promoCode,
+    storeNote,
+    freeShippingThresholdMinor,
+    freeShippingCurrency,
     updatedAt: time(raw.updatedAt, Date.now()),
   };
 }

@@ -8,6 +8,9 @@ import { getItemLineTotalMinor, stableHash } from '../schema.ts';
 import { minorMultiplier } from '../extractors/price.ts';
 import { getBestVerifiedSaving } from '../priceMatch/index.ts';
 import { t } from '../i18n.ts';
+import { DEFAULT_FX_RATES_PER_USD, getActiveFxRates } from './fxRates.ts';
+
+export { DEFAULT_FX_RATES_PER_USD };
 
 const STRIP_PARAMS = new Set([
   'utm_source',
@@ -196,47 +199,11 @@ export function buildItemFingerprint(origin: string, productUrl: string, variant
   return stableHash(key);
 }
 
-/** Static offline fallback FX rates relative to 1 USD (updated manually when online if desired). */
-export const DEFAULT_FX_RATES_PER_USD: Record<CurrencyCode, number> & Record<string, number> = {
-  USD: 1,
-  INR: 84.5,
-  EUR: 0.92,
-  GBP: 0.79,
-  AED: 3.67,
-  JPY: 154,
-  // Store currencies that can't be picked for display but still have to add up in the totals
-  CAD: 1.38,
-  AUD: 1.52,
-  NZD: 1.68,
-  SGD: 1.33,
-  HKD: 7.8,
-  CHF: 0.87,
-  KRW: 1370,
-  PLN: 3.95,
-  SEK: 10.4,
-  NOK: 10.8,
-  DKK: 6.87,
-  SAR: 3.75,
-  QAR: 3.64,
-  KWD: 0.307,
-  BHD: 0.376,
-  OMR: 0.385,
-  JOD: 0.709,
-  TND: 3.12,
-  IDR: 15800,
-  VND: 25300,
-  BRL: 5.75,
-  TRY: 34.5,
-  ARS: 990,
-  CLP: 950,
-  COP: 4350,
-};
-
 export function convertMinor(
   amountMinor: number,
   fromCurrency: string,
   toCurrency: string,
-  rates: Record<string, number> = DEFAULT_FX_RATES_PER_USD,
+  rates: Record<string, number> = getActiveFxRates(),
 ): number {
   const from = fromCurrency.toUpperCase();
   const to = toCurrency.toUpperCase();
@@ -277,7 +244,7 @@ function normalizeColorFamily(color: string | undefined): string | undefined {
 export function detectOverlaps(
   items: CartItemRecord[],
   displayCurrency: CurrencyCode,
-  rates: Record<string, number> = DEFAULT_FX_RATES_PER_USD,
+  rates: Record<string, number> = getActiveFxRates(),
 ): OverlapGroup[] {
   const active = items.filter((i) => i.status === 'in_bag' && !i.deletedAt);
   const buckets = new Map<string, { label: string; category: CategoryId; items: CartItemRecord[] }>();
@@ -470,7 +437,7 @@ export function computeBudgetTrimPlan(
   budgetMinor: number | null,
   displayCurrency: CurrencyCode,
   spentThisMonthMinor = 0,
-  rates: Record<string, number> = DEFAULT_FX_RATES_PER_USD,
+  rates: Record<string, number> = getActiveFxRates(),
 ): { overByMinor: number; suggestions: TrimSuggestion[]; projectedTotalMinor: number } {
   const active = items.filter((i) => i.status === 'in_bag' && !i.deletedAt);
   const bagTotal = active.reduce(

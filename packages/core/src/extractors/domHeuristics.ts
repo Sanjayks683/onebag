@@ -3,6 +3,68 @@ import { CURRENCY_TOKEN_SOURCE, hasCurrencyToken, inferCurrencyFromOrigin, parse
 import { resolveUrl } from './logo.ts';
 import { safeOrigin } from './jsonld.ts';
 import { wordsOf } from './cartUrls.ts';
+import { getStoreQuirk } from './storeQuirks.ts';
+
+/**
+ * Query `selector` across `root` and up to `maxShadowRoots` open Shadow DOM roots safely.
+ * Skips OneBag's own toast host (`#onebag-toast-host`), preserves document order, and returns `[]` on invalid selectors.
+ */
+export function querySelectorAllDeep(
+  root: Document | Element | ShadowRoot,
+  selector: string,
+  maxShadowRoots = 24,
+): Element[] {
+  const results: Element[] = [];
+  const seen = new Set<Element>();
+  const budget = Math.max(0, Math.floor(maxShadowRoots));
+  let shadowCount = 0;
+
+  const collect = (scope: Document | Element | ShadowRoot): void => {
+    let direct: NodeListOf<Element>;
+    try {
+      direct = scope.querySelectorAll(selector);
+    } catch {
+      return;
+    }
+    for (let i = 0; i < direct.length; i += 1) {
+      const el = direct[i]!;
+      if (!seen.has(el)) {
+        seen.add(el);
+        results.push(el);
+      }
+    }
+    if (shadowCount >= budget) return;
+
+    if ('shadowRoot' in scope && scope.shadowRoot && (scope as Element).id !== 'onebag-toast-host') {
+      shadowCount += 1;
+      collect(scope.shadowRoot);
+      if (shadowCount >= budget) return;
+    }
+
+    const stack: Element[] = [];
+    const rootChildren = scope.children;
+    for (let i = rootChildren.length - 1; i >= 0; i -= 1) {
+      stack.push(rootChildren[i]!);
+    }
+    while (stack.length > 0 && shadowCount < budget) {
+      const node = stack.pop()!;
+      if (node.id === 'onebag-toast-host') continue;
+      const sr = (node as HTMLElement).shadowRoot;
+      if (sr) {
+        shadowCount += 1;
+        collect(sr);
+        if (shadowCount >= budget) break;
+      }
+      const kids = node.children;
+      for (let i = kids.length - 1; i >= 0; i -= 1) {
+        stack.push(kids[i]!);
+      }
+    }
+  };
+
+  collect(root);
+  return results;
+}
 
 /** "Add to bag" in the languages stores are commonly shown in. \b only knows Latin letters, so the others go without. */
 const ADD_VERBS_RE = new RegExp(
@@ -278,11 +340,10 @@ export function plainProductTitle(title: string, heading?: string | null): strin
 function extractBestTitle(scope: Document | Element, doc: Document, isCard: boolean): string | null {
   const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   const candidates = isCard
-    ? Array.from(scope.querySelectorAll('h2, h3, h4, [class*="title" i], [class*="name" i]'))
-    : Array.from(
-        scope.querySelectorAll(
-          '#productTitle, [itemprop="name"], [data-testid*="product-title" i], [class*="product-title" i], [class*="product__title" i], h1',
-        ),
+    ? querySelectorAllDeep(scope, 'h2, h3, h4, [class*="title" i], [class*="name" i]')
+    : querySelectorAllDeep(
+        scope,
+        '#productTitle, [itemprop="name"], [data-testid*="product-title" i], [class*="product-title" i], [class*="product__title" i], h1',
       );
   for (const el of candidates) {
     if (isScreenReaderOnly(el)) continue;
@@ -331,8 +392,9 @@ export function extractFromDom(
 
   const NON_PRICE_RE = /\b(save|off|cashback|earn|emi|\/mo|per\s*month|free\s*shipping|above|minimum|min\.?\s*order|with\s*code|coupon|discount)\b/i;
 
-  const priceCandidates = Array.from(
-    scope.querySelectorAll('[itemprop="price"], [class*="price" i], [data-testid*="price" i], [data-test*="price" i], [class*="mrp" i], [data-price], del, s'),
+  const priceCandidates = querySelectorAllDeep(
+    scope,
+    '[itemprop="price"], [class*="price" i], [data-testid*="price" i], [data-test*="price" i], [class*="mrp" i], [data-price], del, s',
   );
   const mainPrices = card ? priceCandidates : priceCandidates.filter((n) => !n.closest(OUTSIDE_PRODUCT_SEL));
   for (const node of mainPrices.slice(0, 24)) {
@@ -365,7 +427,7 @@ export function extractFromDom(
 
   // Image — pick highest-res real product photo (supports srcset, picture>source, data-zoom-image, lazy attrs)
   const imgCandidates: Array<{ url: string; score: number }> = [];
-  const pictureSources = Array.from(scope.querySelectorAll('picture source[srcset]')).filter(
+  const pictureSources = querySelectorAllDeep(scope, 'picture source[srcset]').filter(
     (source) => !source.closest('header, nav, footer'),
   );
   for (const source of pictureSources.slice(0, 12)) {
@@ -377,7 +439,7 @@ export function extractFromDom(
     }
   }
 
-  const imgs = Array.from(scope.querySelectorAll('img')).filter((img) => !img.closest('header, nav, footer'));
+  const imgs = querySelectorAllDeep(scope, 'img').filter((img) => !img.closest('header, nav, footer')) as HTMLImageElement[];
   for (const img of imgs.slice(0, 30)) {
     const srcsetBest = pickLargestFromSrcset(img.getAttribute('srcset') || img.getAttribute('data-srcset'));
     const rawCandidate =
@@ -615,7 +677,7 @@ export function hasOpenChoice(doc: Document): boolean {
 
 export function findCartUrl(doc: Document, origin: string, platform: string): string | null {
   if (platform === 'shopify') return `${origin}/cart`;
-  const links = Array.from(doc.querySelectorAll('a[href]'));
+  const links = querySelectorAllDeep(doc, 'a[href]');
   for (const link of links) {
     const href = link.getAttribute('href') ?? '';
     const label = `${link.textContent ?? ''} ${link.getAttribute('aria-label') ?? ''}`;
@@ -626,6 +688,8 @@ export function findCartUrl(doc: Document, origin: string, platform: string): st
       return resolveUrl(href, origin);
     }
   }
+  const quirkPath = getStoreQuirk(origin)?.cartPath;
+  if (quirkPath) return `${origin}${quirkPath}`;
   return `${origin}/cart`;
 }
 

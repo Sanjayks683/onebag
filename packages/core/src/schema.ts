@@ -143,6 +143,17 @@ export type ItemAvailability = 'in_stock' | 'out_of_stock' | 'unknown';
 
 export type ThemePreference = 'auto' | 'light' | 'dark';
 
+export type SupportedLanguage = 'en' | 'hi' | 'es' | 'fr';
+
+export type LanguageSetting = 'auto' | SupportedLanguage;
+
+export interface FxRatesCache {
+  base: 'USD';
+  rates: Record<string, number>;
+  updatedAt: number;
+  source: string;
+}
+
 export interface AlternateOffer {
   merchant: string;
   title: string;
@@ -175,6 +186,14 @@ export interface StoreRecord {
   returnDays?: number;
   /** The store asked not to be looked at automatically: leave it alone until then. */
   priceRestUntil?: number;
+  /** Optional saved promo/coupon code for this store. */
+  promoCode?: string | null;
+  /** Optional shopper note for this store (e.g. membership tier, wait-for-sale note). */
+  storeNote?: string | null;
+  /** Optional free-shipping minimum order threshold in minor units. */
+  freeShippingThresholdMinor?: number | null;
+  /** ISO 4217 3-letter currency code for `freeShippingThresholdMinor`. */
+  freeShippingCurrency?: string | null;
   updatedAt: number;
 }
 
@@ -282,11 +301,15 @@ export interface RoutineConflict {
 export interface OneBagSettings {
   /** When the shopper agreed to OneBag reading store pages. Until then it does nothing on any page. */
   agreedAt: number | null;
-  language: 'auto' | 'en' | 'hi';
+  language: LanguageSetting;
   /** Appearance preference: follow system, light, or dark. */
   theme?: ThemePreference;
   /** Look at saved products' pages about once a day. Null until the shopper has been asked. */
   priceWatch: boolean | null;
+  /** Opt-in live exchange rates refreshed daily from zero-key public FX feeds. */
+  liveFxRates?: boolean;
+  /** Cached live USD-based FX rates when `liveFxRates` is enabled. */
+  fxCache?: FxRatesCache | null;
   displayCurrency: CurrencyCode;
   region: 'in' | 'us' | 'gb' | 'eu';
   monthlyBudgetMinor: number | null;
@@ -300,6 +323,8 @@ export const DEFAULT_SETTINGS: OneBagSettings = {
   language: 'auto',
   theme: 'auto',
   priceWatch: null,
+  liveFxRates: false,
+  fxCache: null,
   displayCurrency: 'INR',
   region: 'in',
   monthlyBudgetMinor: null,

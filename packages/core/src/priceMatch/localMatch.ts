@@ -2,7 +2,8 @@ import type { AlternateOffer, CartItemRecord, UnitSize } from '../schema.ts';
 import { safeHttpUrl } from '../schema.ts';
 import { domainToDisplayName, isPlaceholderOrigin } from '../extractors/logo.ts';
 import { computeUnitPriceMinor, parseUnitSize, sizesMatch } from '../extractors/unitSize.ts';
-import { convertMinor, DEFAULT_FX_RATES_PER_USD } from '../insights/index.ts';
+import { convertMinor } from '../insights/index.ts';
+import { getActiveFxRates } from '../insights/fxRates.ts';
 import { normalizeGtin, verifyOfferMatch } from './index.ts';
 
 export interface ObservedProductInput {
@@ -45,8 +46,9 @@ function buildVerifiedLocalOffer(
   const offerCurrency = candidate.currency.toUpperCase();
   const itemCurrency = item.currency.toUpperCase();
   const sameCurrency = offerCurrency === itemCurrency;
+  const activeRates = getActiveFxRates();
   const comparableCurrency =
-    sameCurrency || (offerCurrency in DEFAULT_FX_RATES_PER_USD && itemCurrency in DEFAULT_FX_RATES_PER_USD);
+    sameCurrency || (offerCurrency in activeRates && itemCurrency in activeRates);
   if (!comparableCurrency) return null;
 
   const candPrice = Math.round(candidate.priceMinor);
