@@ -1,6 +1,5 @@
 // Every common way a store adds, removes and changes quantity. After each step OneBag must equal the store's own cart.
 import { sleep } from './firefox.mjs'; import http from 'node:http';
-const only = process.argv[3]?.split(','); const PAR = Number(process.env.PAR ?? 5);
 export const P = { shirt: { t: 'Linen Shirt', price: 1990, sizes: ['M', 'L'] }, serum: { t: 'Glow Serum 30 ml', price: 599, sizes: [''] } };
 export const VID = { 'shirt-M': 40101, 'shirt-L': 40102, 'serum-': 40201 }; const byVid = (v) => Object.keys(VID).find((k) => VID[k] === Number(v));
 const CLIENT = `
@@ -29,7 +28,7 @@ export function store(kind) {
     const p = ctx.path.split('/')[2]; if (/^\/(product|products|dp)\//.test(ctx.path) && P[p] && ctx.m === 'GET') return ctx.html(self.product(p));
     if (ctx.path === '/') return ctx.html(self.page(K.home?.(self) ?? '<h1>Clothing store</h1><p>shirts from ₹999</p>'));
     r.writeHead(404); r.end('no'); }); });
-  self.hits = []; self.close = () => server.close();
+  self.hits = []; self.close = () => { server.close(); server.closeIdleConnections?.(); };
   return new Promise((res) => server.listen(0, '127.0.0.1', () => { self.url = `http://127.0.0.1:${server.address().port}`; res(self); }));
 }
 // ---- row markups
@@ -59,7 +58,6 @@ const gCart = (s) => ({ id: 'gid://Cart/1', totalQuantity: s.n(), lines: { edges
 const restCart = (s) => ({ bag: { id: 'b1', totalQuantity: s.n(), items: s.lines().map((l) => ({ itemId: l.key, quantity: l.q, size: l.size || undefined, product: { name: l.t, url: `/product/${l.p}`, imageUrl: '/none.jpg', sellingPrice: l.price } })) }, recommendations: [{ name: 'Other Tee', quantity: 5, price: 10 }] });
 const mage = (s) => ({ cart: { summary_count: s.n(), subtotalAmount: '1', items: s.lines().map((l) => ({ item_id: l.key, qty: l.q, product_name: l.t, product_url: `${s.url}/product/${l.p}`, product_sku: 'SKU-' + l.vid, product_price_value: l.price, product_price: `<span class="price">₹${l.price}</span>`, options: l.size ? [{ label: 'Size', value: l.size }] : [], product_image: { src: '/none.jpg' } })) } });
 const sfItem = (l) => ({ id: String(l.vid), UUID: 'u' + l.key, productName: l.t, quantity: l.q, price: { sales: { value: l.price, currency: 'INR', formatted: '₹' + l.price } }, images: { small: [{ url: '/none.jpg', alt: l.t }] }, variationAttributes: l.size ? [{ displayName: 'Size', displayValue: l.size }] : [] });
-const BADGE_LATER = (ms = 0) => `await new Promise(r=>setTimeout(r,${ms}));`;
 export const KINDS = {
   'shopify-ajax': (() => { const x = spa(classic, `${VJ}window.chg=async(k,q)=>{await J('/cart/change.js','POST',{id:String(V[k]),quantity:q});await redraw()}`); return { ...x, head: shopHead + x.client, purl: (p) => `/products/${p}`, addBtn: (p) => `<button id="add" onclick="${VJ.replace(/"/g, '&quot;')}J('/cart/add.js','POST',{id:V['${p}-'+size()],quantity:1})">Add to cart</button>`, route: (c, s) => shopRoute(c, s) || x.frag(c, s, 'shopify-ajax') }; })(),
   'shopify-form': { reload: true, head: shopHead, purl: (p) => `/products/${p}`, addBtn: (p) => `<form action="/cart/add" method="post"><input type="hidden" name="id" id="vid" value="${VID[p + '-' + P[p].sizes[0]]}"><button id="add" name="add" onclick="${P[p].sizes[0] ? `document.getElementById('vid').value=({M:40101,L:40102})[size()]` : ''}">Add to cart</button></form>`,

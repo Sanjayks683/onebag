@@ -21,8 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -44,8 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -83,10 +83,11 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
+          # Note: android-emulator-runner executes each line of script independently via `sh -c`
           script: |
-            adb install -r firefox.apk
-            ANDROID=org.mozilla.firefox PAR=1 GECKODRIVER=$GECKOWEBDRIVER/geckodriver node tests/browser/matrix.mjs apps/extension/onebag.xpi opaque,shopify-ajax || (adb exec-out screencap -p > phone.png; adb logcat -d | grep -iE "gecko|marionette|onebag" | tail -80; exit 1)
-      - uses: actions/upload-artifact@v4
+            timeout -k 10 120 adb install -r firefox.apk
+            timeout -k 15 15m env ANDROID=org.mozilla.firefox PAR=1 GECKODRIVER="$GECKOWEBDRIVER/geckodriver" node tests/browser/matrix.mjs apps/extension/onebag.xpi opaque,shopify-ajax || { status=$?; pkill -9 geckodriver || true; (timeout -k 5 15 adb exec-out screencap -p > phone.png && [ -s phone.png ]) || rm -f phone.png; timeout -k 5 15 adb logcat -d | grep -iE "gecko|marionette|onebag|AndroidRuntime" | tail -80 || true; exit "$status"; }
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: phone-pictures
